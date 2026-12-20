@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.0.0",
+        "changelog": "Siguiente episodio y última reproducción con historial y progreso. Novedades y fechas de incorporación con catálogo. Identificadores externos y permiso independiente para compartir todas las valoraciones, incluso de títulos no vistos. Las claves anteriores conservan sus permisos.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v1.2.0.0/personal-ai_1.2.0.0.zip",
+        "checksum": "15d776fe4937915bca9ef50dd5ab6fb9",
+        "timestamp": "2026-12-20T12:52:08Z"
+      },
+      {
         "version": "1.1.0.0",
         "changelog": "Valoraciones opcionales, recuentos de reproducción, avance de series, diez títulos más reproducidos y estadísticas por género. Las claves actuales conservan sus permisos y no comparten valoraciones.",
         "targetAbi": "12.4.0.0",
