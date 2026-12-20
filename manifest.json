@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.1.0.0",
+        "changelog": "Valoraciones opcionales, recuentos de reproducción, avance de series, diez títulos más reproducidos y estadísticas por género. Las claves actuales conservan sus permisos y no comparten valoraciones.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v1.1.0.0/personal-ai_1.1.0.0.zip",
+        "checksum": "1cac54deb88f6d1c0786267af3588472",
+        "timestamp": "2026-12-20T11:13:39Z"
+      },
+      {
         "version": "1.0.0.0",
         "changelog": "Primera versión para Jellyfin 12.4. Claves personales de lectura, permisos por agente y gestión desde el perfil con File Transformation.",
         "targetAbi": "12.4.0.0",
