@@ -8,15 +8,27 @@ public sealed record ImportRequest(ImportInput[] Items, string? Source = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ImportInput(string Type, string? Id = null, Dictionary<string, string>? ProviderIds = null,
-    bool? Played = null, bool? Favorite = null, double? Rating = null, bool? Likes = null, bool ClearRating = false)
+    bool? Played = null, bool? Favorite = null, double? Rating = null, bool? Likes = null, bool ClearRating = false,
+    string? Title = null, int? Year = null)
 {
+    internal static string TitleKey(string? value) => string.Join(" ",
+        (value ?? "").Normalize().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
+    internal bool MatchesTitle(string? name, string? original, int? year) => Title != null && Year == year
+        && (TitleKey(Title) == TitleKey(name) || TitleKey(Title) == TitleKey(original));
+
     internal bool Valid(bool edit)
     {
         if (Type is not ("Movie" or "Series" or "Episode") || (Played.HasValue && Type == "Series")) return false;
         if (Id != null && (!Guid.TryParse(Id, out var itemId) || itemId == Guid.Empty)) return false;
         if (ProviderIds != null && (ProviderIds.Count == 0 || Recommendations.ExternalIds(ProviderIds)?.Count != ProviderIds.Count))
             return false;
-        if (Id == null && ProviderIds == null) return false;
+        if (Title != null || Year != null)
+        {
+            if (edit || Type != "Movie" || Id != null || ProviderIds != null || Year is not (>= 1870 and <= 2200)
+                || string.IsNullOrWhiteSpace(Title) || Title.Length > 300 || Title.Any(char.IsControl)) return false;
+        }
+        else if (Id == null && ProviderIds == null) return false;
         if (Rating is double value && (!double.IsFinite(value) || value is < 0 or > 10)) return false;
         var votes = (Rating.HasValue ? 1 : 0) + (Likes.HasValue ? 1 : 0) + (ClearRating ? 1 : 0);
         return votes <= 1 && edit == (votes == 1 || Played.HasValue || Favorite.HasValue);

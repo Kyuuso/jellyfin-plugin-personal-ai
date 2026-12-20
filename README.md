@@ -29,6 +29,10 @@ Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada 
 
 Se admiten hasta 10 claves por cuenta. Las cuentas limitadas a una lista de dispositivos no pueden crear ni usar claves de agente. Se comprueban el horario parental, la desactivación de la cuenta y las restricciones de acceso remoto en cada consulta.
 
+## En desarrollo local · Letterboxd
+
+En esta rama, `POST /AI/Match` admite `{"Items":[{"Type":"Movie","Title":"The Godfather","Year":1972}]}`. El agente extrae el título y el año del CSV. Se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay varias películas visibles del mismo año se devuelve `Ambiguous`. No se selecciona una automáticamente. Usa el `Id` verificado al enviar `/AI/Imports`. La versión publicada 1.5.0.0 requiere identificadores también para buscar.
+
 ## Importar gustos desde un agente
 
 1. En **Perfil → Integraciones de IA**, activa **Catálogo** y elige qué puede proponer el agente. Puedes autorizar notas, favoritos y vistos por separado. Estos permisos no le dan acceso de lectura al historial ni a las notas.

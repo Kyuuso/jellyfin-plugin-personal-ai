@@ -46,6 +46,7 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
     private static bool Matches(ImportInput input, BaseItem item)
     {
         if (input.Type != item.GetType().Name || (input.Id != null && Guid.Parse(input.Id) != item.Id)) return false;
+        if (input.Title != null) return input.MatchesTitle(item.Name, item.OriginalTitle, item.ProductionYear);
         if (input.ProviderIds == null) return true;
         var ids = Recommendations.ExternalIds(item.ProviderIds);
         return ids != null && Recommendations.ExternalIds(input.ProviderIds)!.All(k => ids.GetValueOrDefault(k.Key) == k.Value);
@@ -54,7 +55,22 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
     internal (MatchResult[] Results, ImportRow[] Rows) Resolve(ImportInput[] inputs, bool edit)
     {
         var ids = inputs.Where(i => i.Id != null).Select(i => Guid.Parse(i.Id!)).ToHashSet();
-        var values = inputs.Where(i => i.Id == null).SelectMany(i => i.ProviderIds!.Values).Distinct().ToArray();
+        var titles = inputs.Where(i => i.Title != null).Select(i => (i.Year, ImportInput.TitleKey(i.Title))).ToHashSet();
+        if (titles.Count > 0)
+        {
+            // Metadata only. Check access on the exact candidate IDs before deciding ambiguity.
+            var years = titles.Select(t => t.Year).Distinct().ToArray();
+            using var db = database.CreateDbContext();
+            var candidates = db.Set<BaseItemEntity>().AsNoTracking()
+                .Where(m => years.Contains(m.ProductionYear) && m.Type == typeof(MediaBrowser.Controller.Entities.Movies.Movie).FullName)
+                .Select(m => new { m.Id, m.Name, m.OriginalTitle, m.ProductionYear }).AsEnumerable()
+                .Where(m => titles.Contains((m.ProductionYear, ImportInput.TitleKey(m.Name)))
+                    || titles.Contains((m.ProductionYear, ImportInput.TitleKey(m.OriginalTitle))))
+                .Select(m => m.Id).Take(5001).ToArray();
+            if (candidates.Length > 5000) throw new InvalidDataException("Too many matching titles");
+            ids.UnionWith(candidates);
+        }
+        var values = inputs.Where(i => i.Id == null && i.ProviderIds != null).SelectMany(i => i.ProviderIds!.Values).Distinct().ToArray();
         if (values.Length > 0)
         {
             using var db = database.CreateDbContext();

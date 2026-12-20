@@ -245,6 +245,11 @@ def check_imports(uid, admin, token, policy, visible, movie, secret):
     found = api("/AI/Match", "POST", {"Items":[external, hidden, dict(base, Type="Series")]}, key=read["Key"])
     assert found["Items"][0]["Id"] == movie and "Rating" not in str(found)
     assert all(r["Status"] == "Unmatched" for r in found["Items"][1:]) and "Secret" not in str(found)
+    title = {"Type":"Movie", "Title":"  EXAMPLE  ", "Year":2023}
+    by_name = api("/AI/Match", "POST", {"Items":[title, dict(title, Year=2021),
+        dict(title, Title="Secret", Year=2024)]}, key=read["Key"])["Items"]
+    assert by_name[0]["Id"] == movie and all(r["Status"] == "Unmatched" for r in by_name[1:])
+    submit(all_fields, dict(title, Rating=7), expect=(400,))
     duplicate = submit(all_fields, change, dict(base, Rating=2))
     assert duplicate["Matched"] == 0 and not duplicate.get("Id")
     before = state()

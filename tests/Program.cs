@@ -42,6 +42,14 @@ try
     Check(!(movie with { ProviderIds = null }).Valid(true) && !(movie with { Id = "123" }).Valid(true)
         && !(movie with { ProviderIds = new() { ["Tmdb"] = "bad" } }).Valid(true), "require exact identifiers");
     Check(!movie.Valid(false) && (movie with { Rating = null }).Valid(false), "matching does not accept edits");
+    var letterboxd = new ImportInput("Movie", Title: "  El   Padrino ", Year: 1972);
+    Check(letterboxd.Valid(false) && !letterboxd.Valid(true), "title and year are only for matching");
+    Check(!(letterboxd with { Year = null }).Valid(false) && !(letterboxd with { Type = "Series" }).Valid(false)
+        && !(letterboxd with { Title = " " }).Valid(false) && !(letterboxd with { Id = user.ToString() }).Valid(false),
+        "title lookup needs movie and year, no alternate selector");
+    Check(letterboxd.MatchesTitle("EL PADRINO", null, 1972) && letterboxd.MatchesTitle("The Godfather", "El padrino", 1972)
+        && !letterboxd.MatchesTitle("El padrino", null, 1974) && !letterboxd.MatchesTitle("El padrino II", null, 1972),
+        "exact year and full localized or original title");
     var before = new Taste(7.5, false, false, 0, 400, DateTime.UtcNow);
     var after = before.Apply(movie);
     Check(after == before with { Rating = 0 }, "ratings preserve playback and favorites");
