@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace Jellyfin.Plugin.PersonalAI;
 
 public sealed record Scopes(bool History = false, bool Favorites = false, bool Progress = false,
-    bool Library = false, bool Stats = false)
+    bool Library = false, bool Stats = false, bool Ratings = false)
 {
     internal bool Allows(string route) => route switch
     {
@@ -61,7 +61,8 @@ public sealed class AccessStore
         issued = null;
         name = name?.Trim();
         if (owner == Guid.Empty || string.IsNullOrEmpty(name) || name.Length > 60 || name.Any(char.IsControl)
-            || permissions?.Allows("Context") != true) return false;
+            || permissions?.Allows("Context") != true
+            || (permissions.Ratings && !permissions.Allows("Profile"))) return false;
 
         lock (_gate)
         {

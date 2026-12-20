@@ -1,10 +1,37 @@
+using System.Text.Json.Serialization;
+
 namespace Jellyfin.Plugin.PersonalAI;
 
+internal sealed record SeriesProgress(int WatchedEpisodes, int TotalEpisodes, double Percent, bool Completed)
+{
+    internal static SeriesProgress? From(int played, int total)
+    {
+        if (total <= 0 || played < 0 || played > total) return null;
+        return new(played, total, Math.Floor(1000d * played / total) / 10, played == total);
+    }
+}
+
 internal sealed record Media(string Id, string? SeriesId, string Title, string Type, int? Year,
-    string[] Genres, int? Season, int? Episode, DateTime? LastPlayed, int? Percent);
+    string[] Genres, int? Season, int? Episode, DateTime? LastPlayed, int? Percent,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PlayCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Rating = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Likes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? SeriesRating = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SeriesLikes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SeriesProgress? SeriesProgress = null);
 internal sealed record TitleSummary(string Title, string Type, int? Year, string[] Genres,
-    int? Episodes, int? Season, int? Episode, DateTime? LastPlayed, int? Percent);
-internal sealed record GenreCount(string Genre, int Titles);
+    int? Episodes, int? Season, int? Episode, DateTime? LastPlayed, int? Percent,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PlayCount,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Rating,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Likes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? AverageEpisodeRating,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RatedEpisodes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SeriesProgress? SeriesProgress);
+internal sealed record GenreCount(string Genre, int Titles, double SharePercent,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RatedTitles,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? AverageRating,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? LikedTitles,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DislikedTitles);
 
 internal static class Recommendations
 {
@@ -13,15 +40,37 @@ internal static class Recommendations
         rows.GroupBy(item => item.SeriesId ?? item.Id).Select(g =>
         {
             var first = g.First();
-            var episodes = g.Where(i => i.SeriesId != null).Select(i => i.Id).Distinct().Count();
+            var unique = g.DistinctBy(i => i.Id).ToArray();
+            var episodes = unique.Where(i => i.SeriesId != null).ToArray();
+            var votes = episodes.Where(i => i.Rating.HasValue).ToArray();
+            // A vote for one episode is not a vote for the show.
+            var rating = unique.Select(i => i.SeriesId == null ? i.Rating : i.SeriesRating).FirstOrDefault(v => v.HasValue);
+            var likes = unique.Select(i => i.SeriesId == null ? i.Likes : i.SeriesLikes).FirstOrDefault(v => v.HasValue);
             return new TitleSummary(first.Title, first.SeriesId == null ? first.Type : "Series",
-                first.Year, first.Genres, episodes == 0 ? null : episodes,
-                first.Season, first.Episode, first.LastPlayed, first.Percent);
+                first.Year, first.Genres, episodes.Length == 0 ? null : episodes.Length,
+                first.Season, first.Episode, first.LastPlayed, first.Percent,
+                unique.Any(i => i.PlayCount.HasValue) ? unique.Sum(i => (long)i.PlayCount.GetValueOrDefault()) : null,
+                rating, likes, votes.Length == 0 ? null : Math.Round(votes.Average(i => i.Rating!.Value), 2),
+                votes.Length == 0 ? null : votes.Length, first.SeriesProgress);
         }).ToArray();
 
-    internal static GenreCount[] Genres(IEnumerable<Media> rows) =>
-        Group(rows).SelectMany(title => title.Genres.Distinct(StringComparer.OrdinalIgnoreCase))
-            .GroupBy(genre => genre, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new GenreCount(g.Key, g.Count()))
+    internal static GenreCount[] Genres(IEnumerable<Media> rows)
+    {
+        // An episode without a visible parent cannot stand in for the series.
+        var titles = Group(rows).Where(t => t.Type != "Episode").ToArray();
+        return titles.SelectMany(title => title.Genres.Distinct(StringComparer.OrdinalIgnoreCase),
+                (title, genre) => (title, genre))
+            .GroupBy(pair => pair.genre, pair => pair.title, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var rated = g.Where(t => t.Rating.HasValue).ToArray();
+                var count = g.Count();
+                return new GenreCount(g.Key, count, Math.Round(100d * count / titles.Length, 1),
+                    rated.Length == 0 ? null : rated.Length,
+                    rated.Length == 0 ? null : Math.Round(rated.Average(t => t.Rating!.Value), 2),
+                    rated.Length == 0 ? null : rated.Count(t => t.Likes == true),
+                    rated.Length == 0 ? null : rated.Count(t => t.Likes == false));
+            })
             .OrderByDescending(g => g.Titles).ThenBy(g => g.Genre).Take(20).ToArray();
+    }
 }

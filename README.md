@@ -4,7 +4,9 @@
 
 Desde su perfil web, cada usuario crea claves independientes para agentes y puede revocarlas. No se comparte nada antes de crear una clave. La clave personal se muestra una sola vez. No se admite una clave de administrador de Jellyfin para gestionar las autorizaciones.
 
-Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada clave puede incluir historial, favoritos, contenido en curso, catálogo y estadísticas. El resumen agrupa los episodios por serie. El agente realiza las recomendaciones y cualquier búsqueda externa. El plugin no llama a servicios de IA.
+Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada clave puede incluir historial, favoritos, contenido en curso, catálogo, estadísticas y valoraciones opcionales. El resumen agrupa los episodios por serie. El agente realiza las recomendaciones y cualquier búsqueda externa. El plugin no llama a servicios de IA.
+
+**Al actualizar a 1.1**, las claves existentes conservan sus permisos y mantienen privadas las valoraciones. Para compartirlas, crea una nueva clave con **Compartir mis notas y «me gusta»**, configura el agente con ella y revoca la anterior. Si no quieres compartirlas, no necesitas cambiar de clave.
 
 ## Instalar desde el catálogo de Jellyfin
 
@@ -34,12 +36,23 @@ Todas usan `GET` y la cabecera `X-AI-Key`. La identidad se resuelve en el servid
 | Ruta | Respuesta |
 | --- | --- |
 | `/AI/Context` | Resumen de las secciones autorizadas, con episodios agrupados por serie en cada página. |
-| `/AI/History` | Películas y episodios marcados como vistos y la fecha de última reproducción disponible. No es un registro de cada sesión. |
+| `/AI/History` | Películas y episodios marcados como vistos, fecha de última reproducción y contador `PlayCount`. |
 | `/AI/Progress` | Contenido en curso y porcentaje visto. |
 | `/AI/Favorites` | Películas, episodios y series favoritos. |
 | `/AI/Library` | Películas y series accesibles, sin el estado de reproducción. |
-| `/AI/Profile` | Géneros por número de títulos distintos de la página de historial, favoritos y progreso autorizados. |
-| `/AI/Stats` | Totales de películas y episodios marcados como vistos, sin identificar los títulos. |
+| `/AI/Profile` | Géneros por número y porcentaje de títulos distintos de la página de historial, favoritos y progreso autorizados. |
+| `/AI/Stats` | Totales de películas y episodios vistos. Si también se autoriza el historial, incluye `MostPlayed`. |
+
+### Cómo interpretar los datos de la versión 1.1
+
+Las mismas reglas se aplican al resumen de `/AI/Context`.
+
+- **Historial** incluye `PlayCount`. Jellyfin puede incrementarlo al iniciar una reproducción. Un valor de tres no garantiza tres visionados completos ni una valoración positiva. En el resumen de una serie se suman los contadores de los episodios distintos de la página.
+- **Historial y contenido en curso** añaden `SeriesProgress` a los episodios y a sus series agrupadas. Los campos `WatchedEpisodes`, `TotalEpisodes`, `Percent` y `Completed` usan el recuento de Jellyfin para esa cuenta, independientemente de la página. Completa significa que ha visto todos los episodios disponibles en el servidor. La serie puede seguir en emisión.
+- **Historial y estadísticas** incluyen en `Stats.MostPlayed` hasta diez películas o episodios marcados como vistos, ordenados por contador en todas las bibliotecas accesibles. Cada episodio ocupa su propia posición. Estadísticas por sí solas solo devuelve totales.
+- **Valoraciones** (`Ratings`) requiere al menos historial, favoritos o contenido en curso. Añade `Rating` (0 a 10) y `Likes` a los elementos de esas secciones que tengan valoración. Jellyfin deriva `Likes` de la nota (al menos 6,5). Un campo ausente indica información desconocida o no compartida. Nunca lo interpretes como un voto negativo. El catálogo no muestra valoraciones.
+- **Episodios y series** se valoran por separado. Los episodios pueden incluir `SeriesRating` y `SeriesLikes` de la serie visible. En el resumen agrupado, `Rating` y `Likes` corresponden a la serie. `AverageEpisodeRating` y `RatedEpisodes` describen solo los episodios valorados de la página.
+- **Géneros** incluye `Titles` y `SharePercent` por género. Un título puede pertenecer a varios géneros. Con valoraciones disponibles se añaden `RatedTitles`, `AverageRating`, `LikedTitles` y `DislikedTitles`. Cada película o serie cuenta una vez y las notas de episodios no se convierten en votos de serie.
 
 La paginación admite `?startIndex=0&limit=100` con un máximo de 200 elementos por sección. El total se refiere a elementos antes de agrupar. El resumen de géneros describe la página consultada. Los totales de estadísticas son globales para las bibliotecas accesibles. Se devuelve HTTP 401 para claves inválidas o inactivas y 403 si la clave no permite consultar la sección.
 
@@ -62,7 +75,7 @@ dotnet tests/bin/Debug/net10.0/Tests.dll
 node --check src/Web/profile.js
 ```
 
-La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con el plugin cargado, `.work/` y dos vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4` y `/media/Private/Secret (2024).mp4`. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
+La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
 
 ## Publicar una actualización
 

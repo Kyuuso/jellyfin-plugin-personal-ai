@@ -20,6 +20,12 @@ try
     Check(!db.TryIssue(user, " ", scope, out _), "empty agent name");
     Check(!db.TryIssue(user, "Sumomo", new(), out _), "no consent");
     Check(!db.TryIssue(Guid.Empty, "Sumomo", scope, out _), "no user");
+    Check(!JsonSerializer.Deserialize<Scopes>("{}")!.Ratings, "legacy keys default to private ratings");
+    Check(!db.TryIssue(user, "Ratings", new(Ratings: true), out _), "ratings need a personal section");
+    Check(!db.TryIssue(user, "Catalog", new(Library: true, Ratings: true), out _), "catalog cannot expose ratings");
+    Check(!db.TryIssue(user, "Stats", new(Stats: true, Ratings: true), out _), "stats cannot expose ratings");
+    Check(db.TryIssue(other, "With ratings", new(Favorites: true, Ratings: true), out var ratedKey)
+        && db.Lookup(ratedKey!.Key)!.Permissions.Ratings && db.Revoke(other, ratedKey.Id), "explicit ratings opt-in");
     Check(db.TryIssue(user, "Sumomo", scope, out var first), "create");
     Check(db.TryIssue(user, "Second", new(Favorites: true), out var second), "independent keys");
     Check(!File.ReadAllText(path).Contains(first!.Key), "secret persisted");
@@ -53,6 +59,31 @@ try
     var parent = new Media("B", null, "Serie", "Series", 2024, ["Drama"], null, null, null, null);
     Check(Recommendations.Group([parent, episodes[0]])[0].Episodes == 1, "series plus favorite episode");
     Check(Recommendations.Group([episodes[0], parent])[0].Episodes == 1, "favorite counts ignore parent");
+    var half = SeriesProgress.From(1, 2)!;
+    Check(half.Percent == 50 && !half.Completed && half.TotalEpisodes == 2, "series in progress");
+    Check(SeriesProgress.From(2, 2) is { Percent: 100, Completed: true }, "completed series");
+    Check(SeriesProgress.From(0, 0) == null, "unknown total isn't complete");
+    Check(SeriesProgress.From(19999, 20000)!.Percent < 100, "rounding cannot complete a series");
+    var part = episodes[0] with { PlayCount = 3, Rating = 2, Likes = false, SeriesProgress = half };
+    var otherPart = episodes[1] with { PlayCount = 1, Rating = 9, Likes = true };
+    var film = episodes[2] with { PlayCount = 4, Rating = 7, Likes = true };
+    var summary = Recommendations.Group([part, otherPart, part, film]);
+    Check(summary[0].PlayCount == 4 && summary[0].SeriesProgress == half, "group plays without duplicates");
+    Check(summary[0].Rating == null && summary[0].Likes == null, "episode vote is not a series vote");
+    Check(summary[0].AverageEpisodeRating == 5.5 && summary[0].RatedEpisodes == 2, "episode ratings by distinct episode");
+    Check(summary[1].Rating == 7 && summary[1].Likes == true, "movie rating");
+    var ratedSeries = part with { SeriesRating = 3, SeriesLikes = false };
+    var genre = Recommendations.Genres([ratedSeries, otherPart, film, film]).Single();
+    Check(genre.Titles == 2 && genre.RatedTitles == 2 && genre.AverageRating == 5
+        && genre.LikedTitles == 1 && genre.DislikedTitles == 1 && genre.SharePercent == 100, "explicit genre preferences");
+    Check(Recommendations.Genres(episodes).Single().AverageRating == null, "unrated must stay unknown");
+    Check(!JsonSerializer.Serialize(Recommendations.Group(episodes)).Contains("Rating"), "no absent ratings serialized");
+    Check(!JsonSerializer.Serialize(Recommendations.Genres(episodes)).Contains("LikedTitles"), "no preference leak");
+    var orphan = part with { SeriesId = null, Genres = ["Drama", "Suspense"] };
+    var onlyFilm = Recommendations.Genres([orphan, film]).Single();
+    Check(onlyFilm.Titles == 1 && onlyFilm.AverageRating == 7 && onlyFilm.SharePercent == 100,
+        "episodes with no accessible series must not change genre preferences");
+    Check(Recommendations.Group([orphan]).Single().Rating == 2, "visible orphan retains its own rating");
     Console.WriteLine($"{count} checks passed");
 }
 finally

@@ -5,11 +5,12 @@
 
     const root = new URL('./', document.currentScript.src);
     const labels = {
-        History: 'Historial de películas y episodios con fecha de última reproducción',
+        History: 'Historial, recuento y fecha de última reproducción',
         Favorites: 'Favoritos',
-        Progress: 'Contenido en curso y porcentaje visto',
+        Progress: 'Contenido en curso y porcentaje visto. Con historial, también avance por serie',
         Library: 'Catálogo de mis bibliotecas',
-        Stats: 'Totales de películas y episodios vistos'
+        Stats: 'Totales vistos. Con historial, también los 10 títulos más reproducidos',
+        Ratings: 'Compartir mis notas y «me gusta» de los títulos autorizados'
     };
     const t = (obj, key) => obj[key] ?? obj[key[0].toLowerCase() + key.slice(1)];
     const normalized = value => String(value || '').replaceAll('-', '').toLowerCase();
@@ -155,6 +156,10 @@
             event.preventDefault();
             status.textContent = '';
             const permissions = Object.fromEntries(Object.keys(labels).map(k => [k, form.elements[k].checked]));
+            if (permissions.Ratings && !permissions.History && !permissions.Favorites && !permissions.Progress) {
+                status.textContent = 'Para compartir valoraciones selecciona también historial, favoritos o contenido en curso.';
+                return;
+            }
             if (!Object.values(permissions).some(Boolean)) {
                 status.textContent = 'Selecciona al menos un permiso.';
                 return;
