@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "a4198b25-662f-4296-871b-e40e1fb166a1",
+    "name": "Personal AI",
+    "description": "Claves por agente y permisos de lectura por usuario desde el perfil web.",
+    "overview": "Integraciones de IA",
+    "owner": "Kyuuso",
+    "category": "General",
+    "versions": [
+      {
+        "version": "1.0.0.0",
+        "changelog": "Primera versión para Jellyfin 12.4. Claves personales de lectura, permisos por agente y gestión desde el perfil con File Transformation.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v1.0.0.0/personal-ai_1.0.0.0.zip",
+        "checksum": "28a4b629139e0d06825bfec678a46006",
+        "timestamp": "2026-12-20T10:41:10Z"
+      }
+    ]
+  }
+]
