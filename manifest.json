@@ -2,11 +2,19 @@
   {
     "guid": "a4198b25-662f-4296-871b-e40e1fb166a1",
     "name": "Personal AI",
-    "description": "Claves por agente y permisos de lectura por usuario desde el perfil web.",
+    "description": "Claves por agente, recomendaciones e importaciones con confirmación desde el perfil web.",
     "overview": "Integraciones de IA",
     "owner": "Kyuuso",
     "category": "General",
     "versions": [
+      {
+        "version": "1.5.0.0",
+        "changelog": "Importación opcional de notas, favoritos y vistos. Propuestas de hasta 200 títulos, coincidencias por identificadores externos, revisión, confirmación y deshacer desde el perfil. Las claves anteriores siguen siendo de solo lectura.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v1.5.0.0/personal-ai_1.5.0.0.zip",
+        "checksum": "0cc69a2105e470b14afcb71db345c9e5",
+        "timestamp": "2026-12-20T13:21:17Z"
+      },
       {
         "version": "1.2.0.0",
         "changelog": "Siguiente episodio y última reproducción con historial y progreso. Novedades y fechas de incorporación con catálogo. Identificadores externos y permiso independiente para compartir todas las valoraciones, incluso de títulos no vistos. Las claves anteriores conservan sus permisos.",
