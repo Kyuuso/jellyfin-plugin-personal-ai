@@ -1,0 +1,105 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.WebUtilities;
+
+namespace Jellyfin.Plugin.PersonalAI;
+
+public sealed record Scopes(bool History = false, bool Favorites = false, bool Progress = false,
+    bool Library = false, bool Stats = false)
+{
+    internal bool Allows(string route) => route switch
+    {
+        "History" => History,
+        "Favorites" => Favorites,
+        "Progress" => Progress,
+        "Library" => Library,
+        "Stats" => Stats,
+        "Profile" => History || Favorites || Progress,
+        "Context" => History || Favorites || Progress || Library || Stats,
+        _ => false
+    };
+}
+
+public sealed record KeyRequest(string Name, Scopes Permissions);
+internal sealed record KeyInfo(Guid Id, string Name, Scopes Permissions, DateTimeOffset Created);
+internal sealed record Issued(Guid Id, string Key);
+internal sealed record Grant(Guid Owner, KeyInfo Info, string Hash)
+{
+    internal Scopes Permissions => Info.Permissions;
+}
+
+public sealed class AccessStore
+{
+    private readonly string _path;
+    private readonly object _gate = new();
+    private Grant[] _grants;
+
+    public AccessStore(string path)
+    {
+        _path = path;
+        _grants = File.Exists(path)
+            ? JsonSerializer.Deserialize<Grant[]>(File.ReadAllBytes(path)) ?? throw new InvalidDataException()
+            : [];
+    }
+
+    // Only the authenticated Jellyfin session can select the owner, never the request body.
+    internal static Guid? Owner(ClaimsPrincipal principal) =>
+        principal.Identity?.IsAuthenticated == true
+        && bool.TryParse(principal.FindFirst("Jellyfin-IsApiKey")?.Value, out var api) && !api
+        && Guid.TryParse(principal.FindFirst("Jellyfin-UserId")?.Value, out var id) && id != Guid.Empty
+            ? id : null;
+
+    internal KeyInfo[] List(Guid owner)
+    {
+        lock (_gate) return _grants.Where(g => g.Owner == owner).Select(g => g.Info).ToArray();
+    }
+
+    internal bool TryIssue(Guid owner, string? name, Scopes? permissions, out Issued? issued)
+    {
+        issued = null;
+        name = name?.Trim();
+        if (owner == Guid.Empty || string.IsNullOrEmpty(name) || name.Length > 60 || name.Any(char.IsControl)
+            || permissions?.Allows("Context") != true) return false;
+
+        lock (_gate)
+        {
+            if (_grants.Count(g => g.Owner == owner) >= 10) return false;
+            var key = "jfai_" + WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+            var info = new KeyInfo(Guid.NewGuid(), name, permissions, DateTimeOffset.UtcNow);
+            Save([.. _grants, new Grant(owner, info, Hash(key))]);
+            issued = new Issued(info.Id, key);
+            return true;
+        }
+    }
+
+    internal Grant? Lookup(string? key)
+    {
+        if (key is not { Length: 48 } || !key.StartsWith("jfai_", StringComparison.Ordinal)) return null;
+        var hash = Hash(key);
+        lock (_gate) return _grants.FirstOrDefault(g => g.Hash == hash);
+    }
+
+    internal bool Revoke(Guid owner, Guid id)
+    {
+        lock (_gate)
+        {
+            var next = _grants.Where(g => g.Owner != owner || g.Info.Id != id).ToArray();
+            if (next.Length == _grants.Length) return false;
+            Save(next);
+            return true;
+        }
+    }
+
+    private static string Hash(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+
+    private void Save(Grant[] next)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var temp = _path + ".tmp";
+        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(next));
+        File.Move(temp, _path, overwrite: true);
+        _grants = next;
+    }
+}

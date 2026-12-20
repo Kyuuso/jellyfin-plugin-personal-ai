@@ -1,0 +1,86 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text.Json;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Serialization;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.PersonalAI;
+
+public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
+    : BasePlugin<BasePluginConfiguration>(paths, serializer)
+{
+    internal static readonly Guid PluginId = Guid.Parse("a4198b25-662f-4296-871b-e40e1fb166a1");
+    public override Guid Id => PluginId;
+    public override string Name => "Personal AI";
+    public override string Description => "Claves personales de solo lectura para recomendaciones de series y películas.";
+}
+
+public sealed class Services : IPluginServiceRegistrator
+{
+    public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)
+    {
+        services.AddSingleton(provider => new AccessStore(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "keys.json")));
+        services.AddHostedService<ProfileLink>();
+    }
+}
+
+// File Transformation provides the web hook. Never rewrite Jellyfin's index.html on disk.
+public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var contract = AssemblyLoadContext.All.SelectMany(c => c.Assemblies)
+                .Select(a => a.GetType("Jellyfin.Plugin.FileTransformation.PluginInterface"))
+                .FirstOrDefault(t => t != null);
+            var register = contract?.GetMethod("RegisterTransformation", BindingFlags.Public | BindingFlags.Static);
+            if (register == null)
+            {
+                logger.LogWarning("Personal AI requires File Transformation to add the profile button");
+                return Task.CompletedTask;
+            }
+
+            // Resolve JObject in the other plugin's load context, without shipping another Newtonsoft.Json.
+            var payload = JsonSerializer.Serialize(new
+            {
+                id = Plugin.PluginId,
+                fileNamePattern = "index.html",
+                callbackAssembly = typeof(ProfileLink).Assembly.FullName,
+                callbackClass = typeof(ProfileLink).FullName,
+                callbackMethod = nameof(Inject)
+            });
+            var parse = register.GetParameters()[0].ParameterType.GetMethod("Parse", [typeof(string)])!;
+            register.Invoke(null, [parse.Invoke(null, [payload])]);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Personal AI could not add the web profile button");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public sealed class Page
+    {
+        public string Contents { get; set; } = "";
+    }
+
+    public static string Inject(Page page)
+    {
+        var index = page.Contents.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+        return index < 0 || page.Contents.Contains("../AI/profile.js", StringComparison.Ordinal)
+            ? page.Contents
+            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=1.0.0\"></script>");
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}

@@ -1,0 +1,9 @@
+.work/
+bin/
+obj/
+dist/
+*.user
+__pycache__/
+.env
+.vs/
+docs/superpowers/
