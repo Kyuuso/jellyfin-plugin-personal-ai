@@ -53,6 +53,7 @@ def run():
     assert b"../AI/profile.js" in api("/web/index.html")
     assert b"personalAIProfile" in api("/AI/profile.js")
     assert b"AllRatings" in api("/AI/profile.js")
+    assert b"WriteRatings" in api("/AI/profile.js") and b"Confirmar cambios" in api("/AI/profile.js")
     if not info["StartupWizardCompleted"]:
         api("/Startup/Configuration", "POST", {"ServerName": "PersonalAI-Test", "UICulture": "es",
             "MetadataCountryCode": "ES", "PreferredMetadataLanguage": "es"})
@@ -203,7 +204,99 @@ def run():
     for issued in (first, full, cat, rated, stats_only, fav, votes):
         api("/AI/Keys/" + issued["Id"], "DELETE", token=token)
         api("/AI/Context", key=issued["Key"], expect=(401,))
-    print(f"PASS - {checks} HTTP checks, two users, restricted libraries, progress, next up, new items and ratings")
+    check_imports(uid, admin, token, policy, visible, movie, next(m["Id"] for m in movies if m["Id"] != movie))
+    print(f"PASS - {checks} HTTP checks including permissions, imports, conflicts and undo")
+
+
+def check_imports(uid, admin, token, policy, visible, movie, secret):
+    def issue(**scopes):
+        return api("/AI/Keys", "POST", {"Name":"Demo agent", "Permissions":dict(Library=True, **scopes)}, token)
+
+    def remove(entry):
+        api("/AI/Keys/" + entry["Id"], "DELETE", token=token)
+
+    def state():
+        return api("/Items/" + movie, token=token)["UserData"]
+
+    def submit(entry, *items, expect=(200,)):
+        return api("/AI/Imports", "POST", {"Source":"MovieLens", "Items":items}, key=entry["Key"], expect=expect)
+
+    def listed(entry):
+        return "/AI/Imports/" + entry["Id"]
+
+    read = issue(History=True, Favorites=True, AllRatings=True, Ratings=True, Progress=True)
+    ratings = issue(WriteRatings=True)
+    all_fields = issue(WriteRatings=True, WritePlayed=True, WriteFavorites=True)
+    base = {"Type":"Movie", "Id":movie}
+    hidden = {"Type":"Movie", "Id":secret}
+    ids = api("/Items/" + movie + "?fields=ProviderIds", token=token).get("ProviderIds", {})
+    external = {"Type":"Movie", "ProviderIds":{"tmdb":ids["Tmdb"]}} if "Tmdb" in ids else base
+    change = dict(external, Rating=0, Played=False, Favorite=False)
+    submit(read, change, expect=(403,))
+    submit(ratings, change, expect=(403,))
+    submit(ratings, dict(base, Rating=11), expect=(400,))
+    submit(ratings, dict(base, Rating=1, Likes=True), expect=(400,))
+    submit(all_fields, dict(base, Type="Series", Played=True), expect=(400,))
+    submit(all_fields, dict(base, Played=False, UserId=uid), expect=(400,))
+    submit(all_fields, *[change]*201, expect=(400,))
+    submit(all_fields, expect=(400,))
+    api("/AI/Imports", "POST", {"Items":[change]}, token=token, expect=(401,))
+    api("/AI/Imports?userId=" + uid, "POST", {"Items":[change]}, key=all_fields["Key"], expect=(400,))
+    found = api("/AI/Match", "POST", {"Items":[external, hidden, dict(base, Type="Series")]}, key=read["Key"])
+    assert found["Items"][0]["Id"] == movie and "Rating" not in str(found)
+    assert all(r["Status"] == "Unmatched" for r in found["Items"][1:]) and "Secret" not in str(found)
+    duplicate = submit(all_fields, change, dict(base, Rating=2))
+    assert duplicate["Matched"] == 0 and not duplicate.get("Id")
+    before = state()
+    assert before["Rating"] == 8 and before["Played"] and before["IsFavorite"]
+    receipt = submit(all_fields, change, dict(hidden, Rating=9))
+    assert receipt["Matched"] == 1 and receipt["Skipped"] == 1 and "Secret" not in str(receipt)
+    assert "Before" not in receipt and "Rating" not in str(receipt) and state() == before
+    path = listed(receipt)
+    api("/AI/Imports", key=all_fields["Key"], expect=(401,403))
+    api(path, key=all_fields["Key"], expect=(401,403))
+    api(path + "/Confirm", "POST", key=all_fields["Key"], expect=(401,403))
+    api(path, token=admin, expect=(404,))
+    api(path + "/Confirm", "POST", token=admin, expect=(404,))
+    assert any(b["Id"] == receipt["Id"] for b in api("/AI/Imports", token=token))
+    preview = api(path, token=token)
+    assert preview["Status"] == "Pending" and len(preview["Rows"]) == 1
+    assert preview["Rows"][0]["Before"]["Rating"] == 8 and preview["Rows"][0]["After"]["Rating"] == 0
+    policy.update(EnabledFolders=[])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+    api(path, token=token, expect=(409,))
+    api(path + "/Confirm", "POST", token=token, expect=(409,))
+    policy.update(EnabledFolders=[visible])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+    assert state() == before
+    api(path + "/Confirm", "POST", token=token)
+    new = state()
+    assert new["Rating"] == 0 and not new["Played"] and not new["IsFavorite"] and new["PlayCount"] == 0
+    reads = api("/AI/Context", key=read["Key"])
+    assert reads["Ratings"]["Items"][0]["Rating"] == 0 and reads["History"]["Total"] == reads["Favorites"]["Total"] == 0
+    api(path + "/Confirm", "POST", token=token, expect=(409,))
+    api(path + "/Undo", "POST", token=admin, expect=(404,))
+    assert api(path, token=token)["Status"] == "Applied"
+    remove(all_fields)
+    api(path + "/Undo", "POST", token=token)
+    assert state() == before and api(path, token=token)["Status"] == "Undone"
+    api(path + "/Undo", "POST", token=token, expect=(409,))
+    path = listed(submit(ratings, dict(base, Likes=False)))
+    api("/UserItems/" + movie + "/UserData", "POST", {"ItemId":movie,"Rating":6}, token)
+    api(path + "/Confirm", "POST", token=token, expect=(409,))
+    api(path, "DELETE", token=token)
+    assert state()["Rating"] == 6
+    path = listed(submit(ratings, dict(base, ClearRating=True)))
+    api(path + "/Confirm", "POST", token=token)
+    assert state().get("Rating") is None
+    api("/UserItems/" + movie + "/UserData", "POST", {"ItemId":movie,"Rating":8}, token)
+    api(path + "/Undo", "POST", token=token, expect=(409,))
+    assert state()["Rating"] == 8
+    path = listed(submit(ratings, dict(base, Rating=2)))
+    remove(ratings)
+    api(path + "/Confirm", "POST", token=token, expect=(404,409))
+    assert state()["Rating"] == 8
+    remove(read)
 
 
 def check_series(api, uid, admin, token, policy, visible, rated, history, private, votes):
@@ -271,6 +364,30 @@ def check_series(api, uid, admin, token, policy, visible, rated, history, privat
     assert [row["PlayCount"] for row in summary["Stats"]["MostPlayed"]] == [5,2,1]
     assert "Rating" not in str(api("/AI/Context", key=private))
     assert api("/AI/Profile", key=rated)["Profile"]["Genres"][0]["RatedTitles"] >= 1
+    writer = api("/AI/Keys", "POST", {"Name":"Batch","Permissions":{
+        "Library":True,"WritePlayed":True,"WriteFavorites":True,"WriteRatings":True}}, token)
+    mixed = {"Items":[{"Type":"Series","Id":series,"Rating":2},
+                       {"Type":"Episode","Id":second,"Played":False,"Favorite":True}]}
+    path = "/AI/Imports/" + api("/AI/Imports", "POST", mixed, key=writer["Key"])["Id"]
+    update(second, Played=True, PlayCount=2, Rating=7)
+    api(path + "/Confirm", "POST", token=token, expect=(409,))
+    assert api("/Items/" + series, token=token)["UserData"]["Rating"] == 9
+    api(path, "DELETE", token=token)
+    update(second, Played=True, PlayCount=1, Rating=7)
+    path = "/AI/Imports/" + api("/AI/Imports", "POST", mixed, key=writer["Key"])["Id"]
+    assert len(api(path, token=token)["Rows"]) == 2
+    api(path + "/Confirm", "POST", token=token)
+    assert api("/Items/" + series, token=token)["UserData"]["Rating"] == 2
+    changed = api("/Items/" + second, token=token)["UserData"]
+    assert not changed["Played"] and changed["IsFavorite"]
+    update(second, Rating=6)
+    api(path + "/Undo", "POST", token=token)
+    restored = api("/Items/" + second, token=token)["UserData"]
+    assert restored["Played"] and restored["Rating"] == 6 and not restored["IsFavorite"]
+    assert api("/Items/" + series, token=token)["UserData"]["Rating"] == 9
+    update(second, Rating=7)
+    api(path, "DELETE", token=token)
+    api("/AI/Keys/" + writer["Id"], "DELETE", token=token)
 
 
 if __name__ == "__main__":

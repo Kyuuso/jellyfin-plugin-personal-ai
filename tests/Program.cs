@@ -23,6 +23,65 @@ try
     Check(!JsonSerializer.Deserialize<Scopes>("{}")!.Ratings, "legacy keys default to private ratings");
     var legacy = JsonSerializer.Deserialize<Scopes>("""{"Ratings":true,"History":true}""")!;
     Check(!legacy.AllRatings && !legacy.Allows("Ratings"), "1.1 cannot read the full ratings feed");
+    var v12 = JsonSerializer.Deserialize<Scopes>("""{"Library":true,"Ratings":true,"AllRatings":true,"History":true}""")!;
+    Check(!v12.CanPropose, "read-only keys never acquire write access");
+    var writer = new Scopes(Library: true, WriteRatings: true);
+    Check(writer.CanPropose && !writer.Allows("Ratings") && !writer.Allows("History"), "proposal scopes are separate");
+    Check(!db.TryIssue(other, "No catalog", new(WritePlayed: true, Stats: true), out _), "matching requires catalog");
+    Check(db.TryIssue(other, "New agent", writer, out var author) && db.Lookup(author!.Key)!.Permissions.CanPropose
+        && db.Revoke(other, author.Id), "explicit import permission");
+    var movie = new ImportInput("Movie", ProviderIds: new() { ["tmdb"] = "900" }, Rating: 0);
+    Check(movie.Valid(true) && movie.Allowed(writer) && !movie.Allowed(v12), "a zero rating is valid");
+    Check(!(movie with { Favorite = false }).Allowed(writer) && !(movie with { Played = true }).Allowed(writer),
+        "all requested fields require permission");
+    Check(!(movie with { Type = "Series", Played = true }).Valid(true)
+        && !(movie with { Rating = double.NaN }).Valid(true) && !(movie with { Rating = 11 }).Valid(true)
+        && !(movie with { Rating = -1 }).Valid(true), "reject series playback and invalid scores");
+    Check(!(movie with { Likes = false }).Valid(true) && !(movie with { ClearRating = true }).Valid(true),
+        "reject competing rating commands");
+    Check(!(movie with { ProviderIds = null }).Valid(true) && !(movie with { Id = "123" }).Valid(true)
+        && !(movie with { ProviderIds = new() { ["Tmdb"] = "bad" } }).Valid(true), "require exact identifiers");
+    Check(!movie.Valid(false) && (movie with { Rating = null }).Valid(false), "matching does not accept edits");
+    var before = new Taste(7.5, false, false, 0, 400, DateTime.UtcNow);
+    var after = before.Apply(movie);
+    Check(after == before with { Rating = 0 }, "ratings preserve playback and favorites");
+    Check(before.Apply(movie with { Rating = null, Likes = false }).Rating == 1
+        && before.Apply(movie with { Rating = null, ClearRating = true }).Rating == null, "Jellyfin votes and clear");
+    var seen = before.Apply(movie with { Rating = null, Played = true });
+    Check(seen.Played && seen.PlayCount == 1 && seen.Position == 0 && seen.LastPlayed == before.LastPlayed, "mark watched");
+    Check(seen.Apply(movie with { Rating = null, Played = true }) == seen, "do not inflate plays");
+    Check(seen.Apply(movie with { Rating = null, Played = false }) is { Played: false, PlayCount: 0, LastPlayed: null },
+        "clear watched status explicitly");
+    Check((after with { Favorite = true }).Transition(after, before) == before with { Favorite = true },
+        "undo preserves unrelated changes");
+    Check((after with { Rating = 9 }).Transition(after, before) == null, "conflict preserves newer user rating");
+    Check((before with { Position = 401 }).Transition(before, seen) == null, "do not overwrite new progress");
+    Check(before.ForProposal(movie) is { Rating: 7.5, LastPlayed: null, Position: 0 },
+        "a vote proposal does not persist playback data");
+    var journalPath = path + ".imports";
+    var journal = new ImportStore(journalPath);
+    var draft = new ImportBatch(Guid.NewGuid(), Guid.NewGuid(), "Demo", null, DateTimeOffset.UtcNow, 0,
+        [new(Guid.NewGuid(), "Movie", "Example", "Tmdb=123", before, after)]);
+    journal.Save(user, draft);
+    Check(journal.Get(other, draft.Id) == null, "separate account journals");
+    var interrupted = draft with { Status = "Applying", Attempted = 1 };
+    journal.Save(user, interrupted);
+    var loaded = new ImportStore(journalPath).Get(user, draft.Id)!;
+    Check(loaded.Status == "Applying" && loaded.Attempted == 1 && loaded.Rows[0].Before == before, "recover after restart");
+    journal.Save(user, draft with { Id = Guid.NewGuid(), Created = DateTimeOffset.UtcNow.AddDays(-8) });
+    Check(journal.List(user).Length == 1, "expire unapproved proposals");
+    for (var i = 0; i < 32; ++i)
+        journal.Save(user, draft with { Id = Guid.NewGuid(), Status = "Applied", Attempted = 1 });
+    Check(journal.List(user).Length == 31 && journal.Get(user, draft.Id) != null, "limit completed history only");
+    var lateApproval = draft with { Id = Guid.NewGuid(), Created = draft.Created.AddDays(-1), Status = "Applied",
+        Attempted = 1, Reviewed = DateTimeOffset.UtcNow };
+    journal.Save(user, lateApproval);
+    Check(journal.List(user).Any(b => b.Id == lateApproval.Id), "retention follows confirmation, not original request");
+    Check(interrupted.FailedAt(0) is { Status: "Pending", Attempted: 0 }, "first item failed before writing");
+    var partial = (interrupted with { Attempted = 2, Rows = [draft.Rows[0], draft.Rows[0] with { Id = Guid.NewGuid() }] })
+        .FailedAt(1);
+    Check(partial.Status == "Applying" && partial.Affected.Length == 1 && partial.Affected[0].Id == draft.Rows[0].Id,
+        "known failure on second row permits recovery of the first row only");
     Check(db.TryIssue(other, "All votes", new(AllRatings: true), out var votesKey)
         && db.Lookup(votesKey!.Key)!.Permissions.Allows("Ratings") && db.Revoke(other, votesKey.Id), "explicit all ratings");
     Check(!new Scopes(AllRatings: true).Allows("Profile") && !new Scopes(AllRatings: true).Allows("History"),
@@ -115,4 +174,5 @@ try
 finally
 {
     File.Delete(path);
+    if (Directory.Exists(path + ".imports")) Directory.Delete(path + ".imports", true);
 }

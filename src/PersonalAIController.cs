@@ -14,7 +14,7 @@ namespace Jellyfin.Plugin.PersonalAI;
 [ApiController]
 [Route("AI")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class PersonalAIController(AccessStore store, IUserManager users, ILibraryManager library,
+public sealed partial class PersonalAIController(AccessStore store, ImportStore imports, IUserManager users, ILibraryManager library,
     IUserDataManager userData, INetworkManager network, ITVSeriesManager series,
     IDbContextFactory<JellyfinDbContext> database) : ControllerBase
 {
@@ -38,7 +38,13 @@ public sealed class PersonalAIController(AccessStore store, IUserManager users, 
     public IActionResult RevokeKey(Guid keyId)
     {
         if (AccessStore.Owner(User) is not { } id) return StatusCode(403);
-        return store.Revoke(id, keyId) ? NoContent() : NotFound();
+        lock (imports.Gate(id))
+        {
+            if (!store.Revoke(id, keyId)) return NotFound();
+            foreach (var batch in imports.List(id).Where(b => b.KeyId == keyId && b.Status == "Pending"))
+                imports.Remove(id, batch.Id);
+            return NoContent();
+        }
     }
 
     private User? ActiveOwner(Guid id)

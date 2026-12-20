@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <Compile Include="../src/Access.cs;../src/Recommendations.cs" />
+    <Compile Include="../src/Access.cs;../src/Recommendations.cs;../src/Imports.cs" />
   </ItemGroup>
 </Project>

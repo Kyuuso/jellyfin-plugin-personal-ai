@@ -54,7 +54,7 @@ internal static class Recommendations
             var name = key.ToUpperInvariant() switch
             {
                 "TMDB" => "Tmdb", "IMDB" => "Imdb", "TVDB" => "Tvdb",
-                "ANIDB" => "AniDB", "ANILIST" => "AniList", _ => null
+                "ANIDB" => "AniDB", "ANILIST" => "AniList", "MAL" or "MYANIMELIST" => "Mal", _ => null
             };
             if (name == null || string.IsNullOrEmpty(value) || value.Length > 16) continue;
             var digits = value;

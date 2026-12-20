@@ -19,7 +19,7 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
     internal static readonly Guid PluginId = Guid.Parse("a4198b25-662f-4296-871b-e40e1fb166a1");
     public override Guid Id => PluginId;
     public override string Name => "Personal AI";
-    public override string Description => "Claves personales de solo lectura para recomendaciones de series y películas.";
+    public override string Description => "Recomendaciones e importaciones con permisos por agente y confirmación personal.";
 }
 
 public sealed class Services : IPluginServiceRegistrator
@@ -28,6 +28,8 @@ public sealed class Services : IPluginServiceRegistrator
     {
         services.AddSingleton(provider => new AccessStore(Path.Combine(
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "keys.json")));
+        services.AddSingleton(provider => new ImportStore(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "imports")));
         services.AddHostedService<ProfileLink>();
     }
 }
@@ -79,7 +81,7 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
         var index = page.Contents.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
         return index < 0 || page.Contents.Contains("../AI/profile.js", StringComparison.Ordinal)
             ? page.Contents
-            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=1.2.0\"></script>");
+            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=1.5.0\"></script>");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

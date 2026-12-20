@@ -1,0 +1,132 @@
+using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations;
+using Jellyfin.Database.Implementations.Entities;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace Jellyfin.Plugin.PersonalAI;
+
+internal sealed record MatchResult(int Index, string Status, string? Id = null, string? Title = null);
+
+internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager data,
+    IDbContextFactory<JellyfinDbContext> database, User user)
+{
+    internal Dictionary<Guid, BaseItem> Visible(Guid[] ids)
+    {
+        if (ids.Length == 0) return [];
+        var query = new InternalItemsQuery(user)
+        {
+            Recursive = true, IsVirtualItem = false, CollapseBoxSetItems = false, EnableTotalRecordCount = false,
+            IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
+        };
+        // As in the ratings feed, scope to this account before adding explicit IDs.
+        library.ConfigureUserAccess(query, user);
+        if (query.TopParentIds.Length == 0) return [];
+        query.ItemIds = ids;
+        return library.GetUserRootFolder().GetItems(query).Items
+            .Where(item => item.IsVisibleStandalone(user)
+                && (item is not Episode episode || episode.Series?.IsVisibleStandalone(user) == true))
+            .ToDictionary(item => item.Id);
+    }
+
+    private static string Title(BaseItem item) => item is Episode ep
+        ? $"{ep.Series.Name} · S{ep.ParentIndexNumber:00}E{ep.IndexNumber:00} · {ep.Name}"
+        : item.ProductionYear is int year ? $"{item.Name} ({year})" : item.Name;
+
+    private static string Identity(BaseItem item)
+    {
+        var ids = Recommendations.ExternalIds(item.ProviderIds);
+        var parent = item is Episode episode ? episode.SeriesId.ToString("N") : "";
+        return parent + "|" + string.Join("|", (ids ?? []).OrderBy(k => k.Key).Select(k => k.Key + "=" + k.Value));
+    }
+
+    private static bool Matches(ImportInput input, BaseItem item)
+    {
+        if (input.Type != item.GetType().Name || (input.Id != null && Guid.Parse(input.Id) != item.Id)) return false;
+        if (input.ProviderIds == null) return true;
+        var ids = Recommendations.ExternalIds(item.ProviderIds);
+        return ids != null && Recommendations.ExternalIds(input.ProviderIds)!.All(k => ids.GetValueOrDefault(k.Key) == k.Value);
+    }
+
+    internal (MatchResult[] Results, ImportRow[] Rows) Resolve(ImportInput[] inputs, bool edit)
+    {
+        var ids = inputs.Where(i => i.Id != null).Select(i => Guid.Parse(i.Id!)).ToHashSet();
+        var values = inputs.Where(i => i.Id == null).SelectMany(i => i.ProviderIds!.Values).Distinct().ToArray();
+        if (values.Length > 0)
+        {
+            using var db = database.CreateDbContext();
+            // The database supplies candidates only. Resolve provider names, types and access below.
+            var candidates = db.Set<BaseItemProvider>().AsNoTracking().Where(p => values.Contains(p.ProviderValue))
+                .Select(p => p.ItemId).Distinct().Take(5001).ToArray();
+            if (candidates.Length > 5000) throw new InvalidDataException("Too many matching IDs");
+            ids.UnionWith(candidates);
+        }
+
+        var visible = Visible(ids.ToArray());
+        var results = inputs.Select((input, index) =>
+        {
+            var found = visible.Values.Where(item => Matches(input, item)).Take(2).ToArray();
+            return found.Length switch
+            {
+                1 => new MatchResult(index, "Matched", found[0].Id.ToString("N"), Title(found[0])),
+                0 => new MatchResult(index, "Unmatched"),
+                _ => new MatchResult(index, "Ambiguous")
+            };
+        }).ToArray();
+        if (!edit) return (results, []);
+
+        var rows = new List<ImportRow>();
+        var states = data.GetUserDataBatch(results.Where(r => r.Id != null)
+            .Select(r => visible[Guid.Parse(r.Id!)]).DistinctBy(i => i.Id).ToArray(), user);
+        foreach (var group in results.Where(r => r.Id != null).GroupBy(r => r.Id!))
+        {
+            if (group.Count() > 1)
+            {
+                foreach (var duplicate in group) results[duplicate.Index] = new(duplicate.Index, "Duplicate");
+                continue;
+            }
+
+            var match = group.Single();
+            var item = visible[Guid.Parse(group.Key)];
+            var input = inputs[match.Index];
+            var before = Snapshot(states[item.Id]).ForProposal(input);
+            rows.Add(new(item.Id, item.GetType().Name, match.Title!, Identity(item), before, before.Apply(input)));
+        }
+        return (results, rows.ToArray());
+    }
+
+    private UserItemData Current(BaseItem item) => data.GetUserDataBatch([item], user)[item.Id];
+
+    private static Taste Snapshot(UserItemData state) => new(state.Rating, state.IsFavorite, state.Played,
+        state.PlayCount, state.PlaybackPositionTicks, state.LastPlayedDate);
+
+    internal static bool SameItem(ImportRow row, BaseItem item) =>
+        row.Type == item.GetType().Name && row.Title == Title(item) && row.Identity == Identity(item);
+
+    internal bool Transition(ImportRow row, BaseItem item, bool undo, bool save, bool recovering)
+    {
+        var current = Current(item);
+        var from = undo ? row.After : row.Before;
+        var to = undo ? row.Before : row.After;
+        var snapshot = Snapshot(current);
+        var next = snapshot.Transition(from, to);
+        // After a restart a write-ahead entry may not have reached Jellyfin, or may already be undone.
+        if (next == null) return recovering && snapshot.Transition(to, from) != null;
+        if (!save || next == snapshot) return true;
+        var updated = new UserItemData
+        {
+            Key = current.Key, AudioStreamIndex = current.AudioStreamIndex, SubtitleStreamIndex = current.SubtitleStreamIndex,
+            IsFavorite = next.Favorite, Rating = next.Rating, Played = next.Played, PlayCount = next.PlayCount,
+            PlaybackPositionTicks = next.Position, LastPlayedDate = next.LastPlayed
+        };
+        // Jellyfin refreshes UserData on the instance passed to SaveUserData. Use the same
+        // cached instance as the item detail page, not a detached search result.
+        var target = library.GetItemById(item.Id);
+        if (target == null || !SameItem(row, target) || !target.IsVisibleStandalone(user)) return false;
+        data.SaveUserData(user, target, updated, UserDataSaveReason.Import, CancellationToken.None);
+        return true;
+    }
+}

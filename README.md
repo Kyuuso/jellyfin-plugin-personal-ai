@@ -6,7 +6,7 @@ Desde su perfil web, cada usuario crea claves independientes para agentes y pued
 
 Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada clave puede incluir historial, favoritos, contenido en curso, catálogo, estadísticas y valoraciones opcionales. El resumen agrupa los episodios por serie. El agente realiza las recomendaciones y cualquier búsqueda externa. El plugin no llama a servicios de IA.
 
-**Al actualizar a 1.2**, las claves existentes conservan sus permisos. Las que ya tienen historial y progreso reciben también el siguiente episodio y la fecha del último avance. El permiso de catálogo incluye las novedades. Para compartir también las notas de títulos que figuran como no vistos, crea una clave con **Lista completa de mis valoraciones**, configura el agente y revoca la clave anterior. Es opcional.
+**Al actualizar a 1.5**, las claves existentes siguen siendo de solo lectura. Para importar gustos, crea una clave nueva con **Catálogo** y los permisos de propuesta que necesites. Cada lote requiere tu confirmación en Jellyfin Web. Las recomendaciones habituales siguen funcionando sin activar las importaciones.
 
 ## Instalar desde el catálogo de Jellyfin
 
@@ -28,6 +28,49 @@ Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada 
 4. Pulsa **Ocultar clave**. Si la pierdes, revócala y crea otra. **Revocar** impide futuras consultas, pero no borra los datos ya guardados por el agente.
 
 Se admiten hasta 10 claves por cuenta. Las cuentas limitadas a una lista de dispositivos no pueden crear ni usar claves de agente. Se comprueban el horario parental, la desactivación de la cuenta y las restricciones de acceso remoto en cada consulta.
+
+## Importar gustos desde un agente
+
+1. En **Perfil → Integraciones de IA**, activa **Catálogo** y elige qué puede proponer el agente. Puedes autorizar notas, favoritos y vistos por separado. Estos permisos no le dan acceso de lectura al historial ni a las notas.
+2. Pide al agente que convierta tu exportación de MovieLens, Trakt, AniList o MyAnimeList al formato de abajo. El agente se encarga de obtener los datos y adaptar la escala de las notas. El plugin recibe JSON y no necesita las contraseñas de esos servicios.
+3. En **Importaciones e historial**, pulsa **Actualizar → Revisar**. Comprueba los títulos, las notas anteriores y nuevas y cualquier cambio en las reproducciones. Elige **Confirmar cambios** o **Rechazar**. Si quieres corregir una fila, rechaza el lote y pide otro.
+4. Para revertirlo, abre **Ver cambios → Deshacer cambios**. Funciona incluso tras revocar la clave. **Borrar registro** elimina la opción de deshacer y conserva los cambios en Jellyfin.
+
+### Formato para agentes
+
+Usa HTTPS con `X-AI-Key` y `Content-Type: application/json`. Las dos rutas requieren `Library`. No envíes credenciales ni identificadores de usuario en el cuerpo o la URL.
+
+- `POST /AI/Match` busca coincidencias sin modificar nada. Envía `{"Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"}}]}`. Cada resultado incluye el índice original desde cero y el estado. Las coincidencias incluyen el identificador local y el título.
+- `POST /AI/Imports` propone de 1 a 200 elementos por lote. El campo opcional `Source` identifica la procedencia. Límite de 256 KiB por petición.
+
+```json
+{
+  "Source": "MovieLens",
+  "Items": [
+    { "Type": "Movie", "ProviderIds": { "Imdb": "tt0133093" }, "Rating": 9, "Favorite": true },
+    { "Type": "Series", "ProviderIds": { "Tmdb": "1396" }, "Likes": true },
+    { "Type": "Episode", "ProviderIds": { "Tvdb": "349232" }, "Played": true }
+  ]
+}
+```
+
+| Permiso | Cambios permitidos |
+| --- | --- |
+| `WriteRatings` | Una opción entre `Rating` (0 a 10), `Likes` (sí equivale a 10 y no a 1) y `ClearRating: true` (quitar nota). |
+| `WriteFavorites` | `Favorite` con valor verdadero o falso. |
+| `WritePlayed` | `Played` para películas y episodios individuales. No marca series enteras. |
+
+Cada fila requiere `Type` y el `Id` local de Jellyfin o uno o varios `ProviderIds` del propio elemento. Si se indican varios identificadores, todos deben coincidir. Para un episodio usa su identificador de episodio. Un ID de MovieLens necesita convertirse primero a uno compatible, por ejemplo IMDb. Si una película tiene 4,5 sobre 5, envía 9 sobre 10. Evita inferir vistos o favoritos a partir de una nota.
+
+Los campos omitidos se conservan. Cambiar a visto borra el punto de reanudación, asegura al menos una reproducción y conserva la fecha disponible. Cambiar a no visto borra el avance, la fecha y el contador. Una nota por sí sola no altera estos datos.
+
+El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, un `Id` de propuesta. `Unmatched`, `Ambiguous` y `Duplicate` se omiten. Una respuesta correcta aún requiere confirmación. Solo la sesión de la cuenta puede revisar, confirmar, rechazar o deshacer. Si falta un permiso se rechaza toda la petición (403). Una propuesta con datos inválidos devuelve 400. Al alcanzar diez propuestas abiertas se devuelve 429.
+
+### Historial y seguridad
+
+Las propuestas pendientes caducan a los siete días y se retiran al revocar la clave. El historial conserva hasta 30 lotes terminados por cuenta, ordenados por fecha de revisión. Protege `DataPath/personal-ai/imports` y sus copias de seguridad. Allí se guardan referencias a títulos, la procedencia y los valores necesarios para revisar o deshacer las operaciones.
+
+Antes de confirmar y deshacer se revisan de nuevo el acceso, la identidad de cada título y los campos que van a cambiar. Si hay un conflicto (409), revisa los datos actuales. Jellyfin escribe por título. Si se interrumpe el proceso, abre el registro y usa **Deshacer cambios** para recuperar los elementos afectados. Los cambios posteriores en otros campos se conservan.
 
 ## Consultas de lectura
 
@@ -52,7 +95,7 @@ Las mismas reglas se aplican al resumen de `/AI/Context`.
 
 - **Continuar viendo**. `DaysSinceLastPlayed` cuenta días completos desde la última reproducción. Una pausa larga por sí sola no demuestra abandono. `NextUp` usa la selección de Jellyfin, incluidos episodios que se pueden reanudar.
 - **Novedades**. `DateAdded` corresponde a `DateCreated` en Jellyfin. Según el servidor puede ser la fecha de creación del archivo. No indica el estreno.
-- **Identificadores**. Cuando existen, `ProviderIds` identifica el elemento y `SeriesProviderIds` identifica la serie accesible de un episodio. En un resumen de serie, `ProviderIds` corresponde a la serie. Solo se incluyen identificadores válidos de TMDb, IMDb, TVDb, AniDB y AniList. Los campos `Id` y `SeriesId` son locales.
+- **Identificadores**. Cuando existen, `ProviderIds` identifica el elemento y `SeriesProviderIds` identifica la serie accesible de un episodio. En un resumen de serie, `ProviderIds` corresponde a la serie. Se admiten TMDb, IMDb, TVDb, AniDB, AniList y MyAnimeList (`Mal`). Los campos `Id` y `SeriesId` son locales.
 - **Lista completa de valoraciones** (`AllRatings`) se puede autorizar por sí sola. La sección `Ratings` devuelve notas y votos, sin historial, favoritos ni progreso. Por ejemplo, un agente puede detectar un voto negativo de una película marcada como no vista. La lista se limita a bibliotecas accesibles y no modifica el resumen de géneros.
 
 - **Historial** incluye `PlayCount`. Jellyfin puede incrementarlo al iniciar una reproducción. Un valor de tres no garantiza tres visionados completos ni una valoración positiva. En el resumen de una serie se suman los contadores de los episodios distintos de la página.
@@ -84,6 +127,8 @@ node --check src/Web/profile.js
 ```
 
 La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
+
+Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
 
 ## Publicar una actualización
 

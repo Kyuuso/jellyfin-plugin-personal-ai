@@ -11,7 +11,10 @@
         Library: 'Catálogo, fechas de incorporación y novedades de mis bibliotecas',
         Stats: 'Totales vistos. Con historial, también los 10 títulos más reproducidos',
         Ratings: 'Notas y «me gusta» solo en el historial, favoritos o contenido en curso que autorice',
-        AllRatings: 'Lista completa de mis valoraciones, incluso de títulos que figuran como no vistos'
+        AllRatings: 'Lista completa de mis valoraciones, incluso de títulos que figuran como no vistos',
+        WriteRatings: 'Proponer notas, votos o quitar valoraciones',
+        WriteFavorites: 'Proponer añadir o quitar favoritos',
+        WritePlayed: 'Proponer marcar películas y episodios como vistos o no vistos'
     };
     const t = (obj, key) => obj[key] ?? obj[key[0].toLowerCase() + key.slice(1)];
     const normalized = value => String(value || '').replaceAll('-', '').toLowerCase();
@@ -43,7 +46,13 @@
           .personal-ai textarea{font: .9em/1.6 monospace;resize:vertical;min-height:6em}
           .personal-ai button{font:inherit;color:inherit;border:0;border-radius:.35em;background:rgba(127,127,127,.25);padding:.55em 1em;cursor:pointer;margin:.65em .5em .2em 0}
           .personal-ai button:focus-visible,.personal-ai button:hover{outline:2px solid #00a4dc}
-          .personal-ai button[type=submit]{background:#006c98;color:white}
+          .personal-ai button[type=submit],.personal-ai .ai-approve{background:#006c98;color:white}
+          .personal-ai .ai-imports{margin-bottom:1.2em;overflow-wrap:anywhere}
+          .personal-ai .ai-imports article{padding:.8em 0;border-bottom:1px solid #8886}
+          .personal-ai .ai-imports small{display:block;opacity:.85}
+          .personal-ai .ai-preview{margin:.65em 0;max-height:22em;overflow:auto}
+          .personal-ai .ai-preview div{padding:.45em 0}
+          .personal-ai .ai-proposals{border:1px solid #8886;border-radius:.5em;padding:.6em .8em;margin-top:.7em}
           .personal-ai button:disabled{opacity:.55;cursor:default}
           .personal-ai .ai-saved,.personal-ai .ai-key{border-top:1px solid rgba(127,127,127,.5);margin-top:1em;padding-top:1em;overflow-wrap:anywhere}
           .personal-ai .ai-saved small{display:block;opacity:.8}
@@ -51,10 +60,21 @@
         </style>
         <summary>Integraciones de IA</summary>
         <div class="ai-card">
-          <p class="ai-note">Cada clave permite a un agente consultar solo lo que marques. No permite reproducir ni modificar contenido. Comparte la clave únicamente con servicios de confianza.</p>
+          <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí. Ninguna clave permite reproducir contenido.</p>
+          <div class="ai-imports">
+            <strong>Importaciones e historial</strong>
+            <button type="button" class="ai-reload">Actualizar</button>
+            <small>Las propuestas caducan a los 7 días. Se guardan los últimos 30 lotes revisados.</small>
+            <div class="ai-feedback" role="status" aria-live="polite"></div>
+            <div class="ai-batches"></div>
+          </div>
           <form>
             <label>Nombre del agente<input type="text" name="agent" maxlength="60" required autocomplete="off" placeholder="Ej. Sumomo"></label>
             <div class="ai-choices"></div>
+            <div class="ai-proposals">
+              <strong>Propuestas de cambios · Opcional</strong>
+              <small>Requieren catálogo. El agente no puede confirmar ni deshacer cambios.</small>
+            </div>
             <button type="submit">Crear clave</button>
           </form>
           <div class="ai-key" hidden>
@@ -85,14 +105,14 @@
             input.type = 'checkbox';
             input.name = key;
             label.append(input, text);
-            get('.ai-choices').append(label);
+            get(key.startsWith('Write') ? '.ai-proposals' : '.ai-choices').append(label);
         }
 
-        async function request(method, suffix = '', body) {
+        async function request(method, suffix = '', body, section = 'Keys') {
             if (normalized(client.getCurrentUserId()) !== id || root.origin !== location.origin ||
                 new URL(client.getUrl('AI/Keys'), location.href).href !== new URL('Keys', root).href)
                 throw Error('Abre el perfil en la web del propio servidor Jellyfin.');
-            const response = await fetch(new URL('Keys' + suffix, root), {
+            const response = await fetch(new URL(section + suffix, root), {
                 method, cache: 'no-store', redirect: 'error',
                 headers: {
                     Authorization: 'MediaBrowser Token="' + client.accessToken() + '"',
@@ -102,11 +122,93 @@
             });
             if (!response.ok) throw Error(response.status === 403 ?
                 'Tu cuenta no admite claves de agente. Comprueba los permisos de dispositivos y acceso.' :
+                response.status === 409 ? 'El lote, la biblioteca o tus datos han cambiado. Actualiza la lista y revisa los cambios.' :
                 response.status === 400 ? 'Revisa el nombre, los permisos y el límite de diez claves.' :
                 'No se pudo completar la operación. Comprueba la sesión y vuelve a intentarlo.');
             return response.status === 204 ? null : response.json();
         }
         const report = error => { status.textContent = error.message; };
+        const imports = (method, suffix = '') => request(method, suffix, null, 'Imports');
+        const feedback = get('.ai-feedback');
+        const states = { Pending: 'Pendiente', Applied: 'Aplicado', Undone: 'Deshecho',
+            Applying: 'Aplicación interrumpida', Undoing: 'Deshacer interrumpido' };
+        function line(parent, tag, value) {
+            const el = document.createElement(tag);
+            el.textContent = value;
+            parent.append(el);
+            return el;
+        }
+        function button(parent, text, run) {
+            const el = line(parent, 'button', text);
+            el.type = 'button';
+            el.onclick = async () => {
+                el.disabled = true;
+                status.textContent = '';
+                feedback.textContent = '';
+                try { await run(); } catch (error) { feedback.textContent = error.message; }
+                finally { el.disabled = false; }
+            };
+            return el;
+        }
+        function describe(row) {
+            const before = t(row, 'Before'), after = t(row, 'After');
+            const changes = [];
+            const diff = (key, name, format) => {
+                const a = t(before, key), b = t(after, key);
+                if (a !== b) changes.push(name + ' ' + format(a) + ' → ' + format(b));
+            };
+            diff('Rating', 'Nota', v => v ?? 'sin nota');
+            diff('Favorite', 'Favorito', v => v ? 'sí' : 'no');
+            diff('Played', 'Visto', v => v ? 'sí' : 'no');
+            diff('PlayCount', 'Reproducciones', v => v);
+            diff('Position', 'Posición', v => Math.floor(v / 10000000) + ' s');
+            diff('LastPlayed', 'Última reproducción', v => v ? new Date(v).toLocaleString() : 'sin fecha');
+            return changes.join(' · ') || 'Sin cambios';
+        }
+        async function refreshImports() {
+            const batches = await imports('GET');
+            const area = get('.ai-batches');
+            area.replaceChildren();
+            if (!batches.length) line(area, 'small', 'Sin importaciones.');
+            for (const batch of batches) {
+                const path = '/' + t(batch, 'Id');
+                const state = t(batch, 'Status'), pending = state === 'Pending';
+                const interrupted = state === 'Applying' || state === 'Undoing';
+                const card = document.createElement('article');
+                area.append(card);
+                line(card, 'strong', states[state] + ' · ' + t(batch, 'Agent'));
+                line(card, 'small', [t(batch, 'Source'), new Date(t(batch, 'Reviewed') || t(batch, 'Created')).toLocaleString(),
+                    t(batch, 'Changes') + ' cambios', t(batch, 'Skipped') + ' omitidos'].filter(Boolean).join(' · '));
+                const details = document.createElement('div');
+                button(card, pending ? 'Revisar' : 'Ver cambios', async () => {
+                    if (details.childElementCount) { details.replaceChildren(); return; }
+                    const preview = await imports('GET', path);
+                    if (t(preview, 'Status') !== state) return refreshImports();
+                    const rows = line(details, 'div', '');
+                    rows.className = 'ai-preview';
+                    for (const row of t(preview, 'Rows')) {
+                        const item = line(rows, 'div', t(row, 'Title'));
+                        line(item, 'small', describe(row));
+                    }
+                    if (state === 'Undone') return;
+                    const label = pending ? 'Confirmar cambios' : 'Deshacer cambios';
+                    if (interrupted) line(details, 'small', 'Se restaurarán los cambios que llegaron a aplicarse.');
+                    button(details, label, async () => {
+                        if (!confirm('¿' + label + ' de ' + t(batch, 'Agent') + ' en tu cuenta?')) return;
+                        await imports('POST', path + (pending ? '/Confirm' : '/Undo'));
+                        await refreshImports();
+                        feedback.textContent = pending ? 'Importación aplicada.' : 'Cambios deshechos.';
+                    }).className = 'ai-approve';
+                });
+                if (!interrupted) button(card, pending ? 'Rechazar' : 'Borrar registro', async () => {
+                    if (!confirm(pending ? '¿Descartar esta propuesta?' : '¿Borrar el registro? Ya no podrás deshacerlo.')) return;
+                    await imports('DELETE', path);
+                    await refreshImports();
+                });
+                card.append(details);
+            }
+        }
+        get('.ai-reload').onclick = () => refreshImports().catch(report);
         async function refresh() {
             const entries = await request('GET');
             list.replaceChildren();
@@ -136,6 +238,7 @@
                 row.append(name, info, revoke);
                 list.append(row);
             }
+            await refreshImports();
         }
         node.ontoggle = () => {
             clear();
@@ -157,6 +260,10 @@
             event.preventDefault();
             status.textContent = '';
             const permissions = Object.fromEntries(Object.keys(labels).map(k => [k, form.elements[k].checked]));
+            if (!permissions.Library && (permissions.WriteRatings || permissions.WriteFavorites || permissions.WritePlayed)) {
+                status.textContent = 'Para que el agente identifique los títulos de una propuesta, marca también Catálogo.';
+                return;
+            }
             if (permissions.Ratings && !permissions.History && !permissions.Favorites && !permissions.Progress) {
                 status.textContent = 'Para compartir valoraciones selecciona también historial, favoritos o contenido en curso.';
                 return;

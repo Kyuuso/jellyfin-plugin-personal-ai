@@ -1,0 +1,134 @@
+using Jellyfin.Database.Implementations.Entities;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Jellyfin.Plugin.PersonalAI;
+
+public sealed partial class PersonalAIController
+{
+    [AllowAnonymous, HttpPost("Match"), RequestSizeLimit(262144)]
+    public IActionResult Match([FromBody] ImportRequest request) => Resolve(request, false);
+
+    [AllowAnonymous, HttpPost("Imports"), RequestSizeLimit(262144)]
+    public IActionResult Propose([FromBody] ImportRequest request) => Resolve(request, true);
+
+    private IActionResult Resolve(ImportRequest request, bool edit)
+    {
+        var key = Request.Headers["X-AI-Key"].ToString();
+        if (store.Lookup(key) is not { } grant || ActiveOwner(grant.Owner) is not { } owner) return Unauthorized();
+        if (!grant.Permissions.Library || (edit && !grant.Permissions.CanPropose)) return StatusCode(403);
+        if (Request.Query.Count > 0 || request.Items is not { Length: >= 1 and <= 200 }
+            || request.Source is { Length: > 60 } || request.Source?.Any(char.IsControl) == true
+            || request.Items.Any(i => i == null || !i.Valid(edit))) return BadRequest();
+        if (request.Items.Any(i => !i.Allowed(grant.Permissions))) return StatusCode(403);
+
+        lock (imports.Gate(owner.Id))
+        {
+            if (store.Lookup(key) == null) return Unauthorized();
+            if (edit && imports.List(owner.Id).Count(b => b.Status is "Pending" or "Applying" or "Undoing") >= 10)
+                return StatusCode(429, "Review your pending imports first.");
+            var catalog = new ImportCatalog(library, userData, database, owner);
+            MatchResult[] matches;
+            ImportRow[] rows;
+            try { (matches, rows) = catalog.Resolve(request.Items, edit); }
+            catch (InvalidDataException) { return BadRequest("Use a smaller batch or local IDs."); }
+            if (!edit) return Ok(new { Items = matches });
+
+            // Never disclose whether an item was already rated, watched or a favorite.
+            Guid? id = rows.Length == 0 ? null : Guid.NewGuid();
+            var skipped = matches.Length - rows.Length;
+            if (id.HasValue)
+                imports.Save(owner.Id, new(id.Value, grant.Info.Id, grant.Info.Name, request.Source?.Trim(),
+                    DateTimeOffset.UtcNow, skipped, rows));
+            return Ok(new { Id = id, Matched = rows.Length, Skipped = skipped, Items = matches });
+        }
+    }
+
+    private User? SessionOwner() => Request.Query.Count == 0 && !Request.Headers.ContainsKey("X-AI-Key")
+        && AccessStore.Owner(User) is { } id ? ActiveOwner(id) : null;
+
+    [Authorize, HttpGet("Imports")]
+    public IActionResult ListImports()
+    {
+        if (SessionOwner() is not { } owner) return StatusCode(403);
+        lock (imports.Gate(owner.Id))
+            return Ok(imports.List(owner.Id).Select(b => new
+            {
+                b.Id, b.Agent, b.Source, b.Status, b.Created, b.Reviewed, b.Skipped,
+                Matched = b.Rows.Length, Changes = b.Affected.Count(r => r.Before != r.After)
+            }).ToArray());
+    }
+
+    [Authorize, HttpGet("Imports/{id:guid}")]
+    public IActionResult Preview(Guid id) => Review(id, "Preview");
+
+    [Authorize, HttpPost("Imports/{id:guid}/Confirm")]
+    public IActionResult Confirm(Guid id) => Review(id, "Confirm");
+
+    [Authorize, HttpPost("Imports/{id:guid}/Undo")]
+    public IActionResult Undo(Guid id) => Review(id, "Undo");
+
+    [Authorize, HttpDelete("Imports/{id:guid}")]
+    public IActionResult Discard(Guid id)
+    {
+        if (SessionOwner() is not { } owner) return StatusCode(403);
+        lock (imports.Gate(owner.Id))
+        {
+            if (imports.Get(owner.Id, id) is not { } batch) return NotFound();
+            if (batch.Status is "Applying" or "Undoing") return Conflict();
+            imports.Remove(owner.Id, id);
+            return NoContent();
+        }
+    }
+
+    private IActionResult Review(Guid id, string action)
+    {
+        if (SessionOwner() is not { } owner) return StatusCode(403);
+        lock (imports.Gate(owner.Id))
+        {
+            if (imports.Get(owner.Id, id) is not { } batch || batch.Expired) return NotFound();
+            var undo = action == "Undo";
+            var recovering = batch.Status is "Applying" or "Undoing";
+            if (action == "Confirm" && (batch.Status != "Pending" || !store.List(owner.Id).Any(k => k.Id == batch.KeyId)))
+                return Conflict();
+            if (undo && batch.Status != "Applied" && !recovering) return Conflict();
+
+            var rows = batch.Affected;
+            var catalog = new ImportCatalog(library, userData, database, owner);
+            var items = catalog.Visible(rows.Select(r => r.Id).ToArray());
+            if (rows.Any(r => !items.TryGetValue(r.Id, out var item) || !ImportCatalog.SameItem(r, item)))
+                return Conflict("Library access or title changed.");
+            if (action == "Preview")
+                return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped,
+                    Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Before.ChangesFrom(r.After),
+                        After = r.After.ChangesFrom(r.Before) }).ToArray() });
+
+            // Check the entire batch before touching anything. Recheck each item at write time.
+            if (rows.Any(r => !catalog.Transition(r, items[r.Id], undo, false, recovering)))
+                return Conflict("Newer user data detected.");
+            if (undo)
+            {
+                batch = batch with { Status = "Undoing" };
+                imports.Save(owner.Id, batch);
+            }
+            for (var index = 0; index < rows.Length; index++)
+            {
+                var row = rows[index];
+                if (!undo)
+                {
+                    // Persist the attempted prefix before each write. On interruption the owner
+                    // can undo that prefix, including after a server restart or key revocation.
+                    batch = batch with { Status = "Applying", Attempted = index + 1 };
+                    imports.Save(owner.Id, batch);
+                }
+                if (!catalog.Transition(row, items[row.Id], undo, true, recovering))
+                {
+                    if (!undo) imports.Save(owner.Id, batch.FailedAt(index));
+                    return Conflict("Data changed during import.");
+                }
+            }
+            imports.Save(owner.Id, batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
+            return NoContent();
+        }
+    }
+}

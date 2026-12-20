@@ -2,7 +2,7 @@
 
 [Español](README.md) · [Releases](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases)
 
-Give a recommendation agent a read-only key for your own Jellyfin profile. Each agent can access only the categories you select. No server API key or account password is required. The plugin does not contact an AI provider.
+Give a recommendation agent a personal key for your own Jellyfin profile. Each agent can read only the categories you select. Optionally authorize proposals for changes you review and confirm in Jellyfin Web. No server API key or account password is required. The plugin does not contact an AI provider.
 
 ## Server setup
 
@@ -26,14 +26,36 @@ X-AI-Key: <personal key>
 
 The response includes only approved sections. It groups episodes by series on each page of history, progress and favorites. Individual routes include `/AI/History`, `/AI/Progress`, `/AI/Favorites`, `/AI/Library`, `/AI/Profile`, `/AI/Stats` and the three feeds below. Pagination uses `?startIndex=0&limit=100` with a maximum of 200 per section. History means items marked as played, with their most recent playback date when available. Genre counts reflect distinct titles from the selected page of permitted personal data. Stats count watched movies and episodes across accessible libraries.
 
-## What's new in 1.2
+## Importing preferences in 1.5
+
+Existing keys stay read-only. For imports, create a new key with **Catálogo** and the proposal permissions you want. Authorizing proposals does not grant read access to viewing history or ratings. The agent converts exports from MovieLens, Trakt, AniList or MyAnimeList into the JSON below. No external service credentials are needed by the plugin.
+
+1. Send HTTPS requests with `X-AI-Key` and `Content-Type: application/json`. Both routes require `Library`.
+2. Use `POST /AI/Match` with `{"Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"}}]}` for a read-only lookup.
+3. Use `POST /AI/Imports` with 1–200 items and an optional source label. For example, a MovieLens rating of 4.5 out of 5 becomes 9 out of 10.
+
+```json
+{"Source":"MovieLens","Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"},"Rating":9,"Favorite":true}]}
+```
+
+Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or the item's own `ProviderIds`. All supplied IDs must agree. Convert source-specific IDs to recognized provider IDs first. Use episode IDs for episodes. The agent receives a proposal ID if any rows matched, counts and zero-based results. Unmatched, ambiguous and duplicate items are skipped. The response never reveals previous preferences.
+
+- `WriteRatings` accepts one of `Rating` (0–10), `Likes` (true maps to 10, false to 1) or `ClearRating: true`.
+- `WriteFavorites` accepts `Favorite` (boolean).
+- `WritePlayed` accepts `Played` on movies and individual episodes. Changing watched status resets the resume point. Marking watched ensures at least one play without inventing a date. Marking unwatched clears the date and play count.
+
+Omitted fields are preserved. In **Perfil → Integraciones de IA → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the operation (409). Writes are per item. Interrupted batches can be undone from the same panel.
+
+Requests are limited to 256 KiB. Invalid rows (400) and missing permissions (403) reject the request. Up to ten open batches are allowed per account (429). Pending batches expire after seven days or on key revocation. Protect `DataPath/personal-ai/imports` and backups. The journal stores titles and changes for up to 30 completed batches ordered by review date.
+
+## Read feeds
 
 Existing keys retain their permissions. The new feeds keep individual episodes separate in `/AI/Context`.
 
 - History and progress together enable `/AI/NextUp` using Jellyfin's next episode selection, including resumable episodes. They also add `LastPlayed` and `DaysSinceLastPlayed` to progress when known. Elapsed whole days alone do not prove abandonment.
 - Library access includes `/AI/RecentlyAdded` for movies and episodes, newest first. It also adds `DateAdded` to movies and shows in `/AI/Library`. Jellyfin's creation date may reflect file creation, depending on server settings.
 - `/AI/Ratings` requires the new, independent `AllRatings` permission. It lists rated movies, shows and episodes including those marked unplayed, without exposing playback or favorite status. It does not change the genre profile. To opt in, create a key with **Lista completa de mis valoraciones**, switch the agent to it and revoke the old one.
-- `ProviderIds` identifies the item and `SeriesProviderIds` its visible parent show when available. Grouped shows use the show's IDs. Supported providers are TMDb, IMDb, TVDb, AniDB and AniList. `Id` and `SeriesId` are local to the server.
+- `ProviderIds` identifies the item and `SeriesProviderIds` its visible parent show when available. Grouped shows use the show's IDs. Supported providers are TMDb, IMDb, TVDb, AniDB, AniList and MyAnimeList (`Mal`). `Id` and `SeriesId` are local to the server.
 
 ## Playback and scoped ratings
 
