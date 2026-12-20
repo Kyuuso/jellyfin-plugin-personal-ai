@@ -1,10 +1,13 @@
 using Jellyfin.Data;
+using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.TV;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace Jellyfin.Plugin.PersonalAI;
 
@@ -12,7 +15,8 @@ namespace Jellyfin.Plugin.PersonalAI;
 [Route("AI")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class PersonalAIController(AccessStore store, IUserManager users, ILibraryManager library,
-    IUserDataManager userData, INetworkManager network) : ControllerBase
+    IUserDataManager userData, INetworkManager network, ITVSeriesManager series,
+    IDbContextFactory<JellyfinDbContext> database) : ControllerBase
 {
     [HttpGet("profile.js"), AllowAnonymous]
     public IActionResult Script() => File(typeof(Plugin).Assembly.GetManifestResourceStream(
@@ -50,6 +54,7 @@ public sealed class PersonalAIController(AccessStore store, IUserManager users, 
     [AllowAnonymous]
     [HttpGet("Context"), HttpGet("History"), HttpGet("Progress"), HttpGet("Favorites")]
     [HttpGet("Library"), HttpGet("Stats"), HttpGet("Profile")]
+    [HttpGet("RecentlyAdded"), HttpGet("NextUp"), HttpGet("Ratings")]
     public IActionResult Read([FromQuery] int startIndex = 0, [FromQuery] int limit = 100)
     {
         // Never accept credentials or a user ID in the URL. No Jellyfin session is issued here.
@@ -61,7 +66,7 @@ public sealed class PersonalAIController(AccessStore store, IUserManager users, 
 
         var route = ControllerContext.ActionDescriptor.AttributeRouteInfo!.Template!.Split('/')[^1];
         if (!grant.Permissions.Allows(route)) return StatusCode(403);
-        var feed = new LibraryFeed(library, userData, owner, startIndex, limit, HttpContext.RequestAborted);
+        var feed = new LibraryFeed(library, userData, series, database, owner, startIndex, limit, HttpContext.RequestAborted);
         return Ok(feed.Read(route, grant.Permissions));
     }
 }

@@ -1,32 +1,38 @@
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
+using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.TV;
+using MediaBrowser.Model.Querying;
+using Microsoft.EntityFrameworkCore;
 
 namespace Jellyfin.Plugin.PersonalAI;
 
-internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data, User user,
+internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data, ITVSeriesManager tv,
+    IDbContextFactory<JellyfinDbContext> database, User user,
     int start, int limit, CancellationToken cancellation)
 {
     internal object Read(string route, Scopes permissions)
     {
         var result = new Dictionary<string, object> { ["startIndex"] = start, ["limit"] = limit };
         var profile = new List<Media>();
-        foreach (var section in new[] { "History", "Favorites", "Progress", "Library" })
+        foreach (var section in new[] { "History", "Favorites", "Progress", "Library", "NextUp", "RecentlyAdded", "Ratings" })
         {
-            if (!permissions.Allows(section) || (route != section && route != "Context" && route != "Profile")
-                || (section == "Library" && route == "Profile")) continue;
+            var personal = section is "History" or "Favorites" or "Progress";
+            if (!permissions.Allows(section) || (route != section && route != "Context" && !(route == "Profile" && personal))) continue;
             cancellation.ThrowIfCancellationRequested();
             var items = Query(section);
             var rows = Project(items.Items, section, permissions);
-            if (section != "Library") profile.AddRange(rows);
+            if (personal) profile.AddRange(rows);
             if (route == "Profile") continue;
             result[section] = new
             {
                 Total = items.TotalRecordCount,
-                Items = route == "Context" ? (object)Recommendations.Group(rows) : rows
+                Items = route == "Context" && (personal || section == "Library") ? (object)Recommendations.Group(rows) : rows
             };
         }
 
@@ -51,15 +57,46 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
         return result;
     }
 
-    private MediaBrowser.Model.Querying.QueryResult<BaseItem> Query(string section, BaseItemKind? countType = null)
+    private QueryResult<BaseItem> Query(string section, BaseItemKind? countType = null)
     {
+        if (section == "NextUp")
+        {
+            var next = tv.GetNextUp(new NextUpQuery
+            {
+                User = user, EnableTotalRecordCount = false,
+                NextUpDateCutoff = DateTime.MinValue, EnableResumable = true, EnableRewatching = false
+            }, new DtoOptions());
+            // A series key may span libraries. Check the actual episode selected by Jellyfin
+            // before counting or paging, even when the series itself is visible.
+            var visible = next.Items.Where(item =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return item is Episode episode && episode.IsVisibleStandalone(user)
+                    && episode.Series?.IsVisibleStandalone(user) == true;
+            }).ToArray();
+            return new QueryResult<BaseItem>(start, visible.Length, visible.Skip(start).Take(limit).ToArray());
+        }
+
+        Guid[] ids = [];
+        if (section == "Ratings")
+        {
+            // Jellyfin 12.4's IsLiked=false includes unrated items. Select candidates only,
+            // then let Jellyfin apply the user's current library and parental filters before paging.
+            using var db = database.CreateDbContext();
+            ids = db.UserData.AsNoTracking().Where(d => d.UserId == user.Id && d.Rating != null)
+                .Select(d => d.ItemId).Distinct().ToArray();
+            // An empty ItemIds filter means "all items" to Jellyfin.
+            if (ids.Length == 0) return new QueryResult<BaseItem>();
+            cancellation.ThrowIfCancellationRequested();
+        }
+
         // Use the same user root and filters as Jellyfin's ItemsController. Never query as an admin.
-        return library.GetUserRootFolder().GetItems(new InternalItemsQuery(user)
+        var query = new InternalItemsQuery(user)
         {
             Recursive = true,
             IncludeItemTypes = countType != null ? [countType.Value] : section switch
             {
-                "Favorites" => [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode],
+                "Favorites" or "Ratings" => [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode],
                 "Library" => [BaseItemKind.Movie, BaseItemKind.Series],
                 _ => [BaseItemKind.Movie, BaseItemKind.Episode]
             },
@@ -70,6 +107,7 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
             CollapseBoxSetItems = false,
             OrderBy = section switch
             {
+                "RecentlyAdded" => [(ItemSortBy.DateCreated, SortOrder.Descending), (ItemSortBy.SortName, SortOrder.Ascending)],
                 "Ranking" => [(ItemSortBy.PlayCount, SortOrder.Descending), (ItemSortBy.SortName, SortOrder.Ascending)],
                 "History" or "Progress" => [(ItemSortBy.DatePlayed, SortOrder.Descending), (ItemSortBy.SortName, SortOrder.Ascending)],
                 _ => [(ItemSortBy.SortName, SortOrder.Ascending)]
@@ -77,7 +115,15 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
             EnableTotalRecordCount = section != "Ranking",
             StartIndex = countType != null || section == "Ranking" ? 0 : start,
             Limit = countType != null ? 1 : section == "Ranking" ? 10 : limit
-        });
+        };
+        if (section == "Ratings")
+        {
+            // Jellyfin skips library scoping when ItemIds is already set. Resolve access FIRST.
+            library.ConfigureUserAccess(query, user);
+            if (query.TopParentIds.Length == 0) return new QueryResult<BaseItem>();
+            query.ItemIds = ids;
+        }
+        return library.GetUserRootFolder().GetItems(query);
     }
 
     private Media[] Project(IReadOnlyList<BaseItem> items, string section, Scopes permissions)
@@ -85,21 +131,25 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
         cancellation.ThrowIfCancellationRequested();
         if (items.Count == 0) return [];
         var ratings = permissions.Ratings && section is "History" or "Progress" or "Favorites";
+        var votes = section == "Ratings";
+        var now = DateTime.UtcNow;
         var completion = permissions.History && permissions.Progress && section is "History" or "Progress";
         // The parent lookup is separate from the filtered query. Check each show before using it.
         var parents = items.OfType<Episode>().Select(e => e.Series).OfType<Series>()
             .DistinctBy(s => s.Id).Where(s => s.IsVisibleStandalone(user)).ToDictionary(s => s.Id);
-        var states = ratings || section is "History" or "Progress" or "Ranking"
+        var states = votes || ratings || section is "History" or "Progress" or "Ranking"
             ? data.GetUserDataBatch(ratings ? items.Concat(parents.Values).DistinctBy(i => i.Id).ToArray() : items, user)
             : null;
         var counts = completion && parents.Count > 0
             ? library.GetPlayedAndTotalCountBatch(parents.Keys.ToArray(), user) : null;
-        return items.Select(item =>
+        return items.Where(item => !votes || states?.GetValueOrDefault(item.Id)?.Rating != null).Select(item =>
         {
             cancellation.ThrowIfCancellationRequested();
             var episode = item as Episode;
             var series = episode == null ? null : parents.GetValueOrDefault(episode.SeriesId);
             var state = states?.GetValueOrDefault(item.Id);
+            var lastPlayed = section == "History" || (section == "Progress" && permissions.History)
+                ? state?.LastPlayedDate : null;
             var parentState = series != null && ratings ? states?.GetValueOrDefault(series.Id) : null;
             var progress = series != null && counts != null && counts.TryGetValue(series.Id, out var c)
                 ? SeriesProgress.From(c.Played, c.Total) : null;
@@ -108,10 +158,13 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
             return new Media(item.Id.ToString("N"), series?.Id.ToString("N"), series?.Name ?? item.Name,
                 item.GetType().Name, (series ?? item).ProductionYear, (series ?? item).Genres,
                 episode?.ParentIndexNumber, episode?.IndexNumber,
-                section == "History" ? state?.LastPlayedDate : null, percent,
+                lastPlayed, percent,
                 section is "History" or "Ranking" ? state?.PlayCount : null,
-                ratings ? state?.Rating : null, ratings ? state?.Likes : null,
-                parentState?.Rating, parentState?.Likes, progress);
+                ratings || votes ? state?.Rating : null, ratings || votes ? state?.Likes : null,
+                parentState?.Rating, parentState?.Likes, progress,
+                section == "Progress" ? Recommendations.DaysSince(lastPlayed, now) : null,
+                section is "Library" or "RecentlyAdded" ? item.DateCreated : null,
+                Recommendations.ExternalIds(item.ProviderIds), Recommendations.ExternalIds(series?.ProviderIds));
         }).ToArray();
     }
 }

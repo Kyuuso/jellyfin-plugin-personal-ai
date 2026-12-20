@@ -52,7 +52,7 @@ def run():
     assert info["Version"] == "12.4.0"
     assert b"../AI/profile.js" in api("/web/index.html")
     assert b"personalAIProfile" in api("/AI/profile.js")
-    assert b"Ratings" in api("/AI/profile.js")
+    assert b"AllRatings" in api("/AI/profile.js")
     if not info["StartupWizardCompleted"]:
         api("/Startup/Configuration", "POST", {"ServerName": "PersonalAI-Test", "UICulture": "es",
             "MetadataCountryCode": "ES", "PreferredMetadataLanguage": "es"})
@@ -97,14 +97,34 @@ def run():
     ongoing = api("/AI/Progress", key=progress["Key"])["Progress"]["Items"]
     assert len(ongoing) == 1 and ongoing[0]["Percent"] == 50, "missing playback progress"
     assert not ongoing[0].get("LastPlayed"), "progress-only key leaked playback date"
+    assert "DaysSinceLastPlayed" not in ongoing[0]
+    api("/AI/NextUp", key=progress["Key"], expect=(403,))
+    both = api("/AI/Keys", "POST", {"Name":"Continue", "Permissions":{"Progress":True,"History":True}}, token)
+    for path in ("/AI/Progress", "/AI/Context"):
+        row = api(path, key=both["Key"])["Progress"]["Items"][0]
+        assert row["LastPlayed"].startswith("2025-01-02T03:04:05") and row["DaysSinceLastPlayed"] >= 0
+    api("/AI/Keys/" + both["Id"], "DELETE", token=token)
     api("/AI/Keys/" + progress["Id"], "DELETE", token=token)
+    votes = api("/AI/Keys", "POST", {"Name":"Votes", "Permissions":{"AllRatings":True}}, token)
+    api("/UserItems/" + movie + "/UserData", "POST", {"ItemId":movie, "Rating":0, "Played":False,
+        "PlaybackPositionTicks":0, "PlayCount":0, "IsFavorite":False}, token)
+    votes_ctx = api("/AI/Context", key=votes["Key"])
+    assert set(votes_ctx) == {"Ratings","startIndex","limit"} and votes_ctx["Ratings"]["Total"] == 1
+    vote = votes_ctx["Ratings"]["Items"][0]
+    assert vote["Rating"] == 0 and vote["Likes"] is False
+    own = api("/AI/Keys", "POST", {"Name":"Empty", "Permissions":{"AllRatings":True}}, admin)
+    assert api("/AI/Ratings", key=own["Key"])["Ratings"] == {"Total": 0, "Items": []}
+    api("/AI/Keys/" + own["Id"], "DELETE", token=admin)
+    assert not any(vote.get(k) is not None for k in ("PlayCount","Percent","LastPlayed","DaysSinceLastPlayed","DateAdded"))
+    for section in ("History","Favorites","Profile","Stats","Library","Progress","NextUp","RecentlyAdded"):
+        api("/AI/" + section, key=votes["Key"], expect=(403,))
     api("/UserPlayedItems/" + movie, "POST", token=token)
     api("/UserFavoriteItems/" + movie, "POST", token=token)
 
     api("/AI/Keys", expect=(401,403))
     api("/AI/History", token=token, expect=(401,))
     api("/AI/Context?api_key=fake", expect=(401,))
-    assert not api("/AI/Keys", token=token)
+    assert len(api("/AI/Keys", token=token)) == 1
     api("/AI/Keys", "POST", {"Name": "None", "Permissions": {}}, token, expect=(400,))
     api("/AI/Keys", "POST", {"Name": "Catalog only", "Permissions": {"Library":True,"Ratings":True}}, token, expect=(400,))
     def issue(**permissions):
@@ -132,6 +152,13 @@ def run():
     assert api("/AI/History", key=key)["History"]["Items"][0]["PlayCount"] == 5
     rated = issue(History=True, Favorites=True, Progress=True, Stats=True, Ratings=True, Library=True)
     rich = api("/AI/Context", key=rated["Key"])
+    assert "Ratings" not in rich and "NextUp" in rich and "RecentlyAdded" in rich
+    api("/AI/Ratings", key=rated["Key"], expect=(403,))
+    api("/AI/NextUp", key=key, expect=(403,))
+    api("/AI/RecentlyAdded", key=key, expect=(403,))
+    assert rich["Library"]["Items"][0]["DateAdded"] == rich["RecentlyAdded"]["Items"][0]["DateAdded"]
+    assert api("/AI/Library", key=rated["Key"])["Library"]["Items"][0]["DateAdded"]
+    assert "Rating" not in str(rich["RecentlyAdded"]) and "PlayCount" not in str(rich["RecentlyAdded"])
     assert rich["History"]["Items"][0]["Likes"] is True and rich["Favorites"]["Items"][0]["Rating"] == 8
     assert "Rating" not in str(rich["Library"]) and "PlayCount" not in str(rich["Library"])
     assert rich["Stats"]["MostPlayed"][0]["PlayCount"] == 5
@@ -151,11 +178,21 @@ def run():
     cat = issue(Library=True)
     assert not set(api("/AI/Context", key=cat["Key"])) & {"Profile","History","Progress","Favorites","Stats"}
     api("/AI/Profile", key=cat["Key"], expect=(403,))
-    check_series(api, uid, admin, token, policy, visible, rated["Key"], key, full["Key"])
+    check_series(api, uid, admin, token, policy, visible, rated["Key"], key, full["Key"], votes["Key"])
+    all_votes = api("/AI/Ratings", key=votes["Key"])["Ratings"]
+    assert all_votes["Total"] == len(all_votes["Items"]) == 4
+    assert sorted(row["Rating"] for row in all_votes["Items"]) == [3, 7, 8, 9]
+    page = api("/AI/Ratings?startIndex=1&limit=1", key=votes["Key"])["Ratings"]
+    assert page["Total"] == 4 and page["Items"] == all_votes["Items"][1:2]
+    policy.update(EnabledFolders=[visible])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+    assert api("/AI/Ratings", key=votes["Key"])["Ratings"]["Total"] == 1
     policy.update(EnabledFolders=[])
     api("/Users/" + uid + "/Policy", "POST", policy, admin)
     assert api("/AI/Library", key=cat["Key"])["Library"]["Total"] == 0
     hidden = api("/AI/Context", key=rated["Key"])
+    assert hidden["RecentlyAdded"]["Total"] == 0 and hidden["NextUp"]["Total"] == 0
+    assert api("/AI/Ratings", key=votes["Key"])["Ratings"]["Total"] == 0
     assert hidden["Stats"]["MostPlayed"] == [] and hidden["History"]["Total"] == 0
     policy.update(EnabledFolders=[visible], IsDisabled=True)
     api("/Users/" + uid + "/Policy", "POST", policy, admin)
@@ -163,13 +200,13 @@ def run():
     policy.update(IsDisabled=False)
     api("/Users/" + uid + "/Policy", "POST", policy, admin)
     _, token = login("Demo")
-    for issued in (first, full, cat, rated, stats_only, fav):
+    for issued in (first, full, cat, rated, stats_only, fav, votes):
         api("/AI/Keys/" + issued["Id"], "DELETE", token=token)
         api("/AI/Context", key=issued["Key"], expect=(401,))
-    print(f"PASS - {checks} HTTP checks, two users, restricted libraries and series progress")
+    print(f"PASS - {checks} HTTP checks, two users, restricted libraries, progress, next up, new items and ratings")
 
 
-def check_series(api, uid, admin, token, policy, visible, rated, history, private):
+def check_series(api, uid, admin, token, policy, visible, rated, history, private, votes):
     folders = api("/Library/VirtualFolders", token=admin)
     if not any(f["Name"] == "Series" for f in folders):
         types = [{"Type": t, "MetadataFetchers": [], "ImageFetchers": []} for t in ("Series","Season","Episode")]
@@ -190,15 +227,40 @@ def check_series(api, uid, admin, token, policy, visible, rated, history, privat
     def update(item, **fields):
         api("/UserItems/" + item + "/UserData", "POST", {"ItemId":item, **fields}, token)
     update(second, Played=False, PlayCount=0)
-    update(first, Played=True, PlayCount=2, Rating=3)
+    update(first, Played=True, PlayCount=2, Rating=3, LastPlayedDate="2026-10-01T10:00:00Z")
     update(series, Rating=9)
     rows = api("/AI/History", key=rated)["History"]["Items"]
     episode = next(row for row in rows if row["Type"] == "Episode")
     assert episode["Likes"] is False and episode["Rating"] == 3 and episode["SeriesRating"] == 9
     assert episode["SeriesProgress"]["Percent"] == 50 and not episode["SeriesProgress"]["Completed"]
     assert "SeriesProgress" not in str(api("/AI/Context", key=history))
+    upcoming = api("/AI/NextUp", key=rated)["NextUp"]
+    native = api("/Shows/NextUp", token=token)["Items"]
+    assert upcoming["Total"] == len(native) == 1
+    nxt = upcoming["Items"][0]
+    assert nxt["Id"] == native[0]["Id"] == second and nxt["SeriesId"] == series
+    assert nxt["Season"] == 1 and nxt["Episode"] == 2 and "Rating" not in nxt
+    show = api("/Items/" + series + "?fields=ProviderIds", token=token)
+    if "Tmdb" in show.get("ProviderIds", {}):
+        assert nxt["SeriesProviderIds"]["Tmdb"] == show["ProviderIds"]["Tmdb"]
+    assert api("/AI/NextUp?startIndex=1&limit=1", key=rated)["NextUp"] == {"Total": 1, "Items": []}
+    current = api("/AI/Context", key=rated)
+    assert current["NextUp"] == upcoming
+    fresh = current["RecentlyAdded"]["Items"]
+    assert len(fresh) == 3 and {row["Id"] for row in fresh} >= {first, second}
+    dates = [row["DateAdded"] for row in fresh]
+    assert dates == sorted(dates, reverse=True)
+    assert api("/AI/RecentlyAdded?limit=1", key=rated)["RecentlyAdded"]["Items"] == fresh[:1]
+    assert all("Rating" not in row and not row.get("LastPlayed") for row in fresh)
+    policy.update(EnabledFolders=[visible])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+    assert api("/AI/NextUp", key=rated)["NextUp"] == {"Total": 0, "Items": []}
+    assert api("/AI/Ratings", key=votes)["Ratings"]["Total"] == 1
+    policy.update(EnabledFolders=[visible, next(f["ItemId"] for f in folders if f["Name"] == "Series")])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
     update(second, Played=True, PlayCount=1, Rating=7)
     summary = api("/AI/Context", key=rated)
+    assert summary["NextUp"]["Total"] == 0
     grouped = next(x for x in summary["History"]["Items"] if x["Type"] == "Series")
     assert grouped["Rating"] == 9 and grouped["AverageEpisodeRating"] == 5
     assert grouped["PlayCount"] == 3 and grouped["Episodes"] == 2

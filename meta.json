@@ -3,7 +3,7 @@
   "name": "Personal AI",
   "description": "Claves por agente y permisos de lectura por usuario desde el perfil web.",
   "overview": "Integraciones de IA",
-  "version": "1.1.0.0",
+  "version": "1.2.0.0",
   "targetAbi": "12.4.0.0",
   "category": "General",
   "status": "Active",

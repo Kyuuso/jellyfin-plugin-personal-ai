@@ -21,6 +21,15 @@ try
     Check(!db.TryIssue(user, "Sumomo", new(), out _), "no consent");
     Check(!db.TryIssue(Guid.Empty, "Sumomo", scope, out _), "no user");
     Check(!JsonSerializer.Deserialize<Scopes>("{}")!.Ratings, "legacy keys default to private ratings");
+    var legacy = JsonSerializer.Deserialize<Scopes>("""{"Ratings":true,"History":true}""")!;
+    Check(!legacy.AllRatings && !legacy.Allows("Ratings"), "1.1 cannot read the full ratings feed");
+    Check(db.TryIssue(other, "All votes", new(AllRatings: true), out var votesKey)
+        && db.Lookup(votesKey!.Key)!.Permissions.Allows("Ratings") && db.Revoke(other, votesKey.Id), "explicit all ratings");
+    Check(!new Scopes(AllRatings: true).Allows("Profile") && !new Scopes(AllRatings: true).Allows("History"),
+        "all ratings do not imply profile or history");
+    Check(new Scopes(History: true, Progress: true).Allows("NextUp")
+        && !scope.Allows("NextUp") && !new Scopes(Progress: true).Allows("NextUp"), "next up needs both scopes");
+    Check(new Scopes(Library: true).Allows("RecentlyAdded") && !scope.Allows("RecentlyAdded"), "new releases need library");
     Check(!db.TryIssue(user, "Ratings", new(Ratings: true), out _), "ratings need a personal section");
     Check(!db.TryIssue(user, "Catalog", new(Library: true, Ratings: true), out _), "catalog cannot expose ratings");
     Check(!db.TryIssue(user, "Stats", new(Stats: true, Ratings: true), out _), "stats cannot expose ratings");
@@ -54,6 +63,23 @@ try
         new Media("D", null, "Serie", "Movie", 2002, ["Drama"], null, null, null, null)
     };
     var groups = Recommendations.Group(episodes);
+    var now = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+    Check(Recommendations.DaysSince(now.AddHours(-47), now) == 1, "full days since last play");
+    Check(Recommendations.DaysSince(now.AddHours(1), now) == 0 && Recommendations.DaysSince(null, now) == null,
+        "future and missing playback dates");
+    var ids = Recommendations.ExternalIds(new Dictionary<string, string> {
+        ["tmdb"] = "123", ["IMDb"] = "tt1234567", ["TvDb"] = "42", ["Custom"] = "/media/path",
+        ["AniDB"] = "https://private", ["AniList"] = "765" });
+    Check(ids is { Count: 4 } && ids["Tmdb"] == "123" && ids["Imdb"] == "tt1234567"
+        && ids["Tvdb"] == "42" && ids["AniList"] == "765", "trusted external IDs only");
+    Check(Recommendations.ExternalIds(new Dictionary<string, string> { ["Imdb"] = "bad", ["Tmdb"] = "0" }) == null,
+        "omit invalid IDs");
+    var showIds = new Dictionary<string, string> { ["Tvdb"] = "99" };
+    var detailed = episodes[0] with { ProviderIds = ids, SeriesProviderIds = showIds, DaysSinceLastPlayed = 8 };
+    var show = Recommendations.Group([detailed]).Single();
+    Check(show.ProviderIds == showIds && show.DaysSinceLastPlayed == 8, "group represents the visible series");
+    var catalog = Recommendations.Group([episodes[2] with { ProviderIds = ids, DateAdded = now }]).Single();
+    Check(catalog.DateAdded == now && catalog.ProviderIds == ids, "catalog summary retains date and IDs");
     Check(groups.Length == 2 && groups[0].Episodes == 2 && groups[0].Episode == 2, "group by series identity");
     Check(Recommendations.Genres(episodes).Single().Titles == 2, "genre counts must not overweight long series");
     var parent = new Media("B", null, "Serie", "Series", 2024, ["Drama"], null, null, null, null);

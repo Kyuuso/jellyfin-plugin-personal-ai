@@ -79,7 +79,7 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
         var index = page.Contents.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
         return index < 0 || page.Contents.Contains("../AI/profile.js", StringComparison.Ordinal)
             ? page.Contents
-            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=1.1.0\"></script>");
+            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=1.2.0\"></script>");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

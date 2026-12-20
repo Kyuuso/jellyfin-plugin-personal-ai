@@ -6,7 +6,7 @@ Desde su perfil web, cada usuario crea claves independientes para agentes y pued
 
 Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada clave puede incluir historial, favoritos, contenido en curso, catálogo, estadísticas y valoraciones opcionales. El resumen agrupa los episodios por serie. El agente realiza las recomendaciones y cualquier búsqueda externa. El plugin no llama a servicios de IA.
 
-**Al actualizar a 1.1**, las claves existentes conservan sus permisos y mantienen privadas las valoraciones. Para compartirlas, crea una nueva clave con **Compartir mis notas y «me gusta»**, configura el agente con ella y revoca la anterior. Si no quieres compartirlas, no necesitas cambiar de clave.
+**Al actualizar a 1.2**, las claves existentes conservan sus permisos. Las que ya tienen historial y progreso reciben también el siguiente episodio y la fecha del último avance. El permiso de catálogo incluye las novedades. Para compartir también las notas de títulos que figuran como no vistos, crea una clave con **Lista completa de mis valoraciones**, configura el agente y revoca la clave anterior. Es opcional.
 
 ## Instalar desde el catálogo de Jellyfin
 
@@ -35,17 +35,25 @@ Todas usan `GET` y la cabecera `X-AI-Key`. La identidad se resuelve en el servid
 
 | Ruta | Respuesta |
 | --- | --- |
-| `/AI/Context` | Resumen de las secciones autorizadas, con episodios agrupados por serie en cada página. |
+| `/AI/Context` | Secciones autorizadas. Agrupa los episodios por serie en historial, favoritos y progreso de cada página. Conserva cada novedad, siguiente episodio y valoración por separado. |
 | `/AI/History` | Películas y episodios marcados como vistos, fecha de última reproducción y contador `PlayCount`. |
-| `/AI/Progress` | Contenido en curso y porcentaje visto. |
+| `/AI/Progress` | Contenido en curso y porcentaje visto. Con historial también incluye `LastPlayed` y `DaysSinceLastPlayed` cuando se conoce la fecha. |
+| `/AI/NextUp` | Siguiente episodio según Jellyfin, con serie, temporada y número. Requiere historial y progreso. |
 | `/AI/Favorites` | Películas, episodios y series favoritos. |
-| `/AI/Library` | Películas y series accesibles, sin el estado de reproducción. |
+| `/AI/Library` | Películas y series accesibles con `DateAdded`, sin el estado de reproducción. |
+| `/AI/RecentlyAdded` | Películas y episodios por fecha de incorporación, del más reciente al más antiguo. Requiere catálogo. |
+| `/AI/Ratings` | Películas, series y episodios con nota personal, incluso si figuran como no vistos. Requiere el permiso independiente `AllRatings`. |
 | `/AI/Profile` | Géneros por número y porcentaje de títulos distintos de la página de historial, favoritos y progreso autorizados. |
 | `/AI/Stats` | Totales de películas y episodios vistos. Si también se autoriza el historial, incluye `MostPlayed`. |
 
-### Cómo interpretar los datos de la versión 1.1
+### Cómo interpretar los datos
 
 Las mismas reglas se aplican al resumen de `/AI/Context`.
+
+- **Continuar viendo**. `DaysSinceLastPlayed` cuenta días completos desde la última reproducción. Una pausa larga por sí sola no demuestra abandono. `NextUp` usa la selección de Jellyfin, incluidos episodios que se pueden reanudar.
+- **Novedades**. `DateAdded` corresponde a `DateCreated` en Jellyfin. Según el servidor puede ser la fecha de creación del archivo. No indica el estreno.
+- **Identificadores**. Cuando existen, `ProviderIds` identifica el elemento y `SeriesProviderIds` identifica la serie accesible de un episodio. En un resumen de serie, `ProviderIds` corresponde a la serie. Solo se incluyen identificadores válidos de TMDb, IMDb, TVDb, AniDB y AniList. Los campos `Id` y `SeriesId` son locales.
+- **Lista completa de valoraciones** (`AllRatings`) se puede autorizar por sí sola. La sección `Ratings` devuelve notas y votos, sin historial, favoritos ni progreso. Por ejemplo, un agente puede detectar un voto negativo de una película marcada como no vista. La lista se limita a bibliotecas accesibles y no modifica el resumen de géneros.
 
 - **Historial** incluye `PlayCount`. Jellyfin puede incrementarlo al iniciar una reproducción. Un valor de tres no garantiza tres visionados completos ni una valoración positiva. En el resumen de una serie se suman los contadores de los episodios distintos de la página.
 - **Historial y contenido en curso** añaden `SeriesProgress` a los episodios y a sus series agrupadas. Los campos `WatchedEpisodes`, `TotalEpisodes`, `Percent` y `Completed` usan el recuento de Jellyfin para esa cuenta, independientemente de la página. Completa significa que ha visto todos los episodios disponibles en el servidor. La serie puede seguir en emisión.

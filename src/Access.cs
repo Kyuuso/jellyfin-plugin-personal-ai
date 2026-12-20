@@ -7,17 +7,19 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace Jellyfin.Plugin.PersonalAI;
 
 public sealed record Scopes(bool History = false, bool Favorites = false, bool Progress = false,
-    bool Library = false, bool Stats = false, bool Ratings = false)
+    bool Library = false, bool Stats = false, bool Ratings = false, bool AllRatings = false)
 {
     internal bool Allows(string route) => route switch
     {
         "History" => History,
         "Favorites" => Favorites,
         "Progress" => Progress,
-        "Library" => Library,
+        "Library" or "RecentlyAdded" => Library,
+        "NextUp" => History && Progress,
+        "Ratings" => AllRatings,
         "Stats" => Stats,
         "Profile" => History || Favorites || Progress,
-        "Context" => History || Favorites || Progress || Library || Stats,
+        "Context" => History || Favorites || Progress || Library || Stats || AllRatings,
         _ => false
     };
 }

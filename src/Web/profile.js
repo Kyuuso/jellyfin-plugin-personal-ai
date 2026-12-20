@@ -7,10 +7,11 @@
     const labels = {
         History: 'Historial, recuento y fecha de última reproducción',
         Favorites: 'Favoritos',
-        Progress: 'Contenido en curso y porcentaje visto. Con historial, también avance por serie',
-        Library: 'Catálogo de mis bibliotecas',
+        Progress: 'Contenido en curso y porcentaje visto. Con historial, también última reproducción, avance de series y siguiente episodio',
+        Library: 'Catálogo, fechas de incorporación y novedades de mis bibliotecas',
         Stats: 'Totales vistos. Con historial, también los 10 títulos más reproducidos',
-        Ratings: 'Compartir mis notas y «me gusta» de los títulos autorizados'
+        Ratings: 'Notas y «me gusta» solo en el historial, favoritos o contenido en curso que autorice',
+        AllRatings: 'Lista completa de mis valoraciones, incluso de títulos que figuran como no vistos'
     };
     const t = (obj, key) => obj[key] ?? obj[key[0].toLowerCase() + key.slice(1)];
     const normalized = value => String(value || '').replaceAll('-', '').toLowerCase();

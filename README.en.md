@@ -24,11 +24,20 @@ GET /AI/Context
 X-AI-Key: <personal key>
 ```
 
-The response groups episodes by series within each page and includes only the approved sections. Individual routes are `/AI/History`, `/AI/Progress`, `/AI/Favorites`, `/AI/Library`, `/AI/Profile` and `/AI/Stats`. Pagination uses `?startIndex=0&limit=100` with a maximum of 200 per section. History means items marked as played, with their most recent playback date when available. Genre counts reflect distinct titles from the selected page of permitted personal data. Stats count watched movies and episodes across accessible libraries.
+The response includes only approved sections. It groups episodes by series on each page of history, progress and favorites. Individual routes include `/AI/History`, `/AI/Progress`, `/AI/Favorites`, `/AI/Library`, `/AI/Profile`, `/AI/Stats` and the three feeds below. Pagination uses `?startIndex=0&limit=100` with a maximum of 200 per section. History means items marked as played, with their most recent playback date when available. Genre counts reflect distinct titles from the selected page of permitted personal data. Stats count watched movies and episodes across accessible libraries.
 
-## What's new in 1.1
+## What's new in 1.2
 
-Existing keys keep working and cannot access ratings. To opt in, issue a replacement key with **Compartir mis notas y «me gusta»** and at least one of history, favorites or progress. Switch the agent to the new key and revoke the old one.
+Existing keys retain their permissions. The new feeds keep individual episodes separate in `/AI/Context`.
+
+- History and progress together enable `/AI/NextUp` using Jellyfin's next episode selection, including resumable episodes. They also add `LastPlayed` and `DaysSinceLastPlayed` to progress when known. Elapsed whole days alone do not prove abandonment.
+- Library access includes `/AI/RecentlyAdded` for movies and episodes, newest first. It also adds `DateAdded` to movies and shows in `/AI/Library`. Jellyfin's creation date may reflect file creation, depending on server settings.
+- `/AI/Ratings` requires the new, independent `AllRatings` permission. It lists rated movies, shows and episodes including those marked unplayed, without exposing playback or favorite status. It does not change the genre profile. To opt in, create a key with **Lista completa de mis valoraciones**, switch the agent to it and revoke the old one.
+- `ProviderIds` identifies the item and `SeriesProviderIds` its visible parent show when available. Grouped shows use the show's IDs. Supported providers are TMDb, IMDb, TVDb, AniDB and AniList. `Id` and `SeriesId` are local to the server.
+
+## Playback and scoped ratings
+
+The original `Ratings` permission requires at least one of history, favorites or progress. It only adds votes to those authorized sections.
 
 - History provides `PlayCount`. Jellyfin can count playback starts. Repeated starts do not prove completion or enjoyment. For grouped shows the counter sums distinct episodes on the page.
 - History plus progress enables `SeriesProgress` with `WatchedEpisodes`, `TotalEpisodes`, `Percent` and `Completed`. Jellyfin counts the episodes available to that user across all pages, including for ongoing shows.
