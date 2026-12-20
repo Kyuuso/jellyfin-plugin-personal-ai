@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
 using MediaBrowser.Common.Configuration;
+using Jellyfin.Plugin.PersonalAI.Sync;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -30,6 +31,11 @@ public sealed class Services : IPluginServiceRegistrator
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "keys.json")));
         services.AddSingleton(provider => new ImportStore(Path.Combine(
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "imports")));
+        services.AddSingleton(provider => new SyncStore(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai")));
+        services.AddSingleton<SyncLibrary>();
+        services.AddSingleton<SyncEngine>();
+        services.AddHostedService(provider => provider.GetRequiredService<SyncEngine>());
         services.AddHostedService<ProfileLink>();
     }
 }
@@ -81,7 +87,7 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
         var index = page.Contents.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
         return index < 0 || page.Contents.Contains("../AI/profile.js", StringComparison.Ordinal)
             ? page.Contents
-            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=1.5.0\"></script>");
+            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=local-sync\"></script>");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

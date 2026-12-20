@@ -1,0 +1,82 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Jellyfin.Plugin.PersonalAI.Sync;
+
+public sealed record LinkRequest(string? Peer = null, string? Code = null, string? Mode = null,
+    Guid? Id = null, Guid? Item = null, Guid? Choice = null, string? Version = null);
+
+[ApiController, Route("AI/Sync")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class SyncController(IServiceProvider services) : ControllerBase
+{
+    private SyncEngine Engine => services.GetRequiredService<SyncEngine>();
+
+    [Authorize, HttpGet]
+    public IActionResult Status()
+    {
+        if (AccessStore.Owner(User) is not { } id || Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key"))
+            return StatusCode(403);
+        if (!Engine.Store.Config.Enabled) return Ok(new { Enabled = false });
+        if (Engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
+        var config = Engine.Store.Config;
+        return Engine.Store.Read(id, a => Ok(new
+        {
+            config.Enabled, config.Name, Peers = config.Peers!.Select(p => p.Name).ToArray(),
+            Links = a.Links.Select(l => new { l.Id, l.Peer, l.Start }).ToArray(),
+            a.LastSync, a.Offline, Pending = a.Pending.Length,
+            Conflicts = a.Conflicts.Where(c => Engine.Catalog.CanSee(user, c.Item)).Select(c => new { c.Item, c.Title, c.Version,
+                Options = c.Options.Select(o => new { o.Id, o.Position, o.Played, o.At }).ToArray() }).ToArray()
+        }));
+    }
+
+    [Authorize, HttpPost("{actionName}"), RequestSizeLimit(4096)]
+    public async Task<IActionResult> Manage(string actionName, [FromBody] LinkRequest request, CancellationToken ct)
+    {
+        if (Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") || !Engine.Store.Config.Enabled
+            || AccessStore.Owner(User) is not { } id || Engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
+        try
+        {
+            switch (actionName)
+            {
+                case "Invite" when request is { Peer: not null, Mode: not null }:
+                    return Ok(Engine.Invite(user, request.Peer, request.Mode));
+                case "Preview" when request is { Peer: not null, Code: not null, Mode: "Merge" or "Future" }:
+                    return Ok(await Engine.Preview(user, request.Peer, request.Code, request.Mode, ct));
+                case "Confirm" when request.Id.HasValue:
+                    await Engine.Confirm(user, request.Id.Value, ct);
+                    return NoContent();
+                case "Unlink" when request.Id.HasValue:
+                    await Engine.Disconnect(user, request.Id.Value, ct);
+                    return NoContent();
+                case "Now":
+                    return Ok(await Engine.Refresh(user, ct));
+                case "Resolve" when request.Item.HasValue && request.Choice.HasValue && request.Version != null:
+                    return await Engine.Resolve(user, request.Item.Value, request.Choice.Value, request.Version, ct)
+                        ? NoContent() : Conflict();
+                default: return BadRequest();
+            }
+        }
+        catch (InvalidOperationException) { return Conflict("The proposed link is unavailable, expired or changed."); }
+        finally { if (actionName == "Preview") Engine.Store.Cleanup(id); }
+    }
+
+    [AllowAnonymous, HttpPost("Peer/{operation}"), RequestSizeLimit(16777216)]
+    public async Task<IActionResult> Bridge(string operation, [FromBody] JsonElement body, CancellationToken ct)
+    {
+        var peer = Engine.Store.Peer(Request.Headers["X-Sync-Peer"].ToString());
+        if (!Engine.Store.Config.Enabled || peer == null || Request.Query.Count != 0 || Request.Headers.ContainsKey("X-AI-Key")
+            || !SyncStore.Equal(peer.Secret, Request.Headers["X-Sync-Key"].ToString())) return Unauthorized();
+        try
+        {
+            var wire = body.Deserialize<SyncWire>();
+            if (wire == null) return BadRequest();
+            var response = await Engine.Receive(peer.Name, operation, wire, ct);
+            return Content(JsonSerializer.Serialize(response), "application/json");
+        }
+        catch (JsonException) { return BadRequest(); }
+        catch (InvalidOperationException) { return Conflict(); }
+    }
+}

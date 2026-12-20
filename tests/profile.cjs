@@ -18,6 +18,7 @@ async function run() {
     let status = 'Pending';
     let issued;
     let approved = false;
+    let linked = false;
     window.confirm = () => approved;
     const before = { Favorite: true, Played: true, Rating: 8, Position: 0, PlayCount: 2 };
     const after = { Favorite: false, Played: false, Rating: 0, Position: 0, PlayCount: 0 };
@@ -36,6 +37,13 @@ async function run() {
             Rows: [{ Title: 'Example', Type: 'Movie', Before: before, After: after }] };
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
+        else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
+            Links: linked ? [{ Peer: 'B', Id: '456' }] : [], Conflicts: [], Offline: [], Pending: 0 };
+        else if (path === 'POST Sync/Invite') body = { Code: 'x'.repeat(43) };
+        else if (path === 'POST Sync/Preview') body = { Id: '456', Mode: 'Merge', Counts: [
+            { Server: 'B', Changes: 1, Missing: 0, Conflicts: 0, Ambiguous: 0 }] };
+        else if (path === 'POST Sync/Confirm') linked = true;
+        else if (path === 'POST Sync/Unlink') linked = false;
         else throw Error(path);
         return { ok: true, status: body ? 200 : 204, json: () => body };
     };
@@ -71,6 +79,14 @@ async function run() {
     await click('Ver cambios');
     await click('Deshacer cambios');
     assert.equal(status, 'Undone');
+    await click('Crear invitación');
+    assert.equal(panel.querySelector('.sync-code').value, 'x'.repeat(43));
+    await click('Vista previa');
+    assert.ok(!linked && panel.textContent.includes('1 cambios'));
+    await click('Confirmar y vincular');
+    assert.ok(linked);
+    await click('Desvincular');
+    assert.ok(!linked);
     assert.equal(panel.querySelector('img'), null);
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');

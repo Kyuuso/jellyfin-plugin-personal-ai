@@ -1,0 +1,142 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Jellyfin.Plugin.PersonalAI.Sync;
+
+internal sealed record SyncPeer(string Name, string Url, string Secret)
+{
+    internal bool Valid() => !string.IsNullOrWhiteSpace(Name) && Name.Length <= 64 && Secret is { Length: >= 32 and <= 256 }
+        && !Secret.Any(char.IsControl) && Uri.TryCreate(Url, UriKind.Absolute, out var uri)
+        && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
+}
+
+internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null)
+{
+    internal static SyncConfig Load(string folder)
+    {
+        var path = Path.Combine(folder, "sync.json");
+        if (!File.Exists(path)) return new();
+        var config = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(path));
+        if (config is not { Enabled: true, Peers.Length: > 0 and <= 16 } || string.IsNullOrWhiteSpace(config.Name)
+            || config.Peers.Any(p => p == null || !p.Valid() || p.Name == config.Name)
+            || config.Peers.DistinctBy(p => p.Name).Count() != config.Peers.Length
+            || config.Peers.DistinctBy(p => p.Secret).Count() != config.Peers.Length) return new();
+        return config;
+    }
+}
+
+internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dictionary<string, string>? Series,
+    int? Season, int? Episode, long Duration, string Edition)
+{
+    private static bool Agree(Dictionary<string, string>? a, Dictionary<string, string>? b)
+    {
+        if (a == null || b == null) return false;
+        var shared = a.Keys.Intersect(b.Keys).ToArray();
+        return shared.Length != 0 && shared.All(k => a[k] == b[k]);
+    }
+
+    internal bool SameTitle(MediaKey other)
+    {
+        if (Kind != other.Kind) return false;
+        if (Ids.Keys.Intersect(other.Ids.Keys).Any()) return Agree(Ids, other.Ids);
+        return Kind == "Episode" && Season is >= 0 && Episode is > 0 && Season == other.Season
+            && Episode == other.Episode && Agree(Series, other.Series);
+    }
+
+    internal bool Compatible(MediaKey other) => SameTitle(other) && Edition == other.Edition
+        && Duration > 0 && other.Duration > 0
+        && Math.Abs(Duration - other.Duration) <= Math.Min(TimeSpan.TicksPerMinute, Math.Min(Duration, other.Duration) / 200);
+
+    internal IEnumerable<string> Keys()
+    {
+        foreach (var id in Ids) yield return Kind + ":" + id.Key + ":" + id.Value;
+        if (Kind == "Episode" && Series != null && Season != null && Episode != null)
+            foreach (var id in Series) yield return $"S:{id.Key}:{id.Value}:{Season}:{Episode}";
+    }
+}
+
+internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaKey Media, long Position,
+    bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false)
+{
+    internal static ProgressPoint New(Guid origin, long sequence, MediaKey media, long position, bool played,
+        DateTimeOffset at, IEnumerable<ProgressPoint> parents, bool historical = false)
+    {
+        var clock = parents.SelectMany(p => p.Clock).GroupBy(p => p.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value));
+        clock[origin] = sequence;
+        return new(Guid.NewGuid(), origin, sequence, media, played ? 0 : position, played, at, clock, historical);
+    }
+
+    internal bool AllowedAfter(DateTimeOffset? cutoff) => !cutoff.HasValue || (!Historical && At > cutoff.Value);
+    internal bool Valid() => Id != Guid.Empty && Origin != Guid.Empty && Sequence > 0 && Clock is { Count: <= 64 }
+        && Clock.GetValueOrDefault(Origin) == Sequence && At <= DateTimeOffset.UtcNow.AddMinutes(2)
+        && Media is { Kind: "Movie" or "Episode", Ids.Count: <= 6, Duration: > 0, Edition.Length: <= 128 }
+        && (Media.Ids.Count == 0 || Recommendations.ExternalIds(Media.Ids)?.Count == Media.Ids.Count)
+        && (Media.Series == null || Recommendations.ExternalIds(Media.Series)?.Count == Media.Series.Count)
+        && Media.Keys().Any() && (Played ? Position == 0 : Position > 0 && Position < Media.Duration);
+
+    internal static ProgressPoint[] Heads(IEnumerable<ProgressPoint> values)
+    {
+        var points = values.DistinctBy(p => p.Id).ToArray();
+        return points.Where(p => !points.Any(q => p.Id != q.Id && q.Clock.GetValueOrDefault(p.Origin) >= p.Sequence))
+            .OrderBy(p => p.Id).ToArray();
+    }
+}
+
+internal sealed record SyncLink(Guid Id, string Peer, string Token, Guid Other, DateTimeOffset Start, Guid[] Reviewed,
+    Guid[]? MergeNodes = null, Dictionary<Guid, long>? Floors = null);
+internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTimeOffset Expires,
+    Guid? ClaimedBy = null, string? Token = null, Guid? Link = null);
+internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
+    DateTimeOffset Expires);
+internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options)
+{
+    public string Version => string.Join("-", Options.Select(p => p.Id.ToString("N")).Order());
+}
+internal sealed class SyncAccount
+{
+    public Guid Node { get; set; } = Guid.NewGuid();
+    public long Revision { get; set; }
+    public List<SyncLink> Links { get; set; } = [];
+    public List<SyncInvite> Invites { get; set; } = [];
+    public List<SyncDraft> Drafts { get; set; } = [];
+    public Dictionary<Guid, ProgressPoint> Local { get; set; } = [];
+    public Dictionary<Guid, long> Baseline { get; set; } = [];
+    public Dictionary<Guid, ProgressPoint> Applied { get; set; } = [];
+    public List<SyncConflict> Conflicts { get; set; } = [];
+    public ProgressPoint[] Pending { get; set; } = [];
+    public DateTimeOffset? LastSync { get; set; }
+    public string[] Offline { get; set; } = [];
+}
+
+internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null)
+{
+    internal SyncFrame Filter(SyncLink edge)
+    {
+        var approved = edge.Reviewed.ToHashSet();
+        return this with { Points = Points.Where(p => approved.Contains(p.Id)
+            || (edge.MergeNodes != null && !edge.MergeNodes.Contains(p.Origin))
+            || (p.AllowedAfter(edge.Start) && p.Sequence > (edge.Floors?.GetValueOrDefault(p.Origin) ?? 0))).ToArray() };
+    }
+    internal static SyncFrame Join(IEnumerable<SyncFrame> frames)
+    {
+        var pieces = frames.ToArray();
+        return new(pieces.SelectMany(f => f.Nodes).Distinct().Order().ToArray(),
+            pieces.SelectMany(f => f.Points).DistinctBy(p => p.Id).OrderBy(p => p.Id).ToArray(),
+            pieces.SelectMany(f => f.Offline).Distinct().Order().ToArray(),
+            pieces.SelectMany(f => f.Revisions ?? []).GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value)));
+    }
+    internal string Stamp() => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        string.Join(',', Nodes.Order()) + "/" + string.Join(',', Points.Select(p => p.Id).Order()))));
+}
+
+internal sealed record SyncPreview(string Server, int Changes, int Missing, int Conflicts, int Ambiguous, string Digest = "")
+{
+    internal static string Stamp(IEnumerable<SyncPreview> counts) => Convert.ToHexString(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(counts.OrderBy(c => c.Server).ThenBy(c => c.Digest).ToArray())));
+}
+internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTimeOffset Expires);
+internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
+    string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false);
+internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
+    string? Error = null);
