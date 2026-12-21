@@ -34,6 +34,7 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton(provider => new SyncStore(Path.Combine(
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai")));
         services.AddSingleton<SyncLibrary>();
+        services.AddSingleton<ProviderHub>();
         services.AddSingleton<SyncEngine>();
         services.AddHostedService(provider => provider.GetRequiredService<SyncEngine>());
         services.AddHostedService<ProfileLink>();
@@ -87,7 +88,7 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
         var index = page.Contents.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
         return index < 0 || page.Contents.Contains("../AI/profile.js", StringComparison.Ordinal)
             ? page.Contents
-            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=local-sync-profile\"></script>");
+            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=local-sync-services\"></script>");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

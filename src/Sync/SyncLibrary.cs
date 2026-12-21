@@ -67,12 +67,61 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
     {
         if (args.SaveReason is not (UserDataSaveReason.PlaybackFinished or UserDataSaveReason.PlaybackProgress
             or UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData)) return;
-        if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
+        if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
         if (Owner(args.UserId) is not { } user || !args.Item.IsVisibleStandalone(user)) return;
         store.Update(user.Id, account => Track(account, args.Item, args.UserData, false));
     }
 
     private ImportCatalog Catalog(User user) => new(library, data, database, user);
+
+    internal (ImportRow[] Rows, int Skipped) Review(User user, ProviderRow[] entries, Guid[] excluded)
+    {
+        var catalog = Catalog(user);
+        var source = entries.DistinctBy(e => e.Kind + "/" + string.Join("/", e.Ids.OrderBy(p => p.Key))).ToArray();
+        if (source.Length == 0) return ([], 0);
+        var matches = catalog.Resolve(source.Select(e => new ImportInput(e.Kind, ProviderIds: e.Ids)).ToArray(), false).Results;
+        var inputs = new List<ImportInput>();
+        int skipped = 0;
+        foreach (var m in matches)
+        {
+            if (m.Id == null) { skipped++; continue; }
+            var entry = source[m.Index];
+            if (entry.Kind == "Series" && !entry.Score.HasValue)
+            {
+                var series = Guid.Parse(m.Id);
+                using var db = database.CreateDbContext();
+                var ids = db.Set<BaseItemEntity>().AsNoTracking().Where(e => e.SeriesId == series)
+                    .Select(e => e.Id).Take(5001).ToArray();
+                if (ids.Length > 5000) { skipped++; continue; }
+                var episodes = catalog.Visible(ids).Values.OfType<Episode>()
+                    .Where(e => e.ParentIndexNumber == 1 && e.IndexNumber is > 0 && e.IndexNumber <= entry.Episodes)
+                    .GroupBy(e => e.IndexNumber).Where(g => g.Count() == 1).Select(g => g.First()).OrderBy(e => e.IndexNumber);
+                var before = inputs.Count;
+                foreach (var ep in episodes) inputs.Add(new("Episode", ep.Id.ToString("N"), Played: true));
+                if (before == inputs.Count) skipped++;
+            }
+            else inputs.Add(new(entry.Kind, m.Id, Played: entry.Score.HasValue ? null : true, Rating: entry.Score));
+        }
+        if (inputs.Count == 0) return ([], skipped);
+        if (inputs.Any(i => !i.Valid(true))) throw new InvalidDataException();
+        var rows = catalog.Resolve(inputs.ToArray(), true).Rows;
+        var changed = rows.Where(r => r.Before != r.After && (excluded.Length == 0 ||
+            (library.GetItemById(r.Id) is { } item && !library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id)))))
+            .Take(200).ToArray();
+        return (changed, skipped + inputs.Count - changed.Length);
+    }
+
+    internal Dictionary<Guid, string> Folders(User user) => library.GetUserRootFolder().GetChildren(user, true)
+        .OfType<Folder>().DistinctBy(f => f.Id).ToDictionary(f => f.Id, f => f.Name);
+
+    internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
+    {
+        if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
+        var blocked = Candidates(user, frame.Points).Values
+            .Where(item => library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id)))
+            .Select(Describe).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
+        return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
+    }
 
     internal Guid Prepare(User user, bool includeHistory)
     {

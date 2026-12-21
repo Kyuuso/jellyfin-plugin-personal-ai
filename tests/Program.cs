@@ -178,6 +178,7 @@ try
         "episodes with no accessible series must not change genre preferences");
     Check(Recommendations.Group([orphan]).Single().Rating == 2, "visible orphan retains its own rating");
     SyncChecks.Run(Check);
+    await ProviderChecks.Run(Check);
     Console.WriteLine($"{count} checks passed");
 }
 finally

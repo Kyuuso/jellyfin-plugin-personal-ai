@@ -1,0 +1,136 @@
+using Jellyfin.Plugin.PersonalAI.Sync;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+internal static class ProviderChecks
+{
+    internal static async Task Run(Action<bool,string> check)
+    {
+        var owner = Guid.NewGuid();
+        var key = RandomNumberGenerator.GetBytes(32);
+        var vault = new ProviderVault(key);
+        var tok = new ProviderToken("only-this-user", "refresh", DateTimeOffset.UtcNow.AddDays(1));
+        var stored = vault.Lock(owner, 1, tok);
+        check(!stored.Contains(tok.Access) && vault.Unlock(owner, 1, stored) == tok, "encrypted credentials survive restart");
+        try { vault.Unlock(Guid.NewGuid(), 1, stored); throw new Exception("cross-user token"); }
+        catch (CryptographicException) { check(true, "vault binds owner"); }
+        try { vault.Unlock(owner, 2, stored); throw new Exception("cross-service token"); }
+        catch (CryptographicException) { check(true, "vault binds provider"); }
+        var config = new ProviderOptions("client", "secret", "123");
+        var fake = new Mock();
+        using var client = new HttpClient(fake);
+        var api = new ProviderApi(client, config);
+        var ct = CancellationToken.None;
+        var ticket = await api.Start(ct);
+        check(ticket.UserCode == "ABCD" && ticket.Interval >= 5, "Trakt device code");
+        check((await api.Poll(ticket, ct))?.Access == tok.Access, "device approval");
+        check((await api.Refresh(tok, ct)).Refresh == "rotated", "rotating refresh token");
+        check((await api.Identify(1, tok, ct)).Name == "Tester", "Trakt identity");
+        check((await api.Identify(2, tok, ct)).Id == "123", "AniList identity");
+        var movie = new MediaKey("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, "");
+        var played = ProgressPoint.New(owner, 1, movie, 0, true, DateTimeOffset.UtcNow, []);
+        check(await api.Send(1, tok, played, false, ct) == "Confirmed", "Trakt watched acknowledgement");
+        check(await api.Send(1, tok, played with { Played = false, Position = 30000000000 }, false, ct) == "Confirmed",
+            "Trakt resume percent");
+        var ep = new MediaKey("Episode", new(), new() { ["AniList"] = "321" }, 1, 3, 12000000000, "");
+        check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Confirmed", "AniList progress");
+        check(await api.Send(2, tok, played with { Media = ep with { Season = 2 } }, false, ct) == "Skipped", "ambiguous season");
+        check(await api.Send(2, tok, played with { Media = ep with { Episode = 7 } }, false, ct) == "Skipped", "no gap filling");
+        var writes = fake.Writes;
+        check(await api.Send(1, tok, played, true, ct) == "Uncertain" && writes == fake.Writes, "unknown outcome never resent");
+        check((await api.Read(1, tok, "42", "Watched", 1, ct)).Single().Ids["Tmdb"] == "900", "Trakt imports");
+        check((await api.Read(2, tok, "123", "Ratings", 1, ct)).Single().Score == 8.5, "AniList rating scale");
+        check(fake.NoLeaks, "Trakt credentials never sent to AniList");
+        var sender = new SyncAccount { Node = owner };
+        var binding = new ProviderAccount { Provider = 1, Mask = 5, Share = true, Since = played.At.AddMinutes(-1) };
+        sender.Providers.Add(binding);
+        var route = binding.Route(owner, "A")!;
+        var local = new SyncAccount();
+        var activity = played with { Origin = local.Node };
+        var frame = new SyncFrame([local.Node], [activity], []);
+        check(ProviderFlow.Publish(local, frame, "B").Points[0].Trakt == null, "external destinations isolated");
+        local.Using.Add(new(1, route.Id, 1, played.At.AddSeconds(-1)));
+        var prepared = ProviderFlow.Publish(local, frame, "B");
+        var pass = new LinkRules(Services: 1);
+        var forwarded = pass.Outbound(prepared, local.Node, 15, 1);
+        check(forwarded.Points[0].Trakt == route.Id && new LinkRules().Inbound(forwarded).Points[0].Trakt == null,
+            "both sides authorize external routing");
+        check(pass.Outbound(prepared, local.Node).Points[0].Trakt == null, "no service data in previews");
+        check(binding.Allowed(owner, forwarded.Points[0]) && !binding.Allowed(owner, activity), "only addressable destination");
+        check(!binding.Allowed(owner, played with { Historical = true }), "no automatic backlog");
+        check(binding.Claim(played.Id, played.At) == "Send" && binding.Claim(played.Id, played.At) == null, "single sender");
+        var restarted = JsonSerializer.Deserialize<ProviderAccount>(JsonSerializer.Serialize(binding))!;
+        check(restarted.Claim(played.Id, played.At.AddMinutes(20)) == "Check", "unconfirmed write only reconciled after restart");
+        restarted.Finish(played.Id, "Confirmed", played.At);
+        check(restarted.Claim(played.Id, played.At.AddDays(1)) == null &&
+            restarted.Route(owner, "A")!.Confirmed.Contains(played.Id), "receipt suppresses repeated delivery");
+        var receipt = new SyncFrame([owner], [], [], Routes: [restarted.Route(owner, "A")!]);
+        check(new LinkRules().Inbound(receipt).Routes!.Length == 0 &&
+            pass.Inbound(receipt).Routes!.Single().Confirmed.Contains(played.Id), "receipts private by default");
+        restarted.Share = false;
+        check(!restarted.Allowed(owner, forwarded.Points[0]) && restarted.Route(owner, "A") == null, "revocation");
+        var root = Directory.CreateTempSubdirectory("sync-provider-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, "A", [], config)));
+            var store = new SyncStore(root.FullName);
+            using var hub = new ProviderHub(store, client, vault);
+            await hub.Connect(owner, 1, tok, ct);
+            var saved = store.Read(owner, a => a.Providers.Single());
+            check(saved.Mask == 0 && !saved.Share && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
+            check(!JsonSerializer.Serialize(hub.Status(store.Read(owner, a => a))).Contains(saved.Encrypted), "status never exposes tokens");
+            hub.Configure(owner, 1, 1, true, 15, []);
+            var account = store.Read(owner, a => a);
+            var current = played with { At = DateTimeOffset.UtcNow.AddSeconds(1), Origin = account.Node };
+            var work = new SyncFrame([account.Node], [current], []);
+            writes = fake.Writes;
+            await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => hub.Dispatch(owner, work, account.PolicyRevision, true, (_, f) => f, ct)));
+            check(fake.Writes == writes + 1, "concurrent triggers dispatch only once");
+            var reloaded = new SyncStore(root.FullName);
+            using var resumed = new ProviderHub(reloaded, client, vault);
+            await resumed.Dispatch(owner, work, account.PolicyRevision, true, (_, f) => f, ct);
+            check(fake.Writes == writes + 1, "durable delivery after restart");
+            var other = Guid.NewGuid();
+            check(reloaded.Read(other, a => a.Providers.Count) == 0, "another account has no connector");
+            var delegated = current with { Origin = other, Id = Guid.NewGuid(), Trakt = saved.Id };
+            await resumed.Dispatch(owner, work with { Points = [delegated] }, account.PolicyRevision, true, (_, f) => f, ct);
+            check(fake.Writes == writes + 2, "explicit delegated event");
+            resumed.Configure(owner, 1, 1, false, 15, []);
+            await resumed.Dispatch(owner, work with { Points = [delegated with { Id = Guid.NewGuid() }] }, account.PolicyRevision, true, (_, f) => f, ct);
+            check(fake.Writes == writes + 2, "revocation invalidates stale frames");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private sealed class Mock : HttpMessageHandler
+    {
+        public int Writes;
+        public bool NoLeaks = true;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            var uri = req.RequestUri!;
+            var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
+            if (uri.Scheme != "https") throw new Exception("non-TLS provider");
+            if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;
+            if (uri.Host != "auth.trakt.tv" && req.Headers.Authorization?.Parameter != "only-this-user") throw new Exception("authorization");
+            var result = (uri.Host + uri.AbsolutePath) switch
+            {
+                "auth.trakt.tv/oauth/device/code" => """{"device_code":"test","user_code":"ABCD","verification_url":"https://auth.trakt.tv/activate","expires_in":600,"interval":5}""",
+                "auth.trakt.tv/oauth/device/token" or "auth.trakt.tv/oauth/token" => """{"access_token":"only-this-user","refresh_token":"rotated","expires_in":3600}""",
+                "api.trakt.tv/users/settings" => """{"user":{"username":"Tester","ids":{"uuid":"42"}}}""",
+                "api.trakt.tv/sync/history" when req.Method == HttpMethod.Post && body.Contains("watched_at") && body.Contains("900") => Ack("""{"added":{"movies":1,"episodes":0}}"""),
+                "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get && uri.Query.Contains("start_at") => "[]",
+                "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get => """[{"type":"movie","movie":{"ids":{"tmdb":900}}}]""",
+                "api.trakt.tv/scrobble/pause" when body.Contains("50") => Ack("""{"action":"pause","progress":50}"""),
+                "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":3}}}"""),
+                "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":12,"mediaListEntry":{"progress":2,"status":"CURRENT"}}}}""",
+                "graphql.anilist.co/" when body.Contains("Page") => """{"data":{"Page":{"mediaList":[{"mediaId":321,"progress":3,"score":8.5,"media":{"format":"TV"}}]}}}""",
+                "graphql.anilist.co/" when body.Contains("Viewer") => """{"data":{"Viewer":{"id":123,"name":"Tester"}}}""",
+                _ => throw new Exception("Unexpected API path " + uri.AbsolutePath)
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
+        }
+        private string Ack(string response) { Writes++; return response; }
+    }
+}

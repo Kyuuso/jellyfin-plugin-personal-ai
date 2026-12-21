@@ -1,6 +1,7 @@
 using Jellyfin.Database.Implementations.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.PersonalAI;
 
@@ -89,7 +90,9 @@ public sealed partial class PersonalAIController
             if (imports.Get(owner.Id, id) is not { } batch || batch.Expired) return NotFound();
             var undo = action == "Undo";
             var recovering = batch.Status is "Applying" or "Undoing";
-            if (action == "Confirm" && (batch.Status != "Pending" || !store.List(owner.Id).Any(k => k.Id == batch.KeyId)))
+            if (action == "Confirm" && (batch.Status != "Pending" || !(batch.ServiceAuthorization is { } auth
+                ? HttpContext.RequestServices.GetRequiredService<Sync.SyncStore>().Read(owner.Id, a => a.Providers.Any(p => p.Authorization == auth))
+                : (batch.OwnerFile && batch.KeyId == Guid.Empty) || store.List(owner.Id).Any(k => k.Id == batch.KeyId))))
                 return Conflict();
             if (undo && batch.Status != "Applied" && !recovering) return Conflict();
 

@@ -28,6 +28,16 @@ internal static class SyncChecks
         var edge = new SyncLink(Guid.NewGuid(), "B", "test", b, t, [], [a, b]);
         var historical = later with { Historical = true };
         var frame = new SyncFrame([b, c], [historical, first], []);
+        var defaults = new LinkRules();
+        check(defaults.Services == 0 && defaults.Send == 15 && defaults.Receive == 15, "legacy links isolate services");
+        check((defaults with { Send = 0 }).Outbound(frame, a).Points.Length == 0, "import only");
+        check((defaults with { Receive = 0 }).Inbound(frame).Points.Length == 0, "export only");
+        check((defaults with { Send = 1 }).Outbound(frame, a).Points.Length == 0, "played only excludes pauses");
+        check((defaults with { Relay = false }).Outbound(frame, a).Points.Single().Origin == a, "local activity only");
+        var terminal = (defaults with { Forward = false }).Outbound(frame, a);
+        check(terminal.Points.Length == 2 && defaults.Outbound(terminal, b).Points.Length == 0, "recipient only");
+        check(!new LinkRules(Send: 16).Valid() && !new LinkRules(Receive: -1).Valid(), "unknown permission bits");
+        check(new LinkRules(Send: 2).Outbound(frame, a, 1).Points.Length == 0, "peer declines resume");
         check(frame.Filter(edge).Points.Single().Origin == c, "old merge link relays newly reviewed third-account history");
         check(frame.Filter(edge with { MergeNodes = null }).Points.Length == 0, "future-only still excludes new historical origins");
         var ahead = first with { At = t.AddSeconds(20) };

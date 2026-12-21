@@ -19,6 +19,10 @@ async function run() {
     let issued;
     let approved = false;
     let linked = false;
+    let rules;
+    let options;
+    let use;
+    let csv;
     window.confirm = () => approved;
     const before = { Favorite: true, Played: true, Rating: 8, Position: 0, PlayCount: 2 };
     const after = { Favorite: false, Played: false, Rating: 0, Position: 0, PlayCount: 0 };
@@ -38,8 +42,22 @@ async function run() {
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
-            Links: linked ? [{ Peer: 'B', Id: '456' }] : [], Conflicts: [], Offline: [], Pending: 0 };
-        else if (path === 'POST Sync/Invite') body = { Code: 'x'.repeat(43) };
+            Folders: [{Id:'folder',Name:'Movies <img src=x>'}],
+            Services:{Trakt:true,AniList:'123', Connections:[{Provider:1,Name:'Tester',Mask:0,Minutes:15,
+                Ready:true,Share:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}],
+                Routes:linked ? [{Id:'dest',Host:'B', Provider:2, Mask:4,Confirmed:0}] : [],Selected:[]},
+            Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Conflicts: [], Offline: [], Pending: 0 };
+        else if (path === 'POST Sync/Invite') {
+            rules = JSON.parse(opts.body).Rules;
+            body = { Code: 'x'.repeat(43) };
+        }
+        else if (path === 'POST Sync/Rules') rules = JSON.parse(opts.body).Rules;
+        else if (path === 'POST Sync/Services/Settings') options = JSON.parse(opts.body);
+        else if (path === 'POST Sync/Services/Use') use = JSON.parse(opts.body);
+        else if (path === 'POST Letterboxd/Import') {
+            csv = JSON.parse(opts.body);
+            body = { Matched: 1, Skipped: 1, Ambiguous: 1 };
+        }
         else if (path === 'POST Sync/Preview') body = { Id: '456', Mode: 'Merge', Counts: [
             { Server: 'B', Changes: 1, Missing: 0, Conflicts: 0, Ambiguous: 0 }] };
         else if (path === 'POST Sync/Confirm') linked = true;
@@ -80,12 +98,39 @@ async function run() {
     await click('Ver cambios');
     await click('Deshacer cambios');
     assert.equal(status, 'Undone');
+    assert.ok(panel.textContent.includes('Trakt') && panel.textContent.includes('AniList'));
+    const picker = panel.querySelector('.letterboxd-file');
+    const file = { name: 'ratings.csv', size: 130, text: async () =>
+        '\ufeffDate,Name,Year,Letterboxd URI,Rating,Review\r\n2026-01-03,"A, ""B""",2005,test,4.5,"private\nreview"\r\n2026-01-04,Other,2009,test,2,' };
+    Object.defineProperty(picker, 'files', {value:[file]});
+    await click('Preparar CSV');
+    assert.equal(csv.Items[0].Title, 'A, "B"');
+    assert.equal(csv.Items[0].Rating, 9);
+    assert.equal(csv.Items[1].Year, 2009);
+    assert.ok(!JSON.stringify(csv).includes('private') && !csv.Items[0].Played);
+    assert.equal(panel.querySelector('.sync-invite .sync-direction').value, 'both');
+    panel.querySelector('.sync-invite .sync-direction').value = 'in';
     await click('Crear invitación');
+    assert.equal(rules.Send, 0);
+    assert.equal(rules.Receive, 15);
+    assert.equal(rules.Services, 0);
     assert.equal(panel.querySelector('.sync-code').value, 'x'.repeat(43));
     await click('Vista previa');
     assert.ok(!linked && panel.textContent.includes('1 cambios'));
     await click('Confirmar y vincular');
     assert.ok(linked);
+    panel.querySelector('.sync-link .sync-direction').value = 'out';
+    panel.querySelector('.sync-link .sync-folder').checked = true;
+    await click('Guardar vínculo');
+    assert.equal(rules.Send, 15);
+    assert.equal(rules.Receive, 0);
+    assert.deepEqual(rules.Exclude, ['folder']);
+    await click('Guardar Trakt');
+    assert.equal(options.Mask, 0);
+    assert.equal(options.Share, false);
+    await click('Usar AniList de B');
+    assert.equal(use.Destination, 'dest');
+    assert.equal(use.Mask, 4);
     await click('Desvincular');
     assert.ok(!linked);
     assert.equal(panel.querySelector('img'), null);

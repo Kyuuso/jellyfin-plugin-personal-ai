@@ -103,7 +103,8 @@ internal sealed record Taste(double? Rating, bool Favorite, bool Played, int Pla
 
 internal sealed record ImportRow(Guid Id, string Type, string Title, string Identity, Taste Before, Taste After);
 internal sealed record ImportBatch(Guid Id, Guid KeyId, string Agent, string? Source, DateTimeOffset Created,
-    int Skipped, ImportRow[] Rows, string Status = "Pending", int Attempted = 0, DateTimeOffset? Reviewed = null)
+    int Skipped, ImportRow[] Rows, string Status = "Pending", int Attempted = 0, DateTimeOffset? Reviewed = null,
+    Guid? ServiceAuthorization = null, bool OwnerFile = false)
 {
     internal bool Expired => Status == "Pending" && Created < DateTimeOffset.UtcNow.AddDays(-7);
     internal ImportRow[] Affected => Status == "Pending" ? Rows : Rows.Take(Attempted).ToArray();

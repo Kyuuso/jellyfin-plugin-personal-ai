@@ -18,6 +18,56 @@
     };
     const t = (obj, key) => obj[key] ?? obj[key[0].toLowerCase() + key.slice(1)];
     const normalized = value => String(value || '').replaceAll('-', '').toLowerCase();
+    // Keep private diary text in the browser. Only send the selected movie fields.
+    function filePage(text, watched, page) {
+        let fields = [], value = '', quoted = false, header, seen = 0, skipped = 0;
+        const items = [];
+        text = text.replace(/^\uFEFF/, '') + '\n';
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (ch === '"') {
+                if (quoted && text[i + 1] === '"') { value += '"'; i++; }
+                else quoted = !quoted;
+            } else if (!quoted && (ch === ',' || ch === '\n' || ch === '\r')) {
+                fields.push(value.trim()); value = '';
+                if (ch === ',') continue;
+                if (ch === '\r' && text[i + 1] === '\n') i++;
+                const row = fields; fields = [];
+                if (!row.some(Boolean)) continue;
+                if (!header) {
+                    header = row.map(col => col.toLowerCase());
+                    if (!header.some(h => ['title','name','tmdbid','imdbid'].includes(h)) ||
+                        (!watched && !header.some(h => h === 'rating' || h === 'rating10')))
+                        throw Error('Comprueba el archivo y la opción elegida. Usa ratings.csv para notas y watched.csv para vistos.');
+                    continue;
+                }
+                if (++seen <= (page - 1) * 200) continue;
+                if (seen > page * 200) return { items, skipped, more: true };
+                const col = name => row[header.indexOf(name)] || '';
+                const title = col('name') || col('title'), year = Number(col('year'));
+                const tmdb = col('tmdbid'), imdb = col('imdbid');
+                const rating = Number(col('rating10') || Number(col('rating')) * 2);
+                if (row.length !== header.length || (!watched && (!Number.isInteger(rating) || rating < 1 || rating > 10))) {
+                    skipped++; continue;
+                }
+                const item = watched ? {} : { Rating: rating };
+                if (/^[1-9]\d{0,14}$/.test(tmdb)) item.ProviderIds = { Tmdb: tmdb };
+                else if (/^tt\d{7,14}$/.test(imdb)) item.ProviderIds = { Imdb: imdb };
+                else if (!tmdb && !imdb && title && title.length <= 300 && Number.isInteger(year) && year >= 1870 && year <= 2200) {
+                    item.Title = title; item.Year = year;
+                } else { skipped++; continue; }
+                items.push(item);
+            } else value += ch;
+        }
+        if (quoted) throw Error('El CSV contiene una comilla sin cerrar.');
+        return { items, skipped, more: false };
+    }
+
+    function csvCell(value) {
+        let s = String(value ?? '').replace(/[\r\n]/g,' ');
+        if (/^\s*[=+\-@\t]/.test(s)) s = "'" + s;
+        return '"' + s.replaceAll('"','""') + '"';
+    }
     let active;
 
     function attach() {
@@ -57,6 +107,17 @@
           .personal-ai .sync-panel select{display:block;width:100%;margin:.3em 0;padding:.6em;font:inherit;border:1px solid #888;border-radius:.35em;color:inherit;background:#26282b}
           .personal-ai .sync-panel small{display:block;opacity:.85}
           .personal-ai .sync-panel article{margin:.75em 0;padding:.6em;border-left:3px solid #00a4dc}
+          .personal-ai .sync-panel details{padding:.35em 0;border-bottom:1px solid #8885}
+          .personal-ai .sync-panel summary{font-size:1em}
+          .personal-ai .sync-panel select,.personal-ai .sync-panel input[type=password]{box-sizing:border-box;width:100%;max-width:100%}
+          .personal-ai .sync-panel input[type=password],.personal-ai .sync-panel input[type=number]{background:#222;color:white;border:1px solid #888;border-radius:.35em;padding:.6em}
+          .personal-ai .sync-panel fieldset{margin:.55em 0;padding:.55em .75em;min-width:0;border:1px solid #8886;border-radius:.4em}
+          .personal-ai .sync-masks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14em,100%),1fr));gap:.5em}
+          .personal-ai .sync-panel a{color:#52c7fd}
+          .personal-ai .sync-panel [role=status]{overflow-wrap:anywhere}
+          .personal-ai .ai-files{margin:.5em 0 1.1em}
+          .personal-ai .ai-files summary{font-size:1em}
+          .personal-ai .ai-files input,.personal-ai .ai-files select{max-width:100%;margin:.3em 0;font:inherit}
           .personal-ai button:disabled{opacity:.55;cursor:default}
           .personal-ai .ai-saved,.personal-ai .ai-key{border-top:1px solid rgba(127,127,127,.5);margin-top:1em;padding-top:1em;overflow-wrap:anywhere}
           .personal-ai .ai-saved small{display:block;opacity:.8}
@@ -65,6 +126,18 @@
         <summary>Jellyfin Personal Sync &amp; AI</summary>
         <div class="ai-card">
           <div class="sync-panel" hidden></div>
+          <details class="ai-files">
+            <summary>Letterboxd · Importar o exportar CSV</summary>
+            <p>Selecciona ratings.csv o watched.csv. Solo se envían a Jellyfin los títulos, años o identificadores y las notas elegidas. Cada página contiene hasta 200 filas.</p>
+            <input class="letterboxd-file" type="file" accept=".csv,text/csv" aria-label="Archivo de Letterboxd">
+            <label>Importar <select class="letterboxd-kind"><option value="ratings">Solo notas</option><option value="watched">Solo vistos</option></select></label>
+            <label>Página <input class="letterboxd-page" type="number" value="1" min="1" max="10000"></label>
+            <div class="letterboxd-import"></div>
+            <hr>
+            <label><input type="checkbox" class="letterboxd-ratings">Incluir mis notas al exportar películas vistas</label>
+            <div class="letterboxd-export"></div>
+            <div class="letterboxd-status" role="status"></div>
+          </details>
           <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí. Ninguna clave permite reproducir contenido.</p>
           <div class="ai-imports">
             <strong>Importaciones e historial</strong>
@@ -125,6 +198,9 @@
                 },
                 body: body && JSON.stringify(body)
             });
+            if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
+                ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
+                : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
             if (!response.ok && section === 'Sync') throw Error(response.status === 409
                 ? 'Código caducado o ya utilizado, servidor desconectado o datos modificados. Actualiza la vista previa con una invitación nueva.'
                 : 'No se pudo acceder a la sincronización. Comprueba los permisos y la conexión.');
@@ -159,7 +235,198 @@
             return el;
         }
         const syncPanel = get('.sync-panel');
+        const fileMessage = get('.letterboxd-status');
+        button(get('.letterboxd-import'), 'Preparar CSV', async () => {
+            const file = get('.letterboxd-file').files[0];
+            const page = get('.letterboxd-page').valueAsNumber;
+            const watched = get('.letterboxd-kind').value === 'watched';
+            if (!file || file.size > 16 * 1024 * 1024 || !Number.isInteger(page) || page < 1 || page > 10000)
+                throw Error('Selecciona un CSV de hasta 16 MiB y una página válida.');
+            const part = filePage(await file.text(), watched, page);
+            if (!part.items.length) throw Error('No hay filas válidas en esta página.');
+            const result = await request('POST', '/Import', { Items: part.items, Watched: watched }, 'Letterboxd');
+            fileMessage.textContent = t(result,'Matched') + ' cambios para revisar · ' + (t(result,'Skipped') + part.skipped) +
+                ' omitidos, incluidos ' + t(result,'Ambiguous') + ' dudosos.' + (part.more ? ' Continúa con la página ' + (page + 1) + '.' : '');
+            await refreshImports();
+        }, fileMessage);
+        button(get('.letterboxd-export'), 'Descargar películas vistas', async () => {
+            const ratings = get('.letterboxd-ratings').checked;
+            const lines = ['Title,Year,imdbID,tmdbID' + (ratings ? ',Rating10' : '')];
+            for (let page = 1; page <= 10000; page++) {
+                const data = await request('POST', '/Export', { Page: page, Ratings: ratings }, 'Letterboxd');
+                for (const movie of t(data,'Items')) {
+                    const row = ['Title','Year','Imdb','Tmdb'].map(k => t(movie,k));
+                    const rating = t(movie,'Rating');
+                    if (ratings) row.push(rating >= 1 && rating <= 10 ? Math.round(rating) : '');
+                    lines.push(row.map(csvCell).join(','));
+                }
+                if (!t(data,'More')) break;
+            }
+            if (lines.length < 2) throw Error('No se han encontrado películas vistas.');
+            if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
+            const url = URL.createObjectURL(new Blob([lines.join('\r\n')], {type:'text/csv;charset=utf-8'}));
+            const link = document.createElement('a');
+            link.href = url; link.download = 'jellyfin-letterboxd.csv'; link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+            fileMessage.textContent = (lines.length - 1) + ' películas vistas. Revisa las coincidencias al importar en Letterboxd.';
+        }, fileMessage);
         const syncPost = (action, data) => request('POST', '/' + action, data, 'Sync');
+        const servicePost = (action, data) => request('POST', '/' + action, data, 'Sync/Services');
+        function toggle(parent, title, checked, style = '') {
+            const label = line(parent, 'label', '');
+            const box = line(label, 'input', '');
+            box.type = 'checkbox';
+            box.checked = checked;
+            box.className = style;
+            label.append(title);
+            return box;
+        }
+        function fold(parent, heading, css) {
+            const panel = line(parent, 'details', '');
+            panel.className = css;
+            line(panel, 'summary', heading);
+            return panel;
+        }
+        function choose(parent, title, choices, selected) {
+            const field = line(line(parent, 'label', title), 'select', '');
+            for (const [value, name] of choices) line(field, 'option', name).value = value;
+            field.value = selected;
+            return field;
+        }
+        function maskPicker(parent, heading, selected, supported = 15) {
+            const group = line(parent, 'fieldset', '');
+            line(group, 'legend', heading);
+            const boxes = [[1,'Películas vistas'],[2,'Progreso de películas'],[4,'Episodios vistos'],[8,'Progreso de episodios']]
+                .filter(([bit]) => supported & bit).map(([bit, name]) => [bit, toggle(group, name, !!(selected & bit))]);
+            return () => boxes.reduce((mask, [bit, box]) => mask | (box.checked ? bit : 0), 0);
+        }
+        function folderPicker(parent, folders, excluded) {
+            const group = fold(parent, 'Excluir bibliotecas', 'sync-folders');
+            group.hidden = !folders.length;
+            const boxes = folders.map(f => [t(f, 'Id'), toggle(group, t(f, 'Name'), excluded.includes(t(f, 'Id')), 'sync-folder')]);
+            return () => boxes.filter(([, box]) => box.checked).map(([id]) => id);
+        }
+        function linkPicker(parent, rules, folders) {
+            const send = t(rules, 'Send') ?? 15, receive = t(rules, 'Receive') ?? 15;
+            const direction = choose(parent, 'Dirección desde este servidor', [['both','Bidireccional'],['in','Solo recibir'],
+                ['out','Solo enviar'],['none','En pausa']], send ? (receive ? 'both' : 'out') : (receive ? 'in' : 'none'));
+            direction.className = 'sync-direction';
+            const masks = line(parent, 'div', '');
+            masks.className = 'sync-masks';
+            const incoming = maskPicker(masks, 'Recibir', receive || 15);
+            const outgoing = maskPicker(masks, 'Enviar', send || 15);
+            direction.onchange = () => {
+                masks.children[0].hidden = ['out','none'].includes(direction.value);
+                masks.children[1].hidden = ['in','none'].includes(direction.value);
+            };
+            direction.onchange();
+            const excluded = folderPicker(parent, folders, t(rules, 'Exclude') || []);
+            const relay = toggle(parent, 'Reenviar actividad de otros Jellyfin', t(rules, 'Relay') ?? true);
+            const forward = toggle(parent, 'Permitir que el otro servidor siga reenviando', t(rules, 'Forward') ?? true);
+            line(parent, 'small', 'Para usar una conexión externa, permite el servicio en ambos extremos y elige su cuenta en Servicios externos.');
+            const trakt = toggle(parent, 'Permitir conexiones de Trakt por este vínculo', !!(t(rules, 'Services') & 1));
+            const ani = toggle(parent, 'Permitir conexiones de AniList por este vínculo', !!(t(rules, 'Services') & 2));
+            return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
+                Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
+                Relay: relay.checked, Forward: forward.checked, Exclude: excluded(),
+                Services: direction.value === 'none' ? 0 : (trakt.checked ? 1 : 0) | (ani.checked ? 2 : 0) });
+        }
+        function renderServices(info, control, errors, folders) {
+            const data = t(info, 'Services');
+            if (!data) return;
+            const list = t(data, 'Connections'), routes = t(data, 'Routes'), selected = t(data, 'Selected');
+            if (!list.length && !routes.length && !selected.length && !t(data, 'Trakt') && !t(data, 'AniList')) return;
+            const root = line(syncPanel, 'section', '');
+            line(root, 'strong', 'Servicios externos');
+            line(root, 'small', 'Solo tú decides qué sale. Las importaciones requieren revisión. Los envíos automáticos solo incluyen actividad nueva.');
+            for (const [provider, name] of [[1,'Trakt'],[2,'AniList']]) {
+                const p = list.find(x => t(x, 'Provider') === provider);
+                const choice = selected.find(x => t(x, 'Provider') === provider);
+                const available = routes.filter(x => t(x, 'Provider') === provider);
+                const enabled = t(data, name);
+                if (!p && !choice && !available.length && !enabled) continue;
+                const panel = fold(root, name + (p ? ' · ' + t(p, 'Name') : choice ? ' · Conexión compartida' : ' · Sin conectar'), 'sync-service');
+                const post = (action, params = {}) => servicePost(action, { Provider: provider, ...params });
+                if (choice) {
+                    const dest = available.find(r => t(r, 'Id') === t(choice, 'Id'));
+                    line(panel, 'p', dest ? 'Mediante ' + t(dest, 'Host') + ' · ' + t(dest, 'Confirmed') + ' confirmaciones recientes'
+                        : 'Sin ruta disponible. Comprueba la conexión y los permisos.');
+                    control(panel, 'Dejar de usar ' + name, async () => { await post('Use'); await refreshSync(); });
+                    continue;
+                }
+                if (p) {
+                    line(panel, 'small', 'Confirmados ' + t(p,'Confirmed') + ' · Por comprobar ' + t(p,'Uncertain') + ' · Omitidos ' + t(p,'Skipped'));
+                    if (t(p,'Error')) line(panel, 'p', t(p,'Error'));
+                    if (t(p,'Ready')) {
+                        const mask = maskPicker(panel, 'Enviar a ' + name, t(p, 'Mask'), provider === 1 ? 15 : 4);
+                        const freq = choose(panel, 'Frecuencia', [[0,'Manual'],[1,'Cada minuto'],[15,'Cada 15 minutos'],
+                            [60,'Cada hora'],[1440,'Cada día']], t(p, 'Minutes'));
+                        const excluded = folderPicker(panel, folders, t(p, 'Exclude') || []);
+                        const share = toggle(panel, 'Ofrecer esta conexión a mis Jellyfin autorizados', t(p, 'Share'));
+                        line(panel, 'small', 'La credencial se queda aquí. Cambiar el alcance inicia un periodo nuevo. Los envíos ya hechos se conservan.');
+                        control(panel, 'Guardar ' + name, async () => {
+                            if (!confirm('¿Aplicar estos permisos de envío para ' + name + '?')) return;
+                            await post('Settings', { Mask: mask(), Minutes: Number(freq.value), Exclude: excluded(), Share: share.checked });
+                            await refreshSync();
+                        });
+                        const batch = fold(panel, 'Traer datos para revisar', 'sync-provider-import');
+                        const kind = choose(batch, 'Datos', [['Watched','Vistos'],['Ratings','Valoraciones']], 'Watched');
+                        const page = line(line(batch, 'label', 'Página '), 'input', '');
+                        page.type = 'number'; page.min = '1'; page.max = '10000'; page.value = '1';
+                        control(batch, 'Preparar importación', async () => {
+                            const result = await post('Import', { Kind: kind.value, Page: Number(page.value) });
+                            errors.textContent = t(result,'Matched') + ' cambios para revisar · ' + t(result,'Skipped') + ' omitidos. Consulta Importaciones e historial.';
+                            await refreshImports();
+                        });
+                    } else line(panel, 'small', 'El administrador ha desactivado esta conexión.');
+                    control(panel, 'Desconectar ' + name, async () => {
+                        if (!confirm('¿Retirar el acceso a ' + name + ' en este servidor y dejar de compartir la conexión?')) return;
+                        const result = await post('Disconnect');
+                        await refreshSync();
+                        if (!t(result,'Revoked')) status.textContent = 'Acceso local retirado. Revoca también la autorización en ' + name + '.';
+                    });
+                    continue;
+                }
+                for (const route of available) {
+                    const host = t(route, 'Host');
+                    const mask = maskPicker(panel, 'Enviar mediante ' + host, t(route, 'Mask'), t(route, 'Mask'));
+                    control(panel, 'Usar ' + name + ' de ' + host, async () => {
+                        if (!mask() || !confirm('¿Enviar la nueva actividad seleccionada a ' + name + ' mediante ' + host + '?')) return;
+                        await post('Use', { Destination: t(route,'Id'), Mask: mask() });
+                        await refreshSync();
+                    });
+                }
+                if (!enabled) continue;
+                if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
+                    line(panel,'small','Entra en Jellyfin por HTTPS para autorizar tu cuenta.');
+                    continue;
+                }
+                if (provider === 1) {
+                    const authorization = line(panel, 'div', '');
+                    control(panel, 'Conectar Trakt', async () => {
+                        const ticket = await post('Start');
+                        authorization.replaceChildren();
+                        const link = line(authorization,'a','Autorizar en Trakt');
+                        link.href = t(ticket,'Url'); link.target = '_blank'; link.rel = 'noopener noreferrer';
+                        line(authorization,'p','Código privado · ' + t(ticket,'UserCode'));
+                        control(authorization,'Comprobar autorización', async () => {
+                            if (t(await post('Poll'),'Connected')) await refreshSync();
+                            else errors.textContent = 'Autorización pendiente. Comprueba el código y espera unos segundos.';
+                        });
+                    });
+                } else {
+                    const link = line(panel,'a','Autorizar en AniList');
+                    link.href = 'https://anilist.co/api/v2/oauth/authorize?client_id=' + encodeURIComponent(enabled) + '&response_type=token';
+                    link.target = '_blank'; link.rel = 'noopener noreferrer';
+                    const value = line(line(panel, 'label','Token privado de AniList'), 'input', '');
+                    value.type = 'password'; value.autocomplete = 'off'; value.maxLength = 8192;
+                    control(panel, 'Conectar AniList', async () => {
+                        const token = value.value.trim(); value.value = '';
+                        await post('Connect', { Token: token }); await refreshSync();
+                    });
+                }
+            }
+        }
         async function refreshSync() {
             const info = await request('GET', '', null, 'Sync');
             syncPanel.replaceChildren();
@@ -171,6 +438,8 @@
             errors.setAttribute('role', 'status');
             const control = (parent, label, run) => button(parent, label, run, errors);
             const links = t(info, 'Links');
+            const folders = t(info, 'Folders') || [];
+            renderServices(info, control, errors, folders);
             const offline = t(info, 'Offline');
             if (offline.length) line(syncPanel, 'p', 'Sin conexión · ' + offline.join(', '));
             if (links.length) {
@@ -179,14 +448,22 @@
                     + ' · Sin coincidencia local: ' + t(info, 'Pending'));
                 for (const link of links) {
                     const row = line(syncPanel, 'article', t(link, 'Peer') + ' ');
+                    const editor = fold(row, 'Permisos del vínculo', 'sync-link');
+                    const current = linkPicker(editor, t(link, 'Rules') || {}, folders);
+                    control(editor, 'Guardar vínculo', async () => {
+                        if (!confirm('¿Aplicar estos permisos a este vínculo? Las invitaciones pendientes se cancelarán.')) return;
+                        await syncPost('Rules', { Id: t(link, 'Id'), Rules: current() });
+                        await refreshSync();
+                    });
                     control(row, 'Desvincular', async () => {
                         if (!confirm('¿Interrumpir el intercambio por este enlace? Se conservará lo ya aplicado.')) return;
                         await syncPost('Unlink', { Id: t(link, 'Id') });
                         await refreshSync();
                     });
                 }
-                control(syncPanel, 'Sincronizar ahora', async () => { await syncPost('Now', {}); await refreshSync(); });
             }
+            if (links.length || (t(info, 'Services') && t(t(info, 'Services'), 'Connections').length))
+                control(syncPanel, 'Sincronizar ahora', async () => { await syncPost('Now', {}); await refreshSync(); });
             control(syncPanel, 'Actualizar conexiones', refreshSync);
             for (const conflict of t(info, 'Conflicts')) {
                 const row = line(syncPanel, 'article', 'Revisar · ' + t(conflict, 'Title'));
@@ -208,6 +485,8 @@
             const mode = line(line(syncPanel, 'label', 'Alcance · elige la misma opción en ambos servidores'), 'select', '');
             line(mode, 'option', 'Solo desde ahora').value = 'Future';
             line(mode, 'option', 'Combinar el historial existente').value = 'Merge';
+            const setup = fold(syncPanel, 'Permisos del nuevo vínculo', 'sync-invite');
+            const getRules = linkPicker(setup, {}, folders);
             const hint = line(syncPanel, 'small', 'Crea el código aquí y úsalo en tu perfil del otro servidor. Si ya tienes un código, pégalo abajo.');
             const code = line(line(syncPanel, 'label', 'Código de un solo uso'), 'input', '');
             code.type = 'text';
@@ -219,7 +498,7 @@
             control(syncPanel, 'Crear invitación', async () => {
                 const scope = mode.value === 'Merge' ? 'comparar tu historial y el de tus cuentas vinculadas' : 'compartir solo cambios futuros';
                 if (!confirm('¿Autorizar a ' + peer.value + ' a ' + scope + ' al canjear el código?')) return;
-                const result = await syncPost('Invite', { Peer: peer.value, Mode: mode.value });
+                const result = await syncPost('Invite', { Peer: peer.value, Mode: mode.value, Rules: getRules() });
                 code.value = t(result, 'Code');
                 code.select();
                 hint.textContent = 'Copia este código en tu otra cuenta. Caduca en 10 minutos.';
@@ -227,7 +506,7 @@
             control(syncPanel, 'Vista previa', async () => {
                 const scope = mode.value === 'Merge' ? 'comparar el historial de las redes de ambas cuentas' : 'vincular solo desde ahora';
                 if (!confirm('¿Autorizar a ' + peer.value + ' a ' + scope + '?')) return;
-                const plan = await syncPost('Preview', { Peer: peer.value, Mode: mode.value, Code: code.value.trim() });
+                const plan = await syncPost('Preview', { Peer: peer.value, Mode: mode.value, Code: code.value.trim(), Rules: getRules() });
                 code.value = '';
                 preview.hidden = false;
                 preview.replaceChildren();
@@ -248,6 +527,10 @@
                 });
             });
             syncPanel.append(preview);
+            for (const field of [mode, peer, setup]) field.addEventListener('change', () => {
+                preview.hidden = true;
+                preview.replaceChildren();
+            });
         }
         function describe(row) {
             const before = t(row, 'Before'), after = t(row, 'After');
@@ -342,6 +625,8 @@
         }
         node.ontoggle = () => {
             clear();
+            get('.letterboxd-file').value = '';
+            fileMessage.textContent = '';
             syncPanel.replaceChildren();
             status.textContent = '';
             if (node.open) refresh().catch(report);

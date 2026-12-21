@@ -21,14 +21,15 @@ internal sealed record SyncPeer(string Name, string Url, string Secret)
         && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
 }
 
-internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null)
+internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null, ProviderOptions? Providers = null)
 {
     internal static SyncConfig Load(string folder)
     {
         var path = Path.Combine(folder, "sync.json");
         if (!File.Exists(path)) return new();
         var config = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(path));
-        if (config is not { Enabled: true, Peers.Length: > 0 and <= 16 } || !SyncPeer.ValidName(config.Name)
+        if (config is not { Enabled: true, Peers.Length: <= 16 } || (config.Peers.Length == 0 && config.Providers == null)
+            || !SyncPeer.ValidName(config.Name)
             || config.Peers.Any(p => p == null || !p.Valid() || p.Name == config.Name)
             || config.Peers.DistinctBy(p => p.Name).Count() != config.Peers.Length
             || config.Peers.DistinctBy(p => Convert.ToBase64String(p.Key())).Count() != config.Peers.Length) return new();
@@ -67,8 +68,10 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
 }
 
 internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaKey Media, long Position,
-    bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false)
+    bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false,
+    bool MayForward = true, Guid? Trakt = null, Guid? AniList = null)
 {
+    internal int Category => (Media.Kind == "Movie" ? 1 : 4) * (Played ? 1 : 2);
     internal static ProgressPoint New(Guid origin, long sequence, MediaKey media, long position, bool played,
         DateTimeOffset at, IEnumerable<ProgressPoint> parents, bool historical = false)
     {
@@ -93,12 +96,43 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     }
 }
 
+// Movie watched/resume = 1/2, episode watched/resume = 4/8. Services are independent and opt-in.
+public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = true, bool Forward = true,
+    Guid[]? Exclude = null, int Services = 0)
+{
+    internal bool Valid() => Send is >= 0 and <= 15 && Receive is >= 0 and <= 15 && Services is >= 0 and <= 3
+        && (Exclude == null || (Exclude.Length <= 64 && !Exclude.Contains(Guid.Empty)));
+
+    internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0) =>
+        Limit(frame, Send & wanted, Services & services, node);
+
+    internal SyncFrame Inbound(SyncFrame frame) => Limit(frame, Receive, Services, null);
+
+    private SyncFrame Limit(SyncFrame frame, int mask, int services, Guid? local)
+    {
+        bool Pass(Guid origin, bool forward) => local == null || origin == local || (Relay && forward);
+        return frame with
+        {
+            Points = frame.Points.Where(p => (p.Category & mask) != 0 && Pass(p.Origin, p.MayForward))
+                .Select(p => p with { MayForward = p.MayForward && Forward,
+                    Trakt = (services & 1) != 0 ? p.Trakt : null, AniList = (services & 2) != 0 ? p.AniList : null }).ToArray(),
+            Routes = (frame.Routes ?? []).Where(r => (services & r.Provider) != 0 && Pass(r.Node, r.MayForward))
+                .Select(r => r with { MayForward = r.MayForward && Forward }).ToArray()
+        };
+    }
+}
+
+internal sealed record SharedRoute(Guid Node, Guid Id, int Provider, int Mask, Guid[] Confirmed, bool MayForward = true,
+    string Host = "");
 internal sealed record SyncLink(Guid Id, string Peer, string Token, Guid Other, DateTimeOffset Start, Guid[] Reviewed,
-    Guid[]? MergeNodes = null, Dictionary<Guid, long>? Floors = null);
+    Guid[]? MergeNodes = null, Dictionary<Guid, long>? Floors = null, LinkRules? Rules = null)
+{
+    internal LinkRules Policy => Rules ?? new();
+}
 internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTimeOffset Expires,
-    Guid? ClaimedBy = null, string? Token = null, Guid? Link = null);
+    Guid? ClaimedBy = null, string? Token = null, Guid? Link = null, LinkRules? Rules = null, int Wanted = 15);
 internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
-    DateTimeOffset Expires);
+    DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15);
 internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options)
 {
     public string Version => string.Join("-", Options.Select(p => p.Id.ToString("N")).Order());
@@ -107,6 +141,10 @@ internal sealed class SyncAccount
 {
     public Guid Node { get; set; } = Guid.NewGuid();
     public long Revision { get; set; }
+    public long PolicyRevision { get; set; }
+    public List<ProviderAccount> Providers { get; set; } = [];
+    public List<ProviderChoice> Using { get; set; } = [];
+    public SharedRoute[] Available { get; set; } = [];
     public List<SyncLink> Links { get; set; } = [];
     public List<SyncInvite> Invites { get; set; } = [];
     public List<SyncDraft> Drafts { get; set; } = [];
@@ -119,7 +157,8 @@ internal sealed class SyncAccount
     public string[] Offline { get; set; } = [];
 }
 
-internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null)
+internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null,
+    SharedRoute[]? Routes = null)
 {
     internal SyncFrame Filter(SyncLink edge)
     {
@@ -134,7 +173,8 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
         return new(pieces.SelectMany(f => f.Nodes).Distinct().Order().ToArray(),
             pieces.SelectMany(f => f.Points).DistinctBy(p => p.Id).OrderBy(p => p.Id).ToArray(),
             pieces.SelectMany(f => f.Offline).Distinct().Order().ToArray(),
-            pieces.SelectMany(f => f.Revisions ?? []).GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value)));
+            pieces.SelectMany(f => f.Revisions ?? []).GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value)),
+            pieces.SelectMany(f => f.Routes ?? []).DistinctBy(r => r.Id).ToArray());
     }
     internal string Stamp() => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         string.Join(',', Nodes.Order()) + "/" + string.Join(',', Points.Select(p => p.Id).Order()))));
@@ -145,8 +185,9 @@ internal sealed record SyncPreview(string Server, int Changes, int Missing, int 
     internal static string Stamp(IEnumerable<SyncPreview> counts) => Convert.ToHexString(SHA256.HashData(
         JsonSerializer.SerializeToUtf8Bytes(counts.OrderBy(c => c.Server).ThenBy(c => c.Digest).ToArray())));
 }
-internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTimeOffset Expires);
+internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTimeOffset Expires, int Wanted = 15);
 internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
-    string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false);
+    string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false,
+    int Wanted = 15, int Services = 0);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null);

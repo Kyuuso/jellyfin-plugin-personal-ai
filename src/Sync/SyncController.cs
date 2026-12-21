@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 public sealed record LinkRequest(string? Peer = null, string? Code = null, string? Mode = null,
-    Guid? Id = null, Guid? Item = null, Guid? Choice = null, string? Version = null);
+    Guid? Id = null, Guid? Item = null, Guid? Choice = null, string? Version = null, LinkRules? Rules = null);
 
 [ApiController, Route("AI/Sync")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -25,26 +25,34 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
         return Engine.Store.Read(id, a => Ok(new
         {
             config.Enabled, config.Name, Peers = config.Peers!.Select(p => p.Name).ToArray(),
-            Links = a.Links.Select(l => new { l.Id, l.Peer, l.Start }).ToArray(),
+            Services = Engine.Providers.Status(a),
+            Folders = Engine.Catalog.Folders(user).Select(f => new { Id = f.Key, Name = f.Value }).ToArray(),
+            Links = a.Links.Select(l => new { l.Id, l.Peer, l.Start, Rules = l.Policy }).ToArray(),
             a.LastSync, a.Offline, Pending = a.Pending.Length,
             Conflicts = a.Conflicts.Where(c => Engine.Catalog.CanSee(user, c.Item)).Select(c => new { c.Item, c.Title, c.Version,
                 Options = c.Options.Select(o => new { o.Id, o.Position, o.Played, o.At }).ToArray() }).ToArray()
         }));
     }
 
-    [Authorize, HttpPost("{actionName}"), RequestSizeLimit(4096)]
+    [Authorize, HttpPost("{actionName}"), RequestSizeLimit(8192)]
     public async Task<IActionResult> Manage(string actionName, [FromBody] LinkRequest request, CancellationToken ct)
     {
         if (Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") || !Engine.Store.Config.Enabled
             || AccessStore.Owner(User) is not { } id || Engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
         try
         {
+            var rules = request.Rules ?? new LinkRules();
+            if (!rules.Valid() || (rules.Exclude is { Length: > 0 } excluded &&
+                excluded.Except(Engine.Catalog.Folders(user).Keys).Any())) return BadRequest();
             switch (actionName)
             {
                 case "Invite" when request is { Peer: not null, Mode: not null }:
-                    return Ok(Engine.Invite(user, request.Peer, request.Mode));
+                    return Ok(Engine.Invite(user, request.Peer, request.Mode, rules));
                 case "Preview" when request is { Peer: not null, Code: not null, Mode: "Merge" or "Future" }:
-                    return Ok(await Engine.Preview(user, request.Peer, request.Code, request.Mode, ct));
+                    return Ok(await Engine.Preview(user, request.Peer, request.Code, request.Mode, rules, ct));
+                case "Rules" when request.Id.HasValue && request.Rules != null:
+                    Engine.Configure(id, request.Id.Value, rules);
+                    return NoContent();
                 case "Confirm" when request.Id.HasValue:
                     await Engine.Confirm(user, request.Id.Value, ct);
                     return NoContent();
@@ -52,7 +60,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
                     await Engine.Disconnect(user, request.Id.Value, ct);
                     return NoContent();
                 case "Now":
-                    return Ok(await Engine.Refresh(user, ct));
+                    return Ok(await Engine.Refresh(user, ct, true));
                 case "Resolve" when request.Item.HasValue && request.Choice.HasValue && request.Version != null:
                     return await Engine.Resolve(user, request.Item.Value, request.Choice.Value, request.Version, ct)
                         ? NoContent() : Conflict();

@@ -197,6 +197,102 @@ def run():
     print("PASS - conflicting activity, explicit resolution, direct route, cycle and unlink", flush=True)
 
 
+def service_lab():
+    login()
+    def permissions(site, peer, **changes):
+        link = next(l for l in status(site)["Links"] if l["Peer"] == peer.upper())
+        rules = dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=[], Services=0)
+        sync(site, "Rules", Id=link["Id"], Rules={**rules, **changes})
+
+    def service(site, action, provider=1, **values):
+        return sync(site, "Services/" + action, Provider=provider, **values)
+
+    def writes():
+        file = Path("/tmp/writes")
+        return file.read_text().splitlines() if file.exists() else []
+
+    assert Path("/mock/cert.pem").exists() and status("c")["Services"]["Trakt"]
+    assert status("a")["Folders"] and status("a")["Folders"][0]["Name"] == "Local"
+    sample = {"Items":[{"Title":"Synthetic","Year":2026,"Rating":7.5}]}
+    proposal = call("c","/AI/Letterboxd/Import","POST",sample)
+    assert proposal["Matched"] == 1
+    before_csv = read("c").get("Rating")
+    csv_batch = "/AI/Imports/"+proposal["Id"]
+    call("c",csv_batch+"/Confirm","POST",{})
+    assert read("c")["Rating"] == 7.5 and not read("c")["Played"]
+    assert not call("c","/AI/Letterboxd/Export","POST",{"Page":1,"Ratings":True})["Items"]
+    call("c",csv_batch+"/Undo","POST",{})
+    assert read("c").get("Rating") == before_csv
+    print("PASS - owner CSV matching, confirmation, watched-only export and undo", flush=True)
+    for item in status("c")["Services"]["Connections"]:
+        service("c", "Disconnect", item["Provider"])
+    permissions("a","b", Send=0)
+    update("a", 28600000000)
+    sync("c","Now")
+    assert read("c")["PlaybackPositionTicks"] == 28520000000, "receive only"
+    permissions("a","b", Forward=False)
+    sync("c","Now")
+    assert read("c")["PlaybackPositionTicks"] == 28520000000, "forward prohibited by origin"
+    permissions("a","b", Exclude=[status("a")["Folders"][0]["Id"]])
+    sync("c","Now")
+    assert read("c")["PlaybackPositionTicks"] == 28520000000, "excluded source folder"
+    permissions("a","b")
+    permissions("c","b", Receive=1)
+    sync("c","Now")
+    assert read("c")["PlaybackPositionTicks"] == 28520000000, "only movies marked watched"
+    permissions("c","b", Exclude=[status("c")["Folders"][0]["Id"]])
+    sync("c","Now")
+    assert read("c")["PlaybackPositionTicks"] == 28520000000, "excluded destination folder"
+    permissions("c","b")
+    sync("c","Now")
+    assert read("c")["PlaybackPositionTicks"] == 28600000000
+    print("PASS - direction, both library exclusions, resume and forwarding", flush=True)
+
+    service("c", "Connect", 2, Token="lab-ani-token")
+    ticket = service("c","Start")
+    assert ticket["UserCode"] == "MOCK" and "Code" not in ticket
+    time.sleep(ticket["Interval"] + 0.1)
+    assert service("c","Poll")["Connected"]
+    assert len(status("c")["Services"]["Connections"]) == 2
+    assert "fixture-access" not in str(status("c")) and "lab-ani-token" not in str(status("c"))
+    assert not status("b2")["Services"]["Connections"]
+    before = read("c").get("Rating")
+    proposal = service("c","Import",Kind="Ratings",Page=1)
+    assert proposal["Matched"] == 1 and read("c").get("Rating") == before
+    batch = "/AI/Imports/"+proposal["Id"]
+    call("c",batch+"/Confirm","POST",{})
+    assert read("c")["Rating"] == 9
+    call("c",batch+"/Undo","POST",{})
+    assert read("c").get("Rating") == before and read("c")["PlaybackPositionTicks"] == 28600000000
+    print("PASS - test OAuth, identity, encrypted session, rating review, confirm, undo", flush=True)
+
+    service("c","Settings",Mask=2,Share=True,Minutes=0)
+    sync("a","Now")
+    assert not status("a")["Services"]["Routes"], "default isolation"
+    for site,peer in [("c","b"),("b","c"),("b","a"),("a","b")]:
+        permissions(site,peer,Services=1)
+    sync("a","Now")
+    route, = status("a")["Services"]["Routes"]
+    assert route["Host"]=="C" and route["Provider"]==1 and not status("b2")["Services"]["Routes"]
+    service("a","Use",Destination=route["Id"],Mask=2)
+    count = len(writes())
+    update("a", 30000000000)
+    for site in ("c","b","a","c","a"):
+        sync(site,"Now")
+    assert read("c")["PlaybackPositionTicks"]==30000000000 and len(writes()) == count+1
+    assert float(writes()[-1]) == 50 and status("a")["Services"]["Routes"][0]["Confirmed"] == 1
+    service("c","Settings",Mask=2,Share=False,Minutes=0)
+    update("a", 32000000000)
+    sync("c","Now")
+    sync("a","Now")
+    assert len(writes()) == count+1 and not status("a")["Services"]["Routes"]
+    service("a","Use")
+    assert service("c","Disconnect")["Revoked"]
+    service("c","Disconnect",2)
+    assert not status("c")["Services"]["Connections"]
+    print("PASS - A via B to C, one provider write, receipt, revocation and no credential transfer", flush=True)
+
+
 def outage(step):
     """Run each step from a separate process while the lab disconnects B's WAN gateway."""
     login()
@@ -238,5 +334,7 @@ def outage(step):
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         run()
+    elif sys.argv[1] == "services":
+        service_lab()
     else:
         outage(sys.argv[1])

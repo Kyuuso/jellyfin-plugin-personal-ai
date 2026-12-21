@@ -1,0 +1,74 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Jellyfin.Plugin.PersonalAI.Sync;
+
+public sealed record ServiceRequest(int Provider, string? Token = null, int Mask = 0, bool Share = false,
+    int Minutes = 15, Guid[]? Exclude = null, Guid? Destination = null, string? Kind = null, int Page = 1);
+
+[ApiController, Authorize, Route("AI/Sync/Services")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class ServiceController(IServiceProvider services, ImportStore imports) : ControllerBase
+{
+    [HttpPost("{operation}"), RequestSizeLimit(16384)]
+    public async Task<IActionResult> Manage(string operation, [FromBody] ServiceRequest request, CancellationToken ct)
+    {
+        var engine = services.GetRequiredService<SyncEngine>();
+        if (Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") || !engine.Store.Config.Enabled ||
+            AccessStore.Owner(User) is not { } id || engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
+        var hub = engine.Providers;
+        var provider = request.Provider;
+        if (provider is not (1 or 2)) return BadRequest();
+        try
+        {
+            switch (operation)
+            {
+                case "Start" when provider == 1:
+                    return Ok(await hub.Start(id, ct));
+                case "Poll" when provider == 1:
+                    return Ok(new { Connected = await hub.Poll(id, ct) });
+                case "Connect" when provider == 2 && request.Token is { Length: >= 8 and <= 8192 } token:
+                    await hub.Connect(id, provider, new(token.Trim(), null, DateTimeOffset.MaxValue), ct);
+                    return NoContent();
+                case "Settings":
+                    var excluded = request.Exclude ?? [];
+                    if (excluded.Length > 64 || excluded.Except(engine.Catalog.Folders(user).Keys).Any()) return BadRequest();
+                    if (request.Mask != 0) engine.Catalog.Prepare(user, false);
+                    hub.Configure(id, provider, request.Mask, request.Share, request.Minutes, excluded);
+                    return NoContent();
+                case "Use":
+                    hub.Choose(id, provider, request.Destination, request.Mask);
+                    return NoContent();
+                case "Disconnect":
+                    return Ok(new { Revoked = await hub.Remove(id, provider, ct) });
+                case "Import" when request.Kind is "Watched" or "Ratings" && request.Page is >= 1 and <= 10000:
+                    var connection = engine.Store.Read(id, a => a.Providers.Single(p => p.Provider == provider));
+                    var entries = await hub.Read(id, provider, request.Kind, request.Page, ct);
+                    lock (imports.Gate(id))
+                    {
+                        if (engine.Catalog.Owner(id) is not { } active ||
+                            !engine.Store.Read(id, a => a.Providers.Any(p => p.Authorization == connection.Authorization)))
+                            return StatusCode(403);
+                        if (imports.List(id).Count(b => b.Status is "Pending" or "Applying" or "Undoing") >= 10)
+                            return StatusCode(429);
+                        var (rows, skipped) = engine.Catalog.Review(active, entries, connection.Exclude);
+                        var name = provider == 1 ? "Trakt" : "AniList";
+                        Guid? batch = rows.Length > 0 ? Guid.NewGuid() : null;
+                        if (batch.HasValue)
+                            imports.Save(id, new(batch.Value, Guid.Empty, name, name + " · " + connection.Name,
+                                DateTimeOffset.UtcNow, skipped, rows, ServiceAuthorization: connection.Authorization));
+                        return Ok(new { Id = batch, Matched = rows.Length, Skipped = skipped, Received = entries.Length });
+                    }
+                default: return BadRequest();
+            }
+        }
+        catch (HttpRequestException e) when ((int?)e.StatusCode == 429) { return StatusCode(429); }
+        catch (Exception e) when (e is InvalidOperationException or InvalidDataException or HttpRequestException
+            or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
+            or KeyNotFoundException or FormatException or TaskCanceledException)
+        {
+            return Conflict("Service unavailable or authorization expired.");
+        }
+    }
+}

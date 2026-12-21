@@ -29,7 +29,8 @@ internal sealed class SyncStore
 
     internal Guid[] Active()
     {
-        lock (_gate) return _accounts.Where(e => e.Value.Links.Count > 0).Select(e => e.Key).ToArray();
+        lock (_gate) return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Providers.Any(p => p.Mask != 0 && p.Minutes > 0))
+            .Select(e => e.Key).ToArray();
     }
 
     internal Guid? Find(Func<SyncAccount, bool> predicate)
@@ -44,7 +45,7 @@ internal sealed class SyncStore
     {
         lock (_gate)
         {
-            if (!_accounts.TryGetValue(owner, out var a) || a.Links.Count != 0
+            if (!_accounts.TryGetValue(owner, out var a) || a.Links.Count != 0 || a.Providers.Count != 0
                 || a.Invites.Any(i => i.Expires > DateTimeOffset.UtcNow)
                 || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
             File.Delete(Path.Combine(_folder, owner.ToString("N") + ".json"));
@@ -96,10 +97,13 @@ internal sealed class SyncStore
         Update(owner, account =>
         {
             account.Links.RemoveAll(l => l.Id == link);
+            account.PolicyRevision++;
+            account.Available = [];
             account.Pending = [];
             account.Conflicts.Clear();
             account.Offline = [];
-            if (account.Links.Count == 0)
+            if (account.Links.Count == 0) account.Using.Clear();
+            if (account.Links.Count == 0 && account.Providers.Count == 0)
             {
                 account.Applied.Clear();
                 account.Local.Clear();
