@@ -4,8 +4,8 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-public sealed record ServiceRequest(int Provider, string? Token = null, int Mask = 0, bool Share = false,
-    int Minutes = 15, Guid[]? Exclude = null, Guid? Destination = null, string? Kind = null, int Page = 1, Guid? Session = null);
+public sealed record ServiceRequest(int Provider, string? Token = null, int Mask = 0, bool IncludeLinked = false,
+    int Minutes = 15, Guid[]? Exclude = null, string? Kind = null, int Page = 1, Guid? Session = null);
 
 [ApiController, Authorize, Route("AI/Sync/Services")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -40,10 +40,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     var excluded = request.Exclude ?? [];
                     if (excluded.Length > 64 || excluded.Except(engine.Catalog.Folders(user).Keys).Any()) return BadRequest();
                     if (request.Mask != 0) engine.Catalog.Prepare(user, false);
-                    lock (imports.Gate(id)) hub.Configure(id, provider, request.Session, request.Mask, request.Share, request.Minutes, excluded);
-                    return NoContent();
-                case "Use":
-                    hub.Choose(id, provider, request.Destination, request.Mask);
+                    lock (imports.Gate(id)) hub.Configure(id, provider, request.Session, request.Mask, request.IncludeLinked, request.Minutes, excluded);
                     return NoContent();
                 case "Disconnect":
                     return Ok(new { Revoked = await hub.Remove(id, provider, request.Session, ct) });

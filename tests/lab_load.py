@@ -157,8 +157,7 @@ def run(count):
 
     def link(left, right, missing, changes):
         with timed(left + right + "_preview", missing=missing, changes=changes):
-            code = sync(left, "Invite", Peer=right.upper(), Mode="Merge")["Code"]
-            draft = sync(right, "Preview", Peer=left.upper(), Code=code, Mode="Merge")
+            draft = lab["preview"](left, right, "Merge")
             row = next(r for r in draft["Counts"] if r["Server"] == right.upper())
             assert (row["Missing"], row["Changes"], row["Conflicts"], row["Ambiguous"]) == (
                 missing, changes, 0, 0), row

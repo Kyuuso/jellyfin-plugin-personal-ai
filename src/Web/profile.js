@@ -219,6 +219,9 @@
             if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
+            if (section === 'Sync' && response.status === 429) throw Error('Espera tres segundos antes de volver a sincronizar.');
+            if (section === 'Sync' && suffix === '/Review' && response.status === 409)
+                throw Error('Comprueba que has reconocido tu cuenta en el otro servidor y que la invitación sigue vigente.');
             if (!response.ok && section === 'Sync') throw Error(response.status === 409
                 ? 'Código caducado o ya utilizado, servidor desconectado o datos modificados. Actualiza la vista previa con una invitación nueva.'
                 : 'No se pudo acceder a la sincronización. Comprueba los permisos y la conexión.');
@@ -345,39 +348,31 @@
             if (plain) return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
                 Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
                 Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Services: 0 });
-            line(parent, 'small', 'Para usar una conexión externa, permite el servicio en ambos extremos y elige su cuenta en Servicios externos.');
-            const trakt = toggle(parent, 'Permitir conexiones de Trakt por este vínculo', !!(t(rules, 'Services') & 1));
-            const mal = toggle(parent, 'Permitir conexiones de MyAnimeList por este vínculo', !!(t(rules, 'Services') & 4));
-            const ani = toggle(parent, 'Permitir conexiones de AniList por este vínculo', !!(t(rules, 'Services') & 2));
+            const clears = toggle(parent, 'Sincronizar al quitar de vistos o borrar el progreso', !!t(rules, 'Clears'));
+            line(parent, 'small', 'Para enviar reproducciones a un servicio, permite el paso en cada enlace. Solo el servidor donde lo conectaste puede usar su cuenta.');
+            const trakt = toggle(parent, 'Permitir enviar actividad a Trakt por este vínculo', !!(t(rules, 'Services') & 1));
+            const mal = toggle(parent, 'Permitir enviar actividad a MyAnimeList por este vínculo', !!(t(rules, 'Services') & 4));
+            const ani = toggle(parent, 'Permitir enviar actividad a AniList por este vínculo', !!(t(rules, 'Services') & 2));
             return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
                 Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
-                Relay: relay.checked, Forward: forward.checked, Exclude: excluded(),
+                Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Clears: clears.checked,
                 Services: direction.value === 'none' ? 0 : (trakt.checked ? 1 : 0) | (ani.checked ? 2 : 0) | (mal.checked ? 4 : 0) });
         }
         function renderServices(info, control, errors, folders) {
             const data = t(info, 'Services');
             if (!data) return;
-            const list = t(data, 'Connections'), routes = t(data, 'Routes'), selected = t(data, 'Selected');
-            if (!list.length && !routes.length && !selected.length && !t(data, 'Trakt') && !t(data, 'AniList') && !t(data, 'Mal')) return;
+            const list = t(data, 'Connections');
+            if (!list.length && !t(data, 'Trakt') && !t(data, 'AniList') && !t(data, 'Mal')) return;
             const root = line(syncPanel, 'section', '');
             line(root, 'strong', 'Servicios externos');
             line(root, 'small', 'Solo tú decides qué sale. Las importaciones requieren revisión. Los envíos automáticos solo incluyen actividad nueva.');
             for (const [provider, name] of [[1,'Trakt'],[2,'AniList'],[4,'MyAnimeList']]) {
                 const p = list.find(x => t(x, 'Provider') === provider);
-                const choice = selected.find(x => t(x, 'Provider') === provider);
-                const available = routes.filter(x => t(x, 'Provider') === provider);
                 const enabled = t(data, provider === 4 ? 'Mal' : name);
-                if (!p && !choice && !available.length && !enabled) continue;
-                const panel = fold(root, name + (p ? ' · ' + t(p, 'Name') : choice ? ' · Conexión compartida' : ' · Sin conectar'), 'sync-service');
+                if (!p && !enabled) continue;
+                const panel = fold(root, name + (p ? ' · ' + t(p, 'Name') : ' · Sin conectar'), 'sync-service');
                 const post = (action, params = {}) => servicePost(action, { Provider: provider,
                     Session: p ? t(p,'Session') : undefined, ...params });
-                if (choice) {
-                    const dest = available.find(r => t(r, 'Id') === t(choice, 'Id'));
-                    line(panel, 'p', dest ? 'Mediante ' + t(dest, 'Host') + ' · ' + t(dest, 'Confirmed') + ' confirmaciones recientes'
-                        : 'Sin ruta disponible. Comprueba la conexión y los permisos.');
-                    control(panel, 'Dejar de usar ' + name, async () => { await post('Use'); await refreshSync(); });
-                    continue;
-                }
                 if (p) {
                     line(panel, 'small', 'Confirmados ' + t(p,'Confirmed') + ' · Por comprobar ' + t(p,'Uncertain') + ' · Omitidos ' + t(p,'Skipped'));
                     if (t(p,'Error')) line(panel, 'p', t(p,'Error'));
@@ -386,11 +381,11 @@
                         const freq = choose(panel, 'Frecuencia', [[0,'Manual'],[1,'Cada minuto'],[15,'Cada 15 minutos'],
                             [60,'Cada hora'],[1440,'Cada día']], t(p, 'Minutes'));
                         const excluded = folderPicker(panel, folders, t(p, 'Exclude') || []);
-                        const share = toggle(panel, 'Ofrecer esta conexión a mis Jellyfin autorizados', t(p, 'Share'));
+                        const linked = toggle(panel, 'Enviar también lo que vea en mis Jellyfin vinculados', t(p, 'IncludeLinked'));
                         line(panel, 'small', 'La credencial se queda aquí. Cambiar el alcance inicia un periodo nuevo. Los envíos ya hechos se conservan.');
                         control(panel, 'Guardar ' + name, async () => {
                             if (!confirm('¿Aplicar estos permisos de envío para ' + name + '?')) return;
-                            await post('Settings', { Mask: mask(), Minutes: Number(freq.value), Exclude: excluded(), Share: share.checked });
+                            await post('Settings', { Mask: mask(), Minutes: Number(freq.value), Exclude: excluded(), IncludeLinked: linked.checked });
                             await refreshSync();
                         });
                         const batch = fold(panel, 'Traer datos para revisar', 'sync-provider-import');
@@ -404,23 +399,13 @@
                         });
                     } else line(panel, 'small', 'El administrador ha desactivado esta conexión.');
                     control(panel, 'Desconectar ' + name, async () => {
-                        if (!confirm('¿Retirar el acceso a ' + name + ' en este servidor y dejar de compartir la conexión?')) return;
+                        if (!confirm('¿Retirar el acceso a ' + name + ' en este servidor?')) return;
                         const result = await post('Disconnect');
                         await refreshSync();
                         if (!t(result,'Revoked')) status.textContent = 'Acceso local retirado. Revoca también la autorización en ' + name + '.';
                     });
                     continue;
                 }
-                for (const route of available) {
-                    const host = t(route, 'Host');
-                    const mask = maskPicker(panel, 'Enviar mediante ' + host, t(route, 'Mask'), t(route, 'Mask'));
-                    control(panel, 'Usar ' + name + ' de ' + host, async () => {
-                        if (!mask() || !confirm('¿Enviar la nueva actividad seleccionada a ' + name + ' mediante ' + host + '?')) return;
-                        await post('Use', { Destination: t(route,'Id'), Mask: mask() });
-                        await refreshSync();
-                    });
-                }
-                if (!enabled) continue;
                 if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
                     line(panel,'small','Entra en Jellyfin por HTTPS para autorizar tu cuenta.');
                     continue;
@@ -586,7 +571,7 @@
                 for (const option of t(conflict, 'Options')) {
                     const secs = Math.floor(t(option, 'Position') / 10000000);
                     const at = Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s';
-                    const label = (t(option, 'Played') ? 'Visto' : at) + ' · ' + new Date(t(option, 'At')).toLocaleString();
+                    const label = (t(option, 'Cleared') ? 'Quitar de vistos y borrar progreso' : t(option, 'Played') ? 'Visto' : at) + ' · ' + new Date(t(option, 'At')).toLocaleString();
                     control(row, label, async () => {
                         if (!confirm('¿Usar esta posición en tus cuentas vinculadas?')) return;
                         await syncPost('Resolve', { Item: t(conflict, 'Item'), Choice: t(option, 'Id'), Version: t(conflict, 'Version') });
@@ -594,7 +579,49 @@
                     });
                 }
             }
-            const available = t(info, 'Peers').filter(peer => !links.concat(activating).some(l => t(l, 'Peer') === peer));
+            const waiting = t(info, 'Waiting') || [];
+            for (const claim of t(info, 'Claims') || []) {
+                const name = t(claim, 'Claimant') + ' en ' + t(claim, 'Peer');
+                const row = line(syncPanel, 'article', 'Ha canjeado tu código · ' + name);
+                line(row, 'p', t(claim, 'Mode') === 'Merge' ? 'Autorizar la comparación de historiales' : 'Solo cambios futuros');
+                control(row, 'Reconozco esta cuenta', async () => {
+                    if (!confirm('¿Es tu cuenta ' + name + '? La otra cuenta podrá revisar el vínculo.')) return;
+                    await syncPost('Approve', { Id: t(claim,'Id') });
+                    await refreshSync();
+                });
+                control(row, 'Rechazar cuenta', async () => {
+                    await syncPost('Decline', { Id: t(claim,'Id') });
+                    await refreshSync();
+                });
+            }
+            for (const draft of waiting) {
+                const row = line(syncPanel, 'article', 'En ' + t(draft, 'Peer') +
+                    ', pulsa Actualizar conexiones y reconoce tu cuenta. Después vuelve aquí.');
+                const preview = line(row, 'div', '');
+                control(row, 'Vista previa', async () => {
+                    const plan = await syncPost('Review', { Id:t(draft, 'Id') });
+                    preview.replaceChildren();
+                    for (const result of t(plan, 'Counts')) {
+                        line(preview, 'div', t(result, 'Server') + ' · ' + t(result, 'Changes') + ' cambios · ' +
+                            t(result, 'Missing') + ' sin copia · ' + t(result, 'Conflicts') + ' conflictos · ' +
+                            t(result, 'Ambiguous') + ' dudosos');
+                    }
+                    if (t(plan, 'Partial')) {
+                        line(preview, 'p', 'Vista parcial. Vuelve a intentarlo cuando respondan ' + t(plan, 'Offline').join(', '));
+                        return;
+                    }
+                    control(preview, 'Confirmar y vincular', async () => {
+                        if (!confirm('¿Vincular las cuentas y compartir el progreso con la red indicada?')) return;
+                        try { await syncPost('Confirm', { Id: t(plan, 'Id') }); }
+                        finally { await refreshSync(); }
+                    }).className = 'ai-approve';
+                });
+                control(row, 'Cancelar', async () => {
+                    await syncPost('Unlink', { Id: t(draft, 'Id') });
+                    await refreshSync();
+                });
+            }
+            const available = t(info, 'Peers').filter(peer => !links.concat(activating, waiting).some(l => t(l, 'Peer') === peer));
             if (!available.length) return;
             const peer = line(line(syncPanel, 'label', 'Otro servidor'), 'select', '');
             for (const name of available) line(peer, 'option', name).value = name;
@@ -609,43 +636,19 @@
             code.className = 'sync-code';
             code.autocomplete = 'off';
             code.maxLength = 43;
-            const preview = document.createElement('article');
-            preview.hidden = true;
             control(syncPanel, 'Crear invitación', async () => {
                 const scope = mode.value === 'Merge' ? 'comparar tu historial y el de tus cuentas vinculadas' : 'compartir solo cambios futuros';
-                if (!confirm('¿Autorizar a ' + peer.value + ' a ' + scope + ' al canjear el código?')) return;
+                if (!confirm('¿Crear una invitación para ' + scope + ' con ' + peer.value + '? Tendrás que reconocer la cuenta.')) return;
                 const result = await syncPost('Invite', { Peer: peer.value, Mode: mode.value, Rules: getRules() });
                 code.value = t(result, 'Code');
                 code.select();
-                hint.textContent = 'Copia este código en tu otra cuenta. Caduca en 10 minutos.';
+                hint.textContent = 'Caduca en 10 minutos. Cuando lo canjees en tu otra cuenta, pulsa Actualizar conexiones aquí y confirma el usuario.';
             });
-            control(syncPanel, 'Vista previa', async () => {
-                const scope = mode.value === 'Merge' ? 'comparar el historial de las redes de ambas cuentas' : 'vincular solo desde ahora';
-                if (!confirm('¿Autorizar a ' + peer.value + ' a ' + scope + '?')) return;
-                const plan = await syncPost('Preview', { Peer: peer.value, Mode: mode.value, Code: code.value.trim(), Rules: getRules() });
+            control(syncPanel, 'Canjear invitación', async () => {
+                if (!confirm('¿Mostrar tu nombre de usuario en ' + peer.value + ' para que reconozcas esta cuenta?')) return;
+                await syncPost('Preview', { Peer: peer.value, Mode: mode.value, Code: code.value.trim(), Rules: getRules() });
                 code.value = '';
-                preview.hidden = false;
-                preview.replaceChildren();
-                line(preview, 'strong', t(plan, 'Mode') === 'Merge' ? 'Combinar historial' : 'Solo desde ahora');
-                for (const result of t(plan, 'Counts')) {
-                    line(preview, 'div', t(result, 'Server') + ' · ' + t(result, 'Changes') + ' cambios · ' +
-                        t(result, 'Missing') + ' sin copia · ' + t(result, 'Conflicts') + ' conflictos · ' +
-                        t(result, 'Ambiguous') + ' dudosos');
-                }
-                control(preview, 'Confirmar y vincular', async () => {
-                    if (!confirm('¿Vincular las cuentas y compartir el progreso con toda la red indicada?')) return;
-                    try { await syncPost('Confirm', { Id: t(plan, 'Id') }); }
-                    finally { await refreshSync(); }
-                }).className = 'ai-approve';
-                control(preview, 'Cancelar', async () => {
-                    await syncPost('Unlink', { Id: t(plan, 'Id') });
-                    await refreshSync();
-                });
-            });
-            syncPanel.append(preview);
-            for (const field of [mode, peer, setup]) field.addEventListener('change', () => {
-                preview.hidden = true;
-                preview.replaceChildren();
+                await refreshSync();
             });
         }
         function describe(row) {

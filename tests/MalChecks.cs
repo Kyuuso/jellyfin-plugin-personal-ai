@@ -33,12 +33,11 @@ internal static class MalChecks
         check(await api.Send(4,token,p with { Media=media with { Episode=5 } },false,default)=="Skipped","MAL no episode gaps");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL sequential PATCH");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL suppress duplicate");
-        var destination = Guid.NewGuid();
-        var frame = new SyncFrame([owner],[p with { Mal=destination }],[],Routes:[new(owner,destination,4,4,[])]);
+        var frame = new SyncFrame([owner],[p with { Handled=4, Confirmed=4 }],[]);
         var denied = new LinkRules(Services:3).Outbound(frame,owner,services:7);
         var allowed = new LinkRules(Services:4).Outbound(frame,owner,services:4);
-        check(denied.Points.Single().Mal==null && denied.Routes!.Length==0 && allowed.Points.Single().Mal==destination &&
-            allowed.Routes!.Length==1, "MAL destination and receipts require both permissions");
+        check(denied.Points.Single().Handled==0 && allowed.Points.Single().Confirmed==4,
+            "MAL receipts require both permissions");
     }
 
     private sealed class Mock : HttpMessageHandler

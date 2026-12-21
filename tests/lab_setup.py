@@ -95,10 +95,14 @@ stream {
 }
 http {
  resolver 127.0.0.11 valid=1s ipv6=off;
- client_max_body_size 24m;
- client_body_buffer_size 24m;
+ client_max_body_size 12m;
+ client_body_buffer_size 12m;
  map $http_x_sync_key $legacy { "" 0; default 1; }
- map $request_body $payload { ~Token|Position|Incoming|Code|Played CLEAR; ~Nonce.*Data.*Tag WRAPPED; default EMPTY; }
+ # Match the entire packet. Random base64 ciphertext can contain words such as Code.
+ map $request_body $payload {
+   '~^[{]"Nonce":"[A-Za-z0-9+/=]+","Data":"[A-Za-z0-9+/=]+","Tag":"[A-Za-z0-9+/=]+"[}]$' WRAPPED;
+   default UNEXPECTED;
+ }
  log_format secure '$ssl_protocol $uri $status legacy:$legacy payload:$payload';
  server {
    listen 8443 ssl; ssl_protocols TLSv1.3;

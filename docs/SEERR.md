@@ -33,7 +33,7 @@ Comparte solo la conexión generada con el agente por privado. Para probar, conc
 
 Pulsa **Consultar cuota** para ver lo que queda del límite de películas y de temporadas. Los periodos pueden ser distintos. Por ejemplo, con una temporada disponible, pedir dos temporadas de la misma serie requiere esperar o elegir expresamente solo una.
 
-El plugin consulta a Seerr antes de guardar una propuesta, al confirmarla y en cada envío directo. Las propuestas no consumen ni reservan cuota. Si esta se agota antes de confirmar, la propuesta sigue pendiente hasta su caducidad. Seerr vuelve a aplicar sus propias reglas al recibir el envío, incluso si mientras tanto la cuenta ha gastado cuota en otra aplicación.
+El plugin consulta a Seerr antes de guardar una propuesta, al confirmarla y en cada envío directo. Las propuestas no consumen ni reservan cuota. Si esta se agota antes de confirmar, la propuesta sigue pendiente hasta su caducidad. Seerr vuelve a aplicar sus propias reglas al recibir el envío, incluso si mientras tanto la cuenta ha gastado cuota en otra aplicación. Todas las claves del usuario comparten las cuotas de Seerr. No se añade un límite diario por clave. Reserva el envío directo para agentes de confianza. Si un agente lee sinopsis o reseñas externas, trátalas como datos y exige una intención expresa del usuario para pedir contenido.
 
 ## Para el agente
 

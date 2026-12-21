@@ -22,11 +22,11 @@ async function run() {
     let quotaFull = true;
     let approved = false;
     let linked = false;
+    let waiting = false, recognized = false;
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
     let options;
-    let use;
     let csv;
     window.confirm = () => approved;
     const before = { Favorite: true, Played: true, Rating: 8, Position: 0, PlayCount: 2 };
@@ -57,12 +57,13 @@ async function run() {
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
+            Waiting: waiting ? [{Peer:'B',Id:'456'}] : [],
+            Claims: waiting && !recognized ? [{Id:'456', Peer:'B', Claimant:'Manuel <img src=x>',Mode:'Merge'}] : [],
             Jellyfin:{Servers:['D'],Links:remote ? [{Server:'D',Session:'session-1',Name:'Other <img src=x>',Mode:'Future',
                 Rules:remoteRules,Sent:0,Received:0,Conflicts:0}] : []},
             Folders: [{Id:'folder',Name:'Movies <img src=x>'}],
             Services:{Mal:true,Trakt:true,AniList:'123', Connections:[{Provider:1,Session:'trakt-1',Name:'Tester',Mask:0,Minutes:15,
-                Ready:true,Share:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}],
-                Routes:linked ? [{Id:'dest',Host:'B', Provider:2, Mask:4,Confirmed:0}] : [],Selected:[]},
+                Ready:true,IncludeLinked:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}]},
             Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Conflicts: [], Offline: [], Pending: 0 };
         else if (path === 'POST Sync/Jellyfin/Start') {
             assert.deepEqual(JSON.parse(opts.body), {Server:'D',Mode:'Future'});
@@ -85,14 +86,15 @@ async function run() {
             body = {Url:'https://myanimelist.net/v1/oauth2/authorize?state=fixture'};
         } else if (path === 'POST Sync/Services/Connect') options = JSON.parse(opts.body);
         else if (path === 'POST Sync/Services/Settings') options = JSON.parse(opts.body);
-        else if (path === 'POST Sync/Services/Use') use = JSON.parse(opts.body);
         else if (path === 'POST Letterboxd/Import') {
             csv = JSON.parse(opts.body);
             body = { Matched: 1, Skipped: 1, Ambiguous: 1 };
         }
-        else if (path === 'POST Sync/Preview') body = { Id: '456', Mode: 'Merge', Counts: [
+        else if (path === 'POST Sync/Preview') { waiting = true; body = {Id:'456',AwaitingApproval:true}; }
+        else if (path === 'POST Sync/Approve') recognized = true;
+        else if (path === 'POST Sync/Review' && recognized) body = { Id: '456', Mode: 'Merge', Counts: [
             { Server: 'B', Changes: 1, Missing: 0, Conflicts: 0, Ambiguous: 0 }] };
-        else if (path === 'POST Sync/Confirm') linked = true;
+        else if (path === 'POST Sync/Confirm') { waiting=false; linked=true; }
         else if (path === 'POST Sync/Unlink') linked = false;
         else throw Error(path);
         return { ok: true, status: body ? 200 : 204, json: () => body };
@@ -203,6 +205,10 @@ async function run() {
     assert.equal(rules.Receive, 15);
     assert.equal(rules.Services, 0);
     assert.equal(panel.querySelector('.sync-code').value, 'x'.repeat(43));
+    assert.equal(rules.Clears, false);
+    await click('Canjear invitación');
+    assert.ok(!find('Confirmar y vincular') && panel.textContent.includes('Manuel <img src=x>') && !panel.querySelector('img'));
+    await click('Reconozco esta cuenta');
     await click('Vista previa');
     assert.ok(!linked && panel.textContent.includes('1 cambios'));
     await click('Confirmar y vincular');
@@ -216,10 +222,8 @@ async function run() {
     await click('Guardar Trakt');
     assert.equal(options.Session,'trakt-1');
     assert.equal(options.Mask, 0);
-    assert.equal(options.Share, false);
-    await click('Usar AniList de B');
-    assert.equal(use.Destination, 'dest');
-    assert.equal(use.Mask, 4);
+    assert.equal(options.IncludeLinked, false);
+    assert.ok(!panel.textContent.includes('Usar AniList de B'));
     await click('Desvincular');
     assert.ok(!linked);
     assert.equal(panel.querySelector('img'), null);

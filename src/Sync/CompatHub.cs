@@ -52,6 +52,7 @@ internal sealed class CompatAccount
                 ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
                     discovered && dated ? item.At : now,
                     old?.Point is { } prior ? [prior] : [], initial || (discovered && (!dated || item.At <= Since)));
+            if (value != null) Revision = value.Sequence;
             next[item.Id] = new(item.Value, value);
         }
         InFlight.Clear();
@@ -240,7 +241,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         var groups = new Dictionary<Guid, List<ProgressPoint>>();
         var byId = items.ToDictionary(i => i.Id);
         int conflicts = 0, missing = 0, ambiguous = 0;
-        foreach (var p in frame.Points.Where(p => p.Origin != c.Node && (c.Mode == "Merge" || p.AllowedAfter(c.Since))))
+        foreach (var p in frame.Points.Where(p => p.ClearedCategory == 0 && p.Origin != c.Node && (c.Mode == "Merge" || p.AllowedAfter(c.Since))))
         {
             var candidates = p.Media.Keys().SelectMany(k => index[k]).DistinctBy(i => i.Id).ToArray();
             var matches = candidates.Where(i => i.Media.Compatible(p.Media)).ToArray();
@@ -256,7 +257,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var p = heads[0];
             if (item.Same(p) || c.Delivered.GetValueOrDefault(id) == p.Id) continue;
             var previous = c.Seen.GetValueOrDefault(id)?.Point;
-            if (item.Played || (item.Value != 0 && (previous == null || p.Clock.GetValueOrDefault(previous.Origin) < previous.Sequence)))
+            if (item.Played || (item.Value != 0 && (previous == null || !p.Dominates(previous))))
             { conflicts++; continue; }
             jobs.Add((item,p));
         }

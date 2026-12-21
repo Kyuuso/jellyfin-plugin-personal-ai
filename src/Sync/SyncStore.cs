@@ -11,6 +11,7 @@ internal sealed class SyncStore
     private readonly object _gate = new();
     private readonly Dictionary<Guid, SyncAccount> _accounts = [];
     private readonly HashSet<Guid> _unavailable = [];
+    private readonly HashSet<Guid> _dirty = [];
     internal bool Unavailable(Guid owner) => _unavailable.Contains(owner);
 
     internal SyncStore(string folder)
@@ -25,11 +26,16 @@ internal sealed class SyncStore
             {
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
-                    Jellyfin: not null, Local: not null, Applied: not null, Using: not null, Conflicts: not null,
-                    Imported: not null, Available: not null, Baseline: not null, Pending: not null, Offline: not null }
+                    Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
+                    Imported: not null, Baseline: not null, Pending: not null, Offline: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
+                if (account.Revision is < 0 or > ProgressPoint.MaxRevision || account.PastDeliveries == null ||
+                    account.PastDeliveries.Any(p => p.Key is not (1 or 2 or 4) || p.Value?.Deliveries == null) ||
+                    account.Conflicts.Any(c => c?.Options == null)) throw new InvalidDataException();
+                account.ObserveClocks(account.Local.Values.Concat(account.Applied.Values).Concat(account.Pending)
+                    .Concat(account.Conflicts.SelectMany(c => c.Options)));
                 _accounts[id] = account;
             }
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
@@ -86,6 +92,7 @@ internal sealed class SyncStore
                 || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
             File.Delete(Path.Combine(_folder, owner.ToString("N") + ".json"));
             _accounts.Remove(owner);
+            _dirty.Remove(owner);
         }
     }
 
@@ -115,18 +122,51 @@ internal sealed class SyncStore
         {
             if (Unavailable(owner)) throw new InvalidOperationException("Account data unavailable");
             var before = _accounts.GetValueOrDefault(owner);
-            var account = before == null ? new SyncAccount() :
-                JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.SerializeToUtf8Bytes(before))!;
+            var original = before == null ? null : JsonSerializer.SerializeToUtf8Bytes(before);
+            var account = original == null ? new SyncAccount() : JsonSerializer.Deserialize<SyncAccount>(original)!;
             account.Invites.RemoveAll(i => i.Expires <= DateTimeOffset.UtcNow);
             account.Drafts.RemoveAll(d => d.Expires <= DateTimeOffset.UtcNow);
             var result = action(account);
-            Directory.CreateDirectory(_folder);
-            var file = Path.Combine(_folder, owner.ToString("N") + ".json");
-            File.WriteAllBytes(file + ".tmp", JsonSerializer.SerializeToUtf8Bytes(account));
-            File.Move(file + ".tmp", file, true);
+            // A successful poll updates the live status, but is not itself a durable change.
+            var last = account.LastSync;
+            account.LastSync = before?.LastSync;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(account);
+            account.LastSync = last;
+            if (original == null || !original.AsSpan().SequenceEqual(bytes) || _dirty.Contains(owner))
+                Persist(owner, last == before?.LastSync ? bytes : JsonSerializer.SerializeToUtf8Bytes(account));
             _accounts[owner] = account;
             return result;
         }
+    }
+
+    // Playback ticks touch only these collections. Readers keep an immutable snapshot.
+    internal void Progress(Guid owner, Func<SyncAccount, bool> track)
+    {
+        lock (_gate)
+        {
+            if (!_accounts.TryGetValue(owner, out var a)) return;
+            var next = a with { Local = new(a.Local), Applied = new(a.Applied), Baseline = new(a.Baseline),
+                Imported = new(a.Imported), Conflicts = new(a.Conflicts) };
+            if (!track(next)) return;
+            _accounts[owner] = next;
+            _dirty.Add(owner);
+        }
+    }
+
+    internal void Flush()
+    {
+        lock (_gate)
+            foreach (var owner in _dirty.ToArray())
+                Persist(owner, JsonSerializer.SerializeToUtf8Bytes(_accounts[owner]));
+    }
+
+    private void Persist(Guid owner, byte[] bytes)
+    {
+        Directory.CreateDirectory(_folder);
+        var file = Path.Combine(_folder, owner.ToString("N") + ".json");
+        File.WriteAllBytes(file + ".tmp", bytes);
+        File.Move(file + ".tmp", file, true);
+        _dirty.Remove(owner);
     }
 
     internal (Guid Node, string Peer, string Token, string Operation)? Revoke(Guid owner, Guid id)
@@ -152,11 +192,9 @@ internal sealed class SyncStore
         {
             account.Links.RemoveAll(l => l.Id == link);
             account.PolicyRevision++;
-            account.Available = [];
             account.Pending = [];
             account.Conflicts.Clear();
             account.Offline = [];
-            if (account.Links.Count == 0) account.Using.Clear();
             if (account.Links.Count == 0 && account.Jellyfin.Count == 0)
             {
                 foreach (var (item, point) in account.Applied)
@@ -167,6 +205,7 @@ internal sealed class SyncStore
             if (account.Links.Count == 0 && account.Jellyfin.Count == 0 && account.Providers.Count == 0)
             {
                 account.Local.Clear();
+                account.PastDeliveries.Clear();
                 account.Baseline.Clear();
                 account.Imported.Clear();
                 account.Drafts.Clear();

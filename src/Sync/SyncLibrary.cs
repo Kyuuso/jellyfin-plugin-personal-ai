@@ -43,22 +43,25 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
     private static bool Same(ProgressPoint p, UserItemData d) =>
         p.Played == d.Played && (d.Played || p.Position == d.PlaybackPositionTicks);
 
-    private static bool Track(SyncAccount account, BaseItem item, UserItemData state, bool seed)
+    private static bool Track(SyncAccount account, BaseItem item, UserItemData state, bool seed, bool explicitEdit = false)
     {
         var media = Describe(item);
-        if (media == null || (!state.Played && (state.PlaybackPositionTicks <= 0 || state.PlaybackPositionTicks >= media.Duration)))
-            return false;
         var previous = account.Applied.GetValueOrDefault(item.Id) ?? account.Local.GetValueOrDefault(item.Id);
+        var clear = explicitEdit && previous != null && previous.ClearedCategory == 0 && !state.Played && state.PlaybackPositionTicks == 0;
+        if (media == null || (!clear && !state.Played && (state.PlaybackPositionTicks <= 0 || state.PlaybackPositionTicks >= media.Duration)))
+            return false;
         if (account.Imported.TryGetValue(item.Id, out var fromImport)
             && fromImport == (state.Played ? -1 : state.PlaybackPositionTicks)) return false;
         // UpdateUserData also fires on a rating-only edit. Keep a local baseline for
         // future-only pairings so an old resume position cannot become a new event.
         if (!seed && previous == null && account.Baseline.TryGetValue(item.Id, out var saved)
             && saved == (state.Played ? -1 : state.PlaybackPositionTicks)) return false;
-        if (previous != null && (Same(previous, state) || (previous.Played && !state.Played))) return false;
+        if (previous != null && (Same(previous, state) || (previous.Played && !state.Played && !clear))) return false;
         var point = ProgressPoint.New(account.Node, ++account.Revision, media, state.PlaybackPositionTicks, state.Played,
             seed ? state.LastPlayedDate ?? DateTime.UnixEpoch : DateTimeOffset.UtcNow, previous == null ? [] : [previous], seed);
+        if (clear) point = point with { ClearedCategory = previous!.Category };
         account.Local[item.Id] = point;
+        account.Revision = point.Sequence;
         account.Imported.Remove(item.Id);
         account.Baseline.Remove(item.Id);
         account.Applied.Remove(item.Id);
@@ -73,7 +76,10 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
         if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
             || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
         if (Owner(args.UserId) is not { } user || !args.Item.IsVisibleStandalone(user)) return;
-        store.Update(user.Id, account => Track(account, args.Item, args.UserData, false));
+        if (args.SaveReason == UserDataSaveReason.PlaybackProgress)
+            store.Progress(user.Id, account => Track(account, args.Item, args.UserData, false));
+        else store.Update(user.Id, account => Track(account, args.Item, args.UserData, false,
+            args.SaveReason is UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData));
     }
 
     private ImportCatalog Catalog(User user) => new(library, data, database, user);
@@ -194,13 +200,13 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
             || point.Position >= media.Duration) return false;
         var state = data.GetUserDataBatch([item], user)[id];
         if (Same(point, state)) return true;
-        if (state.Played && !point.Played) return false;
+        if (state.Played && !point.Played && !point.ValidClear()) return false;
         var updated = new UserItemData
         {
             Key = state.Key, AudioStreamIndex = state.AudioStreamIndex, SubtitleStreamIndex = state.SubtitleStreamIndex,
             IsFavorite = state.IsFavorite, Rating = state.Rating, PlayCount = state.PlayCount,
             Played = point.Played, PlaybackPositionTicks = point.Position,
-            LastPlayedDate = point.At == DateTimeOffset.UnixEpoch ? state.LastPlayedDate : point.At.UtcDateTime
+            LastPlayedDate = point.ValidClear() || point.At == DateTimeOffset.UnixEpoch ? state.LastPlayedDate : point.At.UtcDateTime
         };
         data.SaveUserData(user, item, updated, UserDataSaveReason.Import, CancellationToken.None);
         return true;
@@ -209,6 +215,7 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
     internal SyncPreview Inspect(User user, SyncAccount account, SyncFrame frame, bool apply, List<SyncConflict>? check = null)
     {
         var incoming = frame.Points.Where(p => p.Origin != account.Node).ToArray();
+        if (apply) account.ObserveClocks(incoming);
         var items = Candidates(user, incoming);
         var index = items.Values.Select(i => (Item: i, Key: Describe(i))).Where(p => p.Key != null)
             .SelectMany(p => p.Key!.Keys().Select(k => (Key: k, p.Item, Media: p.Key!))).ToLookup(p => p.Key);
@@ -239,14 +246,19 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
             var heads = ProgressPoint.Heads(candidates);
             var state = states[id];
             if (heads.Length == 0 || (heads.Length == 1 && heads[0].Id == current?.Id)) continue;
-            if (heads.Length > 1 || Playing(user.Id, id) || (state.Played && !heads[0].Played)
+            if (heads.Length > 1 || Playing(user.Id, id) || (state.Played && !heads[0].Played && !heads[0].ValidClear())
                 || (current != null && !Same(current, state)) || (current == null && (state.Played || state.PlaybackPositionTicks > 0)))
             {
                 conflicts.Add(new(id, items[id].Name, heads));
                 continue;
             }
             if (!Same(heads[0], state)) changes++;
-            if (apply && Write(user, id, heads[0])) account.Applied[id] = heads[0];
+            if (apply && Write(user, id, heads[0]))
+            {
+                account.Applied[id] = heads[0];
+                // A disconnected origin must not make us advertise a superseded local value again.
+                account.Local.Remove(id);
+            }
             else if (apply) pending.Add(heads[0]);
         }
         check?.AddRange(conflicts);
@@ -276,10 +288,11 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
         var conflict = current.FirstOrDefault(c => c.Item == item && c.Version == version);
         var chosen = conflict?.Options.FirstOrDefault(p => p.Id == choice);
         if (conflict == null || chosen == null || !Write(user, item, chosen)) return false;
+        account.ObserveClocks(conflict.Options);
         account.Local[item] = ProgressPoint.Decide(account.Node, ++account.Revision, chosen, conflict.Options);
         account.Imported.Remove(item);
         account.Applied.Remove(item);
-        account.Conflicts.Remove(conflict);
+        account.Conflicts.RemoveAll(c => c.Item == item);
         return true;
     }
 }

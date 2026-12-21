@@ -41,7 +41,13 @@ def status(site):
 
 
 def sync(site, action, expect=(200, 204), **params):
-    return call(site, "/AI/Sync/" + action, "POST", params, expect)
+    for attempt in range(5):
+        try:
+            return call(site, "/AI/Sync/" + action, "POST", params, expect)
+        except AssertionError as error:
+            if action != "Now" or "returned 429," not in str(error) or attempt == 4:
+                raise
+            time.sleep(1)
 
 
 def update(site, position, played=False):
@@ -55,10 +61,17 @@ def read(site):
     return call(site, "/Items/" + movies[site][0]["Id"])["UserData"]
 
 
-def preview(left, right, mode):
-    code = sync(left, "Invite", Peer=right.upper(), Mode=mode)["Code"]
+def preview(left, right, mode, **kwargs):
+    code = sync(left, "Invite", Peer=right.upper(), Mode=mode, **kwargs)["Code"]
     sync(right, "Preview", Peer=left.upper(), Code=code, Mode="Future" if mode == "Merge" else "Merge", expect=(409,))
-    result = sync(right, "Preview", Peer=left.upper(), Code=code, Mode=mode)
+    wait = sync(right, "Preview", Peer=left.upper(), Code=code, Mode=mode, **kwargs)
+    assert wait["AwaitingApproval"] and "Counts" not in wait and "Code" not in wait
+    sync(right, "Review", Id=wait["Id"], expect=(409,))
+    claim = next(i for i in status(left)["Claims"] if i["Id"] == wait["Id"])
+    assert claim["Claimant"] and "Token" not in claim and "Code" not in claim
+    sync(right, "Approve", Id=wait["Id"], expect=(409,))
+    sync(left, "Approve", Id=wait["Id"])
+    result = sync(right, "Review", Id=wait["Id"])
     sync(right, "Preview", Peer=left.upper(), Code=code, Mode=mode, expect=(409,))
     assert result["Mode"] == mode
     return result
@@ -99,6 +112,11 @@ def verify_transport():
     code, current = request("0" * 32)
     assert code == 428 and current and len(current) == 32
     assert request(current)[0] == 401 and request(current, legacy=True)[0] == 401
+    try:
+        urllib.request.urlopen(urllib.request.Request(endpoint, data=b'{', headers={"Content-Type":"application/json"}),timeout=5)
+        raise AssertionError("unidentified peer accepted")
+    except urllib.error.HTTPError as error:
+        assert error.code == 401, "reject peer before parsing malformed JSON"
     print("PASS - cleartext and legacy transport rejected", flush=True)
 
 
@@ -167,6 +185,15 @@ def run():
     api("/AI/Sync/Peer/Read", "POST", {}, key=key["Key"], expect=(401,))
     call("a", "/AI/Keys/" + key["Id"], "DELETE")
     sync("a", "Invite", Peer="Untrusted", Mode="Merge", expect=(409,))
+    code = sync("a","Invite",Peer="B", Mode="Merge")["Code"]
+    waiting = sync("b2","Preview",Peer="A",Code=code,Mode="Merge")
+    claim, = status("a")["Claims"]
+    assert claim["Claimant"] == "Otherb" and claim["Id"] == waiting["Id"]
+    sync("b2","Confirm",Id=waiting["Id"],expect=(409,))
+    sync("a","Decline",Id=waiting["Id"])
+    sync("b2","Review",Id=waiting["Id"],expect=(409,))
+    sync("b2","Unlink",Id=waiting["Id"])
+    assert not status("b2")["Links"] and not status("a")["Claims"]
     print("PASS - auth and administrator allowlist", flush=True)
     ab = preview("a", "b", "Merge")
     assert not status("a")["Links"]
@@ -346,15 +373,14 @@ def service_lab():
     assert read("c").get("Rating") == before and read("c")["PlaybackPositionTicks"] == 28600000000
     print("PASS - test OAuth, identity, encrypted session, rating review, confirm, undo", flush=True)
 
-    service("c","Settings",Mask=2,Share=True,Minutes=0)
+    service("c","Settings",Mask=2,IncludeLinked=True,Minutes=0)
     sync("a","Now")
-    assert not status("a")["Services"]["Routes"], "default isolation"
+    assert "Routes" not in status("a")["Services"] and "Selected" not in status("a")["Services"]
     for site,peer in [("c","b"),("b","c"),("b","a"),("a","b")]:
         permissions(site,peer,Services=1)
     sync("a","Now")
-    route, = status("a")["Services"]["Routes"]
-    assert route["Host"]=="C" and route["Provider"]==1 and not status("b2")["Services"]["Routes"]
-    service("a","Use",Destination=route["Id"],Mask=2)
+    assert not status("b2")["Services"]["Connections"]
+    sync("a","Services/Use",(400,),Provider=1,Mask=2)
     count = len(writes())
     watched = call("a","/AI/Letterboxd/Import","POST",{"Items":[{"Title":"Synthetic","Year":2026}],"Watched":True})
     watched_path = "/AI/Imports/"+watched["Id"]
@@ -368,14 +394,31 @@ def service_lab():
     for site in ("c","b","a","c","a"):
         sync(site,"Now")
     assert read("c")["PlaybackPositionTicks"]==30000000000 and len(writes()) == count+1
-    assert float(writes()[-1]) == 50 and status("a")["Services"]["Routes"][0]["Confirmed"] == 1
-    service("c","Settings",Mask=2,Share=False,Minutes=0)
+    assert float(writes()[-1]) == 50 and next(p for p in status("c")["Services"]["Connections"] if p["Provider"]==1)["Confirmed"] == 1
+    service("c","Settings",Mask=2,IncludeLinked=False,Minutes=0)
     update("a", 32000000000)
     sync("c","Now")
     sync("a","Now")
-    assert len(writes()) == count+1 and not status("a")["Services"]["Routes"]
-    service("a","Use")
+    assert len(writes()) == count+1
+    ticket = service("a","Start")
+    time.sleep(ticket["Interval"] + 0.1)
+    assert service("a","Poll")["Connected"]
+    service("a","Settings",Mask=2,IncludeLinked=True,Minutes=0)
+    update("c", 24000000000)
+    sync("a","Now")
+    assert len(writes()) == count+1, "origin reserves the provider before its scheduled send"
+    for site in "cbaca": sync(site,"Now")
+    assert len(writes()) == count+2 and float(writes()[-1]) == 40
     assert service("c","Disconnect")["Revoked"]
+    sync("a","Now")
+    assert len(writes()) == count+2, "disconnecting C must not cause a second send from A"
+    update("c", 27000000000)
+    for site in "abaca": sync(site,"Now")
+    assert len(writes()) == count+3 and float(writes()[-1]) == 45
+    assert read("a")["PlaybackPositionTicks"] == 27000000000
+    assert not status("b")["Services"]["Connections"]
+    assert service("a","Disconnect")["Revoked"]
+    print("PASS - C via B to A, only A connected, plus C and A suppressing duplicate Trakt sends", flush=True)
     service("c","Disconnect",2)
     service("c","Disconnect",4)
     assert not status("c")["Services"]["Connections"]
@@ -503,16 +546,13 @@ def anime_lab():
     ticket = post("c","Start",4)
     state = urllib.parse.parse_qs(urllib.parse.urlsplit(ticket["Url"]).query)["state"][0]
     post("c","Connect",4,Token="http://localhost:8765/callback?code=lab-code&state="+state)
-    for provider in [2,4]:post("c","Settings",provider,Mask=4,Share=True,Minutes=0)
+    for provider in [2,4]:post("c","Settings",provider,Mask=4,IncludeLinked=True,Minutes=0)
     rules=dict(Services=6)
     for left,right in [('a','b'),('b','c')]:
-        code = sync(left,"Invite",Peer=right.upper(),Mode="Merge",Rules=rules)["Code"]
-        plan = sync(right,"Preview",Peer=left.upper(),Mode="Merge",Rules=rules,Code=code)
+        plan = preview(left, right, "Merge", Rules=rules)
         sync(right,"Confirm",Id=plan["Id"])
     sync("a","Now")
-    routes = status("a")["Services"]["Routes"]
-    assert {r["Provider"] for r in routes}=={2,4}
-    for r in routes:post("a","Use",r["Provider"],Destination=r["Id"],Mask=4)
+    assert "Routes" not in status("a")["Services"]
     def set_item(item,played):
         call("a","/UserItems/"+item+"/UserData","POST",dict(ItemId=item,PlaybackPositionTicks=0 if played else 18000000000,Played=played))
     set_item(edition["a"],False)
@@ -524,13 +564,13 @@ def anime_lab():
     set_item(episode["a"],True)
     for site in "cbacac":sync(site,"Now")
     assert call("c","/Items/"+episode["c"])["UserData"]["Played"]
-    assert all(r["Confirmed"]==1 for r in status("a")["Services"]["Routes"]), status("c")["Services"]["Connections"]
+    assert all(r["Confirmed"]==1 for r in status("c")["Services"]["Connections"] if r["Provider"] in (2,4))
     for svc in ("ani","mal"):
         assert Path("/tmp/"+svc+"-write").read_text().splitlines()==["1"]
     for provider in [2,4]:post("c","Disconnect",provider)
     for site in "ac":
         sync(site,"Unlink",Id=status(site)["Links"][0]["Id"])
-    print("PASS - blocked wrong edition, episode pause and completion, one write each to shared AniList and MAL")
+    print("PASS - blocked wrong edition, episode pause and completion, one write each to local AniList and MAL")
 
 
 def activation(step):
@@ -561,6 +601,15 @@ def activation(step):
 
 def outage(step):
     """Run each step from a separate process while the lab disconnects B's WAN gateway."""
+    if step == "slow_c":
+        use("a")
+        tokens["a"] = api("/Users/AuthenticateByName","POST",dict(Username="Testa",Pw=password),auth=fixture["client"])["AccessToken"]
+        start = time.monotonic()
+        sync("a", "Now")
+        elapsed = time.monotonic() - start
+        assert elapsed < 14 and status("a")["Offline"] == ["C"], (elapsed, status("a")["Offline"])
+        print(f"PASS - stalled C, healthy B, partial result at A after {elapsed:.1f}s", flush=True)
+        return
     login()
     if step == "prepare":
         reset()
@@ -568,6 +617,26 @@ def outage(step):
             plan = preview(left, right, "Merge")
             sync(right, "Confirm", Id=plan["Id"])
         assert read("c")["PlaybackPositionTicks"] == 28520000000
+    elif step == "clear_prepare":
+        reset()
+        for left, right in (("a", "b"), ("b", "c")):
+            plan = preview(left, right, "Merge", Rules=dict(Clears=True))
+            sync(right, "Confirm", Id=plan["Id"])
+        update("a", 0, True)
+        sync("c", "Now")
+        assert read("c")["Played"]
+    elif step == "clear_offline":
+        update("a", 0)
+        sync("c", "Now")
+        assert read("c")["Played"] and status("c")["Offline"] == ["B"]
+    elif step == "clear_back":
+        for site in "acac":
+            sync(site, "Now")
+        assert not read("a")["Played"] and not read("c")["Played"]
+        assert not read("c")["PlaybackPositionTicks"] and not status("c")["Conflicts"]
+        update("c", 18500000000)
+        sync("a","Now")
+        assert read("a")["PlaybackPositionTicks"] == 18500000000
     elif step == "c_offline":
         update("a",31500000000)
         sync("b","Now")
@@ -579,6 +648,28 @@ def outage(step):
         assert len(status("b")["Links"]) == 2 and not status("b2")["Links"]
     elif step == "later":
         assert not movies["b"] and status("b")["Pending"] == 1
+        # Bypass the test client's polite retry to exercise the actual HTTP throttle.
+        use("a")
+        endpoint = api.__globals__["BASE"] + "/AI/Sync/"
+        headers = {"Authorization": 'MediaBrowser Token="' + tokens["a"] + '"', "Content-Type":"application/json"}
+        codes = []
+        for _ in range(6):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(endpoint+"Now", data=b'{}', headers=headers),timeout=15) as result:
+                    codes.append(result.status)
+            except urllib.error.HTTPError as error:
+                assert error.code == 429 and error.headers.get("Retry-After") == "3"
+                codes.append(error.code)
+        assert 429 in codes and 200 in codes, codes
+        peer = {"X-Sync-Peer":"B", "X-Sync-Session":"0"*32, "Content-Type":"application/json"}
+        for payload, expected in ((b'{}',428), (b' '*9000,413)):
+            try:
+                urllib.request.urlopen(urllib.request.Request(endpoint+"Peer/Read",data=payload,headers=peer),timeout=5)
+                raise AssertionError("invalid control packet accepted")
+            except urllib.error.HTTPError as error:
+                assert error.code == expected, error.code
+                if expected == 428: peer["X-Sync-Session"] = error.headers["X-Sync-Session"]
+        print("PASS - manual rate limit and small peer control body limit", flush=True)
         use("b")
         admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
         query = urllib.parse.urlencode(dict(name="Late",collectionType="movies",refreshLibrary="false",paths="/later"))

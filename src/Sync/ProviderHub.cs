@@ -51,21 +51,18 @@ internal sealed class ProviderHub : IDisposable
         await Connect(owner, 4, await _api.MalToken(ticket.Code, ticket.Verifier, null, ct), ct);
     }
 
-    private bool Ready(int provider) => _vault != null && _options.Enabled(provider);
+    internal bool Ready(int provider) => _vault != null && _options.Enabled(provider);
     private SemaphoreSlim Gate(Guid owner) => _locks[owner.GetHashCode() & 63];
     internal object Status(SyncAccount a) => new
     {
         Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null,
         Connections = a.Providers.Select(p => new
         {
-            p.Provider, Session = p.Authorization, p.Name, p.Mask, p.Share, p.Minutes, p.Exclude, p.Error, Ready = Ready(p.Provider),
+            p.Provider, Session = p.Authorization, p.Name, p.Mask, p.IncludeLinked, p.Minutes, p.Exclude, p.Error, Ready = Ready(p.Provider),
             Confirmed = p.Deliveries.Count(d => d.Value.State == "Confirmed"),
             Uncertain = p.Deliveries.Count(d => d.Value.State == "Uncertain"),
             Skipped = p.Deliveries.Count(d => d.Value.State == "Skipped")
-        }).ToArray(),
-        Routes = a.Available.Select(r => new { r.Provider, r.Id, r.Mask, r.Host,
-            Confirmed = r.Confirmed.Count(id => a.Local.Values.Any(p => p.Id == id)) }).ToArray(),
-        Selected = a.Using.ToArray()
+        }).ToArray()
     };
 
     internal async Task<object> Start(Guid owner, CancellationToken ct)
@@ -100,7 +97,7 @@ internal sealed class ProviderHub : IDisposable
         if (string.IsNullOrWhiteSpace(profile.Name) || string.IsNullOrWhiteSpace(profile.Id)) throw new InvalidDataException();
         _store.Update(owner, a =>
         {
-            if (a.Providers.Any(p => p.Provider == provider) || a.Using.Any(c => c.Provider == provider))
+            if (a.Providers.Any(p => p.Provider == provider))
                 throw new InvalidOperationException();
             a.Providers.Add(new() { Provider = provider, Account = profile.Id, Name = profile.Name,
                 Encrypted = _vault!.Lock(owner, provider, token) });
@@ -109,18 +106,18 @@ internal sealed class ProviderHub : IDisposable
         });
     }
 
-    internal void Configure(Guid owner, int provider, Guid? session, int mask, bool share, int minutes, Guid[] excluded)
+    internal void Configure(Guid owner, int provider, Guid? session, int mask, bool includeLinked, int minutes, Guid[] excluded)
     {
         if (!Ready(provider) || (mask & ~ProviderFlow.Supported(provider)) != 0 ||
             minutes is not (0 or 1 or 15 or 60 or 1440)) throw new InvalidOperationException();
         _store.Update(owner, a =>
         {
             var connection = a.Providers.Single(p => p.Provider == provider && p.Authorization == session);
-            if (connection.Share && !share) connection.Id = Guid.NewGuid();
-            if (connection.Mask != mask || connection.Share != share || !connection.Exclude.SequenceEqual(excluded))
+            if (connection.IncludeLinked && !includeLinked) connection.Id = Guid.NewGuid();
+            if (connection.Mask != mask || connection.IncludeLinked != includeLinked || !connection.Exclude.SequenceEqual(excluded))
                 connection.Since = DateTimeOffset.UtcNow;
             connection.Mask = mask;
-            connection.Share = share;
+            connection.IncludeLinked = includeLinked;
             connection.Minutes = minutes;
             connection.Exclude = excluded;
             connection.Next = default;
@@ -128,20 +125,6 @@ internal sealed class ProviderHub : IDisposable
             return true;
         });
     }
-
-    internal void Choose(Guid owner, int provider, Guid? id, int mask) => _store.Update(owner, a =>
-    {
-        a.Using.RemoveAll(c => c.Provider == provider);
-        if (id.HasValue)
-        {
-            var route = a.Available.Single(r => r.Provider == provider && r.Id == id);
-            if (mask <= 0 || (mask & ~route.Mask) != 0 || a.Providers.Any(p => p.Provider == provider))
-                throw new InvalidOperationException();
-            a.Using.Add(new(provider, id.Value, mask, DateTimeOffset.UtcNow));
-        }
-        a.PolicyRevision++;
-        return true;
-    });
 
     internal async Task<bool> Remove(Guid owner, int provider, Guid? session, CancellationToken ct)
     {
@@ -151,6 +134,8 @@ internal sealed class ProviderHub : IDisposable
             var removed = _store.Update(owner, a =>
             {
                 var old = a.Providers.Single(p => p.Provider == provider && p.Authorization == session);
+                if (!a.PastDeliveries.TryGetValue(provider, out var log)) a.PastDeliveries[provider] = log = new();
+                log.Remember(old);
                 a.Providers.Remove(old);
                 a.PolicyRevision++;
                 return old;
@@ -199,7 +184,8 @@ internal sealed class ProviderHub : IDisposable
                 if (p.Mask == 0 || !Ready(p.Provider) || p.RetryAfter > now ||
                     (!manual && (p.Minutes == 0 || p.Next > now))) continue;
                 var filtered = restrict(new(Exclude: p.Exclude), frame);
-                var jobs = filtered.Points.Where(q => p.Allowed(snapshot.Node, q) &&
+                var previous = snapshot.PastDeliveries.GetValueOrDefault(p.Provider);
+                var jobs = filtered.Points.Where(q => previous?.Covers(q) != true && p.Allowed(snapshot.Node, q) &&
                     (!p.Deliveries.TryGetValue(q.Id, out var state) ||
                     (state.State == "Retry" && state.At.AddMinutes(15) <= now) ||
                     (state.State == "Uncertain" && state.Checks < 3 && state.At.AddMinutes(10) <= now)))
@@ -215,7 +201,7 @@ internal sealed class ProviderHub : IDisposable
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id);
                             if (a.PolicyRevision != revision || current == null || !current.Allowed(a.Node, point)) return null;
                             current.Next = now.AddMinutes(current.Minutes);
-                            return current.Claim(point.Id, now);
+                            return current.Claim(point.Id, now, point.At);
                         });
                         if (claim == null) continue;
                         string result;
@@ -227,7 +213,7 @@ internal sealed class ProviderHub : IDisposable
                         }
                         _store.Update(owner, a =>
                         {
-                            var current = a.Providers.SingleOrDefault(x => x.Provider == p.Provider);
+                            var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                             if (current == null) return false;
                             current.Finish(point.Id, result, DateTimeOffset.UtcNow);
                             current.Error = result == "Retry" ? "Envío aplazado. Se reintentará en 15 minutos." : null;
@@ -241,7 +227,7 @@ internal sealed class ProviderHub : IDisposable
                 {
                     _store.Update(owner, a =>
                     {
-                        var current = a.Providers.SingleOrDefault(x => x.Provider == p.Provider);
+                        var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                         if (current == null) return false;
                         current.Error = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }
                             ? "Vuelve a autorizar la cuenta." : "No se pudo verificar el envío. Se comprobará más tarde.";

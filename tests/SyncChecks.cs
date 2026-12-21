@@ -12,6 +12,57 @@ internal static class SyncChecks
     internal static void Run(Action<bool, string> check)
     {
         var a = Guid.NewGuid();
+        var limiterClock = new TestClock();
+        var throttle = new ManualSyncLimit(limiterClock);
+        check(Enumerable.Range(0, 4).All(_ => throttle.TryStart(a)) && !throttle.TryStart(a)
+            && throttle.TryStart(Guid.NewGuid()), "manual sync burst is bounded per owner");
+        limiterClock.Now = 3;
+        check(throttle.TryStart(a) && !throttle.TryStart(a), "manual sync refills from monotonic elapsed time");
+        var nodes = Enumerable.Range(0, 8).Select(_ => Guid.NewGuid()).ToArray();
+        var calls = 0;
+        Guid[] Walk(Guid node, Guid[] visited, Func<Guid, IEnumerable<Guid>> neighbors)
+        {
+            var walk = new SyncWalk(node, visited, neighbors(node), 10000, limiterClock);
+            foreach (var target in walk.Targets)
+            {
+                if (!walk.TryVisit(target, out var path)) continue;
+                calls++;
+                walk.Include(Walk(target, path, neighbors));
+            }
+            return walk.Reached;
+        }
+        check(Walk(nodes[0], [], n => nodes.Where(o => n != o)).Length == 8 && calls == 7,
+            "eight fully connected servers need only seven reads");
+        calls = 0;
+        check(Walk(nodes[0], [], n => nodes.Where(o => Math.Abs(Array.IndexOf(nodes,n)-Array.IndexOf(nodes,o)) == 1)).Length == 8
+            && calls == 7, "eight-node chain remains reachable");
+        var small = nodes.Take(5).ToArray();
+        var edges = small.SelectMany((left, i) => small.Skip(i + 1).Select(right => (left, right))).ToArray();
+        var validMeshes = 0;
+        for (var mask = 0; mask < (1 << edges.Length); mask++)
+        {
+            var adjacent = small.ToDictionary(n => n, _ => new List<Guid>());
+            for (var i = 0; i < edges.Length; i++)
+            {
+                if ((mask & (1 << i)) == 0) continue;
+                var (left, right) = edges[i];
+                adjacent[left].Add(right);
+                adjacent[right].Add(left);
+            }
+            var expected = new HashSet<Guid> { small[0] };
+            var queue = new Queue<Guid>(expected);
+            while (queue.TryDequeue(out var here))
+                foreach (var neighbor in adjacent[here])
+                    if (expected.Add(neighbor)) queue.Enqueue(neighbor);
+            calls = 0;
+            if (expected.SetEquals(Walk(small[0], [], n => adjacent[n])) && calls == expected.Count - 1) validMeshes++;
+        }
+        check(validMeshes == 1024, "every five-node topology reaches each connected account once");
+        var budget = new SyncWalk(a, [], nodes.Take(2), 5000, limiterClock);
+        limiterClock.Now += 3;
+        check(budget.Remaining == 2000 && budget.ChildBudget < 2000 && budget.ChildBudget > 0, "return time reserved per hop");
+        limiterClock.Now += 2;
+        check(budget.ChildBudget == 0, "exhausted budget does not restart at a downstream hop");
         var c = Guid.NewGuid();
         var t = DateTimeOffset.UtcNow;
         var movie = new MediaKey("Movie", new() { ["Tmdb"] = "123" }, null, null, null, 60000000000, "");
@@ -20,6 +71,20 @@ internal static class SyncChecks
         var rival = ProgressPoint.New(a, 2, movie, 23000000000, false, t.AddSeconds(2), [first]);
         check(ProgressPoint.Heads([later, first, later]).Single().Id == later.Id, "rewind and delayed duplicate");
         check(ProgressPoint.Heads([later, rival]).Length == 2, "independent changes conflict");
+        check(!(later with { Clock = new() { [c] = 1, [a] = long.MaxValue } }).Valid() &&
+            !(later with { Clock = new() { [c] = 1, [a] = -1 } }).Valid() &&
+            !(later with { Clock = new() { [c] = 1, [Guid.Empty] = 1 } }).Valid(), "invalid vector components rejected");
+        var restored = ProgressPoint.New(a, 1, movie, 500, false, t.AddMinutes(-7), [later]);
+        check(restored.Sequence == 2 && ProgressPoint.Heads([later, restored]).Single().Id == restored.Id,
+            "restored counter advances past the local component in a remote parent");
+        var fork = first with { Id = Guid.NewGuid(), Position = 200 };
+        check(ProgressPoint.Heads([first, fork]).Length == 2, "equal clocks with distinct ids must not annihilate each other");
+        var skew = later with { At = t.AddMinutes(6) };
+        check(!(skew with { At = t.AddDays(1) }).Valid(), "grossly wrong future date rejected");
+        check(ProgressPoint.Heads([rival with { At = t.AddDays(-40) }, skew]).Length == 2,
+            "an unsynchronized wall clock cannot decide a concurrent update");
+        check(skew.Valid() && ProgressPoint.Heads([skew, restored]).Single().Id == restored.Id,
+            "causal rewind wins even with clocks thirteen minutes apart");
         var resolved = ProgressPoint.New(c, 2, movie, 0, true, t.AddSeconds(3), [later, rival]);
         check(ProgressPoint.Heads([rival, later, resolved, first]).Single().Id == resolved.Id, "resolution dominates both branches");
         check(!first.AllowedAfter(t) && later.AllowedAfter(t) && first.AllowedAfter(null), "future cutoffs use original time");
@@ -29,6 +94,19 @@ internal static class SyncChecks
         var historical = later with { Historical = true };
         var frame = new SyncFrame([b, c], [historical, first], []);
         var defaults = new LinkRules();
+        var tombstone = ProgressPoint.New(a, 2, movie, 0, false, t.AddMinutes(-2), [first]) with { ClearedCategory = 2 };
+        var deletion = new SyncFrame([a], [tombstone], []);
+        var allowClear = new LinkRules(Clears: true);
+        check(tombstone.Valid() && !first.ValidClear() && tombstone.ValidClear() && !(tombstone with { Position = 12 }).Valid(),
+            "only explicit zero-position markers may clear progress");
+        check(defaults.Inbound(deletion).Points.Length == 0 && defaults.Outbound(deletion, a, clears:true).Points.Length == 0 &&
+            allowClear.Outbound(deletion, a).Points.Length == 0 && allowClear.Outbound(deletion, a, clears:true).Points.Length == 1,
+            "destructive markers need consent at both ends");
+        check(ProgressPoint.Heads([first, tombstone, first]).Single().Id == tombstone.Id &&
+            ProgressPoint.Heads([tombstone, later]).Length == 2, "stale replica cannot resurrect progress, concurrent viewing conflicts");
+        var clearChoice = ProgressPoint.Decide(a, 3, tombstone, [later, tombstone]);
+        check(clearChoice.ValidClear() && ProgressPoint.Heads([later, tombstone, clearChoice]).Single().Id == clearChoice.Id,
+            "choosing a deletion resolves both concurrent clocks");
         check(defaults.Services == 0 && defaults.Send == 15 && defaults.Receive == 15, "legacy links isolate services");
         check((defaults with { Send = 0 }).Outbound(frame, a).Points.Length == 0, "import only");
         check((defaults with { Receive = 0 }).Inbound(frame).Points.Length == 0, "export only");
@@ -47,6 +125,15 @@ internal static class SyncChecks
         check(frame.Filter(edge).Points.Single().Origin == c, "old merge link relays newly reviewed third-account history");
         check(frame.Filter(edge with { MergeNodes = null }).Points.Length == 0, "future-only still excludes new historical origins");
         var ahead = first with { At = t.AddSeconds(20) };
+        var behind = restored with { At = t.AddMinutes(-7) };
+        check((frame with { Points = [behind] }).Filter(edge with { MergeNodes = null, Floors = new() { [a] = 1 } }).Points.Length == 1,
+            "known origin uses activation revision even without NTP");
+        var recovered = new SyncAccount { Node = a, Revision = 1 };
+        recovered.ObserveClocks([later with { Clock = new() { [c] = 1, [a] = 200 } }]);
+        check(recovered.Revision == 200, "restore observes a peer's remembered local counter");
+        var afterRestore = ProgressPoint.New(a, ++recovered.Revision, movie, 42, false, t.AddMinutes(-8), [later]);
+        check(afterRestore.Sequence == 201 && ProgressPoint.Heads([later, afterRestore]).Single().Id == afterRestore.Id,
+            "next local progress survives re-polling an earlier remote value");
         check((frame with { Points = [ahead] }).Filter(edge with { MergeNodes = null, Floors = new() { [a] = 1 } }).Points.Length == 0,
             "future-only rejects a prior revision from a fast clock");
         check(movie.SameTitle(movie with { Ids = new() { ["Tmdb"] = "123", ["Imdb"] = "tt1234567" } }), "common provider");
@@ -132,6 +219,18 @@ internal static class SyncChecks
             catch (InvalidOperationException) { rejected=true; }
             check(rejected && File.ReadAllText(damaged)=="{" && store.Update(b, account => ++account.Revision)==1,
                 "never overwrite a corrupt account or block its peers");
+            var healthy = Path.Combine(folder.FullName, b.ToString("N") + ".json");
+            File.SetLastWriteTimeUtc(healthy, DateTime.UnixEpoch);
+            store.Update(b, _ => false);
+            check(File.GetLastWriteTimeUtc(healthy) == DateTime.UnixEpoch, "no-op does not rewrite account file");
+            store.Update(b, acc => acc.LastSync = t);
+            check(File.GetLastWriteTimeUtc(healthy) == DateTime.UnixEpoch && store.Read(b, acc => acc.LastSync) == t,
+                "idle inspection keeps live status without disk churn");
+            for (var i = 0; i < 50; i++) store.Progress(b, acc => { acc.Revision++; return true; });
+            check(File.GetLastWriteTimeUtc(healthy) == DateTime.UnixEpoch && store.Read(b, acc => acc.Revision) == 51,
+                "progress ticks coalesce before disk flush");
+            store.Flush();
+            check(new SyncStore(directory.FullName).Read(b, acc => acc.Revision) == 51, "flush persists latest playback tick");
         }
         finally { directory.Delete(recursive: true); }
     }

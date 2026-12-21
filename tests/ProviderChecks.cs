@@ -46,22 +46,25 @@ internal static class ProviderChecks
         check((await api.Read(2, tok, "123", "Ratings", 1, ct)).Single().Score == 8.5, "AniList rating scale");
         check(fake.NoLeaks, "Trakt credentials never sent to AniList");
         var sender = new SyncAccount { Node = owner };
-        var binding = new ProviderAccount { Provider = 1, Mask = 5, Share = true, Since = played.At.AddMinutes(-1) };
+        var binding = new ProviderAccount { Provider = 1, Mask = 5, IncludeLinked = true, Since = played.At.AddMinutes(-1) };
         sender.Providers.Add(binding);
-        var route = binding.Route(owner, "A")!;
         var local = new SyncAccount();
         var activity = played with { Origin = local.Node };
         var frame = new SyncFrame([local.Node], [activity], []);
-        check(ProviderFlow.Publish(local, frame, "B").Points[0].Trakt == null, "external destinations isolated");
-        local.Using.Add(new(1, route.Id, 1, played.At.AddSeconds(-1)));
-        var prepared = ProviderFlow.Publish(local, frame, "B");
         var pass = new LinkRules(Services: 1);
-        var forwarded = pass.Outbound(prepared, local.Node, 15, 1);
-        check(forwarded.Points[0].Trakt == route.Id && new LinkRules().Inbound(forwarded).Points[0].Trakt == null,
-            "both sides authorize external routing");
-        check(pass.Outbound(prepared, local.Node).Points[0].Trakt == null, "no service data in previews");
-        check(binding.Allowed(owner, forwarded.Points[0]) && !binding.Allowed(owner, activity), "only addressable destination");
+        var forwarded = pass.Outbound(frame, local.Node, 15, 1);
+        check(binding.Allowed(owner, forwarded.Points[0]) && !binding.Allowed(owner, new LinkRules().Inbound(forwarded).Points[0]),
+            "only the local connector can submit a permitted incoming event");
+        check(pass.Outbound(frame, local.Node).Points[0].Services == 0, "no service data in previews");
+        var marked = ProviderFlow.Mark(sender, forwarded, (_, f) => f, _ => true);
+        check(marked.Points[0].Handled == 1 && marked.Points[0].Confirmed == 0 &&
+            !binding.Allowed(Guid.NewGuid(), marked.Points[0]), "upstream claim stops downstream races");
+        check(ProviderFlow.Mark(sender, forwarded, (_, f) => f with { Points = [] }, _ => true).Points[0].Handled == 0,
+            "excluded folders do not reserve a provider");
+        check(!JsonSerializer.Serialize(marked).Contains(binding.Id.ToString()), "no provider handle on wire");
         check(!binding.Allowed(owner, played with { Historical = true }), "no automatic backlog");
+        check(!binding.Allowed(owner, played with { Played = false, Position = 0, ClearedCategory = 1 }),
+            "Jellyfin removals must never trigger provider writes");
         var privatePoint = activity with { MayForward = false };
         var decision = ProgressPoint.Decide(owner, 2, privatePoint, [privatePoint, played]);
         check(!binding.Allowed(owner, decision) && pass.Outbound(frame with { Points = [decision] }, owner).Points.Length == 0,
@@ -77,12 +80,25 @@ internal static class ProviderChecks
         check(restarted.Claim(played.Id, played.At.AddMinutes(20)) == "Check", "unconfirmed write only reconciled after restart");
         restarted.Finish(played.Id, "Confirmed", played.At);
         check(restarted.Claim(played.Id, played.At.AddDays(1)) == null &&
-            restarted.Route(owner, "A")!.Confirmed.Contains(played.Id), "receipt suppresses repeated delivery");
-        var receipt = new SyncFrame([owner], [], [], Routes: [restarted.Route(owner, "A")!]);
-        check(new LinkRules().Inbound(receipt).Routes!.Length == 0 &&
-            pass.Inbound(receipt).Routes!.Single().Confirmed.Contains(played.Id), "receipts private by default");
-        restarted.Share = false;
-        check(!restarted.Allowed(owner, forwarded.Points[0]) && restarted.Route(owner, "A") == null, "revocation");
+            restarted.Deliveries[played.Id].State == "Confirmed", "receipt suppresses repeated delivery");
+        binding.Finish(activity.Id, "Confirmed", played.At);
+        var receipt = ProviderFlow.Mark(sender, forwarded, (_, f) => f, _ => true);
+        check(new LinkRules().Inbound(receipt).Points.Single().Confirmed == 0 &&
+            pass.Inbound(receipt).Points.Single().Confirmed == 1, "confirmation travels only on authorized links");
+        check(SyncFrame.Join([forwarded, receipt]).Points.Single().Handled == 1,
+            "a second route cannot lose a known receipt");
+        restarted.IncludeLinked = false;
+        check(!restarted.Allowed(owner, forwarded.Points[0]), "linked imports are opt-in");
+        var archive = new ProviderAccount { Provider = 1, Mask = 1, Since = played.At.AddMinutes(-1) };
+        for (var i = 0; i < 4200; i++)
+        {
+            var id = i == 0 ? played.Id : Guid.NewGuid();
+            archive.Claim(id, played.At.AddSeconds(i));
+            archive.Finish(id, "Confirmed", played.At.AddSeconds(i));
+        }
+        check(archive.Deliveries.Count <= 4096 && !archive.Deliveries.ContainsKey(played.Id)
+            && !archive.Allowed(owner, played) && archive.Allowed(owner, played with { At = played.At.AddDays(1) }),
+            "bounded provider history must not replay evicted receipts");
         var root = Directory.CreateTempSubdirectory("sync-provider-");
         try
         {
@@ -91,14 +107,14 @@ internal static class ProviderChecks
             using var hub = new ProviderHub(store, client, vault);
             await hub.Connect(owner, 1, tok, ct);
             var saved = store.Read(owner, a => a.Providers.Single());
-            check(saved.Mask == 0 && !saved.Share && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
+            check(saved.Mask == 0 && !saved.IncludeLinked && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
             check(!JsonSerializer.Serialize(hub.Status(store.Read(owner, a => a))).Contains(saved.Encrypted), "status never exposes tokens");
             var stale = Guid.NewGuid();
             int blocked = 0;
             try { hub.Configure(owner,1,stale,1,true,15,[]); } catch (InvalidOperationException) { blocked++; }
             try { await hub.Remove(owner,1,stale,ct); } catch (InvalidOperationException) { blocked++; }
             try { await hub.Read(owner,1,stale,"Ratings",1,ct); } catch (InvalidOperationException) { blocked++; }
-            check(blocked==3 && store.Read(owner,a => !a.Providers.Single().Share), "stale tabs cannot manage a replacement connection");
+            check(blocked==3 && store.Read(owner,a => !a.Providers.Single().IncludeLinked), "stale tabs cannot manage a replacement connection");
             hub.Configure(owner, 1, saved.Authorization, 1, true, 15, []);
             var account = store.Read(owner, a => a);
             var current = played with { At = DateTimeOffset.UtcNow.AddSeconds(1), Origin = account.Node };
@@ -112,7 +128,7 @@ internal static class ProviderChecks
             check(fake.Writes == writes + 1, "durable delivery after restart");
             var other = Guid.NewGuid();
             check(reloaded.Read(other, a => a.Providers.Count) == 0, "another account has no connector");
-            var delegated = current with { Origin = other, Id = Guid.NewGuid(), Trakt = saved.Id };
+            var delegated = current with { Origin = other, Id = Guid.NewGuid(), Services = 1 };
             await resumed.Dispatch(owner, work with { Points = [delegated] }, account.PolicyRevision, true, (_, f) => f, ct);
             check(fake.Writes == writes + 2, "explicit delegated event");
             resumed.Configure(owner, 1, saved.Authorization, 1, false, 15, []);
@@ -134,6 +150,16 @@ internal static class ProviderChecks
             await resumed.Dispatch(owner, work with { Points = [busy] }, latest, true, (_, f) => f, ct);
             check(fake.Writes == writes + 3 && reloaded.Read(owner, a =>
                 a.Providers.Single().Deliveries[busy.Id].State == "Confirmed"), "approved retry executes once");
+            var changed = busy with { Id = Guid.NewGuid(), At = DateTimeOffset.UtcNow.AddSeconds(2) };
+            fake.OnWrite = () => reloaded.Update(owner, a =>
+            {
+                a.Providers.Single().Id = Guid.NewGuid();
+                a.Providers.Single().Deliveries.Clear();
+                return true;
+            });
+            await resumed.Dispatch(owner, work with { Points = [changed] }, latest, true, (_, f) => f, ct);
+            check(reloaded.Read(owner, a => a.Providers.Single().Deliveries.Count == 0),
+                "late receipt must not attach to a replacement connection");
             var linkId = Guid.NewGuid();
             reloaded.Update(owner, a =>
             {
@@ -144,6 +170,17 @@ internal static class ProviderChecks
             reloaded.Unlink(owner, linkId);
             check(reloaded.Read(owner, a => a.Applied.Count == 0 && a.Providers.Count == 1 &&
                 a.Baseline.GetValueOrDefault(other) == -1), "last peer disconnect clears remote state but preserves independent connection");
+            reloaded.Update(owner, a =>
+            {
+                a.Links.Add(new(linkId, "B", "test", other, DateTimeOffset.UtcNow, []));
+                a.Providers.Single().Finish(current.Id, "Confirmed", current.At);
+                return true;
+            });
+            await resumed.Remove(owner, 1, saved.Authorization, ct);
+            var detached = new SyncStore(root.FullName).Read(owner, a => a);
+            var seen = ProviderFlow.Mark(detached, work, (_, f) => f, _ => false);
+            check(detached.Providers.Count == 0 && !JsonSerializer.Serialize(detached).Contains(saved.Encrypted) &&
+                seen.Points.Single().Confirmed == 1, "disconnect revokes credentials but never reopens a delivered event downstream");
         }
         finally { root.Delete(recursive: true); }
     }
@@ -153,6 +190,7 @@ internal static class ProviderChecks
         public int Writes;
         public bool NoLeaks = true;
         public bool RejectNext;
+        public Action? OnWrite;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var uri = req.RequestUri!;
@@ -178,6 +216,6 @@ internal static class ProviderChecks
             };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
         }
-        private string Ack(string response) { Writes++; return response; }
+        private string Ack(string response) { Writes++; OnWrite?.Invoke(); return response; }
     }
 }

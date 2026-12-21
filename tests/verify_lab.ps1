@@ -42,11 +42,21 @@ Invoke-LabPhase activation
 Restart-LabB
 Invoke-LabPhase recover
 Invoke-LabPhase prepare
+docker compose -f $compose pause jf-c
+if ($LASTEXITCODE -ne 0) { throw 'Could not pause lab Jellyfin C' }
+try { Invoke-LabPhase slow_c }
+finally {
+    docker compose -f $compose unpause jf-c
+    if ($LASTEXITCODE -ne 0) { throw 'Could not resume lab Jellyfin C' }
+}
 Invoke-OfflinePhase b offline -Restart
 Invoke-LabPhase catchup
 Invoke-LabPhase automatic
 Invoke-OfflinePhase b revoke
 Invoke-LabPhase check_revoked
+Invoke-LabPhase clear_prepare
+Invoke-OfflinePhase b clear_offline -Restart
+Invoke-LabPhase clear_back
 Invoke-LabPhase load
 Invoke-LabPhase anime
 Invoke-LabPhase prepare
