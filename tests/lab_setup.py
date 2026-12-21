@@ -33,7 +33,7 @@ sub.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'c
          '6000', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', str(w/'movie.mp4')], check=True)
 
 # Test doubles exist solely inside these internal Docker networks. Never install their CA on the host.
-mock_hosts = ['auth.trakt.tv', 'api.trakt.tv', 'graphql.anilist.co', 'myanimelist.net', 'api.myanimelist.net']
+mock_hosts = ['auth.trakt.tv', 'api.trakt.tv', 'graphql.anilist.co', 'myanimelist.net', 'api.myanimelist.net', 'seerr.pai.test']
 certificate(w/'mock', 'mock', mock_hosts)
 nets = {k: {'internal': True} for k in ['a', 'b', 'c', 'd', 'wan', 'control', 'controlc']}
 services = {
@@ -88,6 +88,7 @@ stream {
   api.trakt.tv tester:9443;
   auth.trakt.tv tester:9443;
   graphql.anilist.co tester:9443;
+  seerr.pai.test tester:9443;
   default 127.0.0.1:9;
  }
  server { listen 443; ssl_preread on; proxy_pass $site; proxy_timeout 20s; proxy_connect_timeout 3s; }
@@ -126,6 +127,9 @@ http {
                         'JELLYFIN_PERSONAL_SYNC_KEY':base64.b64encode(secrets.token_bytes(32)).decode()},
         'volumes':[f'./{s}/plugin:/config/plugins/PersonalAI_1.5.0.0', f'./{s}/keys:/config/data/personal-ai',
                    f'./{s}/media:/media:ro','./ca.crt:/trust/ca.crt:ro']}
+    if s == 'b':
+        services['jf-b']['environment'].update(JELLYFIN_PERSONAL_SEERR_URL='https://seerr.pai.test',
+                                               JELLYFIN_PERSONAL_SEERR_KEY='fixture-seerr')
     if s == 'd':
         services['jf-d']['volumes'] = ['./d/media:/media:ro']
         services['jf-d']['environment'] = {'DOTNET_PROCESSOR_COUNT':'2'}

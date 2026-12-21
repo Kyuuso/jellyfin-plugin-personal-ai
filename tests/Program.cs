@@ -181,6 +181,7 @@ try
     CompatChecks.Run(Check);
     LoadChecks.Run(Check);
     await ProviderChecks.Run(Check);
+    await SeerrChecks.Run(Check);
     Console.WriteLine($"{count} checks passed");
 }
 finally

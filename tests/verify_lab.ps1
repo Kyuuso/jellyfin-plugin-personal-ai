@@ -33,6 +33,7 @@ function Invoke-OfflinePhase([ValidateSet('b','c')] [string]$Site, [string]$Phas
     }
 }
 Invoke-LabPhase setup
+Invoke-LabPhase seerr
 Invoke-LabPhase run
 Invoke-LabPhase prepare
 Invoke-LabPhase services

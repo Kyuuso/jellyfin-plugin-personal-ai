@@ -2,7 +2,7 @@
 
 En esta [rama de desarrollo](docs/LOCAL-SYNC.md), el apartado del perfil se llama **Jellyfin Personal Sync & AI**. El catálogo y las instrucciones de instalación de la versión pública 1.5.0.0 mantienen los nombres **Personal AI** e **Integraciones de IA**. Las rutas `/AI` y el directorio de datos se conservan.
 
-La rama local de la 2.0 permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. Los proveedores externos se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de usarla en un entorno de prueba.
+La rama de desarrollo de la 2.0 permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. Los proveedores externos se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de usarla en un entorno de prueba.
 
 **Jellyfin 12.4 · .NET 10 · [Descargas](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases) · [English](README.en.md)**
 
@@ -32,6 +32,10 @@ Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada 
 4. Pulsa **Ocultar clave**. Si la pierdes, revócala y crea otra. **Revocar** impide futuras consultas, pero no borra los datos ya guardados por el agente.
 
 Se admiten hasta 10 claves por cuenta. Las cuentas limitadas a una lista de dispositivos no pueden crear ni usar claves de agente. Se comprueban el horario parental, la desactivación de la cuenta y las restricciones de acceso remoto en cada consulta.
+
+## Peticiones en Seerr · Rama de desarrollo
+
+El administrador puede [activar Seerr y consultar ejemplos para agentes](docs/SEERR.md). Cada usuario decide si una clave puede proponer peticiones para su revisión, enviarlas directamente o ambas cosas. Las dos opciones vienen desactivadas. Las claves actuales se mantienen sin cambios. El perfil y los agentes autorizados pueden consultar cuántas películas y temporadas le quedan a la cuenta vinculada en Seerr.
 
 ## En desarrollo local · Letterboxd
 

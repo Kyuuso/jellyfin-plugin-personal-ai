@@ -1,0 +1,190 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Jellyfin.Plugin.PersonalAI;
+
+internal static class SeerrChecks
+{
+    internal static async Task Run(Action<bool, string> check)
+    {
+        var root = Directory.CreateTempSubdirectory("jellyfin-seerr-").FullName;
+        try
+        {
+            var owner = Guid.NewGuid();
+            var other = Guid.NewGuid();
+            var keys = new AccessStore(Path.Combine(root, "keys.json"));
+            var old = JsonSerializer.Deserialize<Scopes>("""{"Library":true,"WritePlayed":true}""")!;
+            check(!old.CanRequest && !old.SendRequests && !old.ProposeRequests, "old keys have no request rights");
+            check(keys.TryIssue(owner, "proposer", new(ProposeRequests: true), out var p), "proposal-only key");
+            check(keys.TryIssue(owner, "sender", new(SendRequests: true), out var s), "send-only key");
+            var propose = keys.Lookup(p!.Key)!;
+            var send = keys.Lookup(s!.Key)!;
+            check(!propose.Permissions.Allows("Context") && !send.Permissions.CanPropose, "no implicit history or imports");
+            var stub = new FakeSeerr(owner);
+            SeerrHub Open(string url = "https://seerr.test/sub") =>
+                new(root, keys, url, "fixture", stub);
+            using var hub = Open();
+            using var insecure = Open("http://public.example");
+            check(!insecure.Enabled, "cleartext disabled");
+            check(new SeerrLimit(null, null, null, false).Allows(10), "Seerr unlimited account");
+            check(!new SeerrLimit(2, null, 7, false).Valid, "missing remaining for limited account fails closed");
+            check(!new SeerrLimit(5, 6, 7, false).Valid, "inconsistent quota response");
+            check(!new SeerrLimit(5, 1, 7, true).Allows(1), "upstream restriction wins");
+            try
+            {
+                JsonSerializer.Deserialize<SeerrInput>("""{"Type":"Movie","Title":"Dune","ignoreQuota":true}""");
+                check(false, "quota override is not accepted");
+            }
+            catch (JsonException) { check(true, "quota override rejected"); }
+            var film = new SeerrInput("Movie", Url: "https://www.imdb.com/title/tt1234567/?ref_=abc");
+            var show = new SeerrInput("Series", Url: "https://thetvdb.com/dereferrer/series/900", Seasons: [2]);
+            Task<SeerrResult> Act(Grant g, string action, SeerrInput i) => hub.Act(g, action, i, () => true, default);
+            Task<SeerrResult> Review(Guid id, bool confirm = true) => hub.Review(owner, id, confirm, () => true, default);
+            async Task Fails(Func<Task> op, string reason)
+            {
+                try { await op(); check(false, "expected " + reason); }
+                catch (SeerrFault f) { check(f.Code == reason, reason + " got " + f.Code); }
+            }
+
+            await Fails(() => Act(propose, "Send", film), "Forbidden");
+            await Fails(() => Act(send, "Propose", film), "Forbidden");
+            foreach (var bad in new[] {
+                film with { Url = "https://www.imdb.com.evil.example/title/tt1234567" },
+                film with { Url = "http://127.0.0.1/secret" }, film with { Url = "https://themoviedb.org/tv/42" },
+                film with { Seasons = [1] }, film with { ProviderIds = new() { ["Imdb"] = "tt9999999" } },
+                show with { Seasons = [0] }, show with { Seasons = [2,2] }, new("Movie", Year: 2000) })
+                await Fails(() => Act(send, "Send", bad), "InvalidInput");
+            check(stub.Calls == 0, "invalid and forbidden requests make no outbound calls");
+            stub.WrongUser = true;
+            await Fails(() => Act(send, "Send", film), "IdentityMismatch");
+            stub.WrongUser = false;
+            stub.NoLink = true;
+            await Fails(() => Act(send, "Send", film), "IdentityMismatch");
+            stub.NoLink = false;
+            stub.Unlinked = true;
+            await Fails(() => Act(propose, "Search", film), "NotLinked");
+            stub.Unlinked = false;
+            check((await Act(send, "Send", new("Movie", Title: "Dune"))).Status == "Ambiguous", "homonyms");
+            check((await Act(send, "Search", new("Movie", Title: " dune ", Year: 2021))).Match?.Tmdb == 42, "title and year");
+            check((await Act(send, "Send", film with { Year = 1984 })).Status == "Mismatch", "mismatched year");
+            check((await Act(send, "Send", film with { ProviderIds = new() { ["Tvdb"] = "5" } })).Status == "Mismatch", "contradictory providers");
+            check((await Act(send, "Send", show with { Seasons = [1] })).Status == "Unavailable", "existing season");
+            check((await Act(send, "Send", show with { Seasons = [3] })).Status == "InvalidSeasons", "unknown season");
+            check((await Act(send, "Send", show with { Seasons = null })).Status == "ChooseSeasons", "no implicit all");
+            check((await Act(send, "Send", show with { Url = "https://thetvdb.com/series/dune" })).Status == "ChooseMatch", "slug needs ID");
+            stub.MoviesLeft = 0;
+            var limited = await Act(send, "Send", film);
+            check(limited.Status == "QuotaExceeded" && limited.Quota?.Movie.Remaining == 0 && limited.Required == 1, "movie quota");
+            check((await Act(propose, "Propose", film)).Status == "QuotaExceeded", "out-of-quota proposal");
+            check((await Act(send, "Search", film)).Status == "Matched", "quota does not block search");
+            stub.MoviesLeft = 1;
+            var proposal = await Act(propose, "Propose", film);
+            var id = proposal.Item!.Id;
+            check(proposal.Status == "Pending" && stub.Posts == 0, "proposal does not submit");
+            check((await hub.List(other, default)).Length == 0, "private review");
+            await Fails(() => hub.Review(other, id, true, () => true, default), "NotFound");
+            check((await Act(send, "Send", new("Movie", Url: "https://www.themoviedb.org/movie/42-dune"))).Status == "Duplicate", "pending duplicate");
+            stub.Account = 11;
+            await Fails(() => Review(id), "IdentityMismatch");
+            stub.Account = 10;
+            stub.MoviesLeft = 0;
+            check((await Review(id)).Status == "QuotaExceeded" && (await hub.List(owner, default)).Single().Status == "Pending",
+                "recheck at confirmation and retain proposal");
+            stub.MoviesLeft = 1;
+            stub.Available = true;
+            check((await Review(id)).Status == "Unavailable" && stub.Posts == 0, "recheck before approving");
+            stub.Available = false;
+            var stale = (await Act(propose, "Propose", film)).Item!;
+            var file = Path.Combine(root, $"{owner:N}.json");
+            void AgeFirst(int days)
+            {
+                var saved = JsonSerializer.Deserialize<SeerrEntry[]>(File.ReadAllBytes(file))!;
+                saved[0] = saved[0] with { Item = saved[0].Item with { Created = DateTimeOffset.UtcNow.AddDays(-days) } };
+                File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(saved));
+            }
+            AgeFirst(8);
+            await Fails(() => Review(stale.Id), "NotPending");
+            check((await hub.List(owner, default))[0].Status == "Expired" && stub.Posts == 0, "expired proposal");
+            var next = (await Act(propose, "Propose", film)).Item!;
+            check((await Review(next.Id, false)).Status == "Rejected" && stub.Posts == 0, "reject");
+            var pending = (await Act(propose, "Propose", film)).Item!;
+            AgeFirst(2);
+            using var reopened = Open();
+            check((await reopened.Review(owner, pending.Id, true, () => true, default)).Item?.SeerrId == 88, "durable approval");
+            check((await Act(send, "Send", film)).Status == "Duplicate", "delay measured from submission");
+            await Fails(() => Review(pending.Id), "NotPending");
+            var sends = await Task.WhenAll(Act(send, "Send", show), Act(send, "Send", show));
+            check(stub.Posts == 2 && sends.Count(x => x.Status == "Submitted") == 1, "concurrent direct deduplication");
+            check(stub.LastBody == """{"mediaType":"tv","mediaId":73,"seasons":[2],"is4k":false}""", "only selected seasons under X-API-User");
+            var another = new SeerrInput("Movie", ProviderIds: new() { ["Tmdb"] = "55" });
+            stub.Timeout = true;
+            check((await Act(send, "Send", another)).Status == "Uncertain", "unknown delivery");
+            check((await reopened.Act(send, "Send", another, () => true, default)).Status == "Duplicate" && stub.Posts == 3, "no blind retry");
+            stub.Timeout = false;
+            var revoked = (await Act(propose, "Propose", another with { ProviderIds = new() { ["Tmdb"] = "56" } })).Item!;
+            keys.Revoke(owner, p.Id);
+            await Fails(() => Review(revoked.Id), "Revoked");
+            check(stub.Posts == 3 && !Directory.GetFiles(root).Any(f => File.ReadAllText(f).Contains("fixture")), "no secrets on disk");
+            var racing = new SeerrInput("Series", ProviderIds: new() { ["Tmdb"] = "74" }, Seasons: [1,2]);
+            stub.SeasonsLeft = 1;
+            var tooMany = await Act(send, "Send", racing);
+            check(tooMany.Status == "QuotaExceeded" && tooMany.Required == 2 && tooMany.Quota?.Tv.Remaining == 1
+                && stub.Posts == 3, "one slot per season, never truncate");
+            stub.SeasonsLeft = 2;
+            check((await Act(send, "Send", racing)).Status == "Uncertain", "Seerr accepted only some seasons");
+            check((await Act(send, "Send", racing)).Status == "Duplicate" && stub.Posts == 4, "partial submission not repeated");
+            var failed = racing with { ProviderIds = new() { ["Tmdb"] = "75" } };
+            check((await Act(send, "Send", failed)).Status == "Unavailable" && stub.Posts == 4, "Seerr counts failed requests as active");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class FakeSeerr(Guid owner) : HttpMessageHandler
+    {
+        public int Calls, Posts, Account = 10;
+        public int? MoviesLeft, SeasonsLeft;
+        public bool WrongUser, Unlinked, Available, Timeout, NoLink;
+        public string? LastBody;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
+        {
+            Calls++;
+            if (req.RequestUri!.Host != "seerr.test" || req.Headers.GetValues("X-Api-Key").Single() != "fixture")
+                throw new Exception("unexpected destination");
+            var path = req.RequestUri.PathAndQuery;
+            HttpResponseMessage Reply(object data, int code = 200) => new((HttpStatusCode)code) { Content = JsonContent.Create(data) };
+            if (path == $"/sub/api/v1/user/jellyfin/{owner:N}") return Reply(new { id = Account, jellyfinUserId = owner }, Unlinked ? 404 : 200);
+            if (req.Headers.GetValues("X-Api-User").Single() != Account.ToString()) throw new Exception("missing user");
+            if (path == "/sub/api/v1/auth/me") return Reply(new { id = WrongUser ? 1 : Account, jellyfinUserId = NoLink ? (Guid?)null : owner });
+            if (path == $"/sub/api/v1/user/{Account}/quota") return Reply(new {
+                movie = new { days = 7, limit = MoviesLeft.HasValue ? 2 : 0, remaining = MoviesLeft, restricted = MoviesLeft == 0 },
+                tv = new { days = 30, limit = SeasonsLeft.HasValue ? 4 : 0, remaining = SeasonsLeft, restricted = SeasonsLeft == 0 } });
+            if (path.StartsWith("/sub/api/v1/search?"))
+            {
+                var query = Uri.UnescapeDataString(path);
+                object dune = new { id = 42, mediaType = "movie", title = "Dune", releaseDate = "2021-09-10" };
+                object tv = new { id = 73, mediaType = "tv", name = "Dune", firstAirDate = "2000-01-01" };
+                object[] results = query.Contains("imdb:tt1234567") ? [dune] : query.Contains("tvdb:900") ? [tv] :
+                    [tv, dune, new { id = 43, mediaType = "movie", title = "Dune", releaseDate = "1984-12-01" }];
+                return Reply(new { totalPages = 1, results });
+            }
+            if (path.StartsWith("/sub/api/v1/movie/")) return Reply(new { id = int.Parse(path.Split('/').Last()), title = "Dune",
+                releaseDate = "2021-09-10", imdbId = "tt1234567", mediaInfo = new { status = Available ? 5 : 1 } });
+            if (path is "/sub/api/v1/tv/74" or "/sub/api/v1/tv/75") return Reply(new { id = int.Parse(path.Split('/').Last()),
+                name = "Other", seasons = new[] { new { seasonNumber = 1 }, new { seasonNumber = 2 } },
+                mediaInfo = path.EndsWith("74") ? null : new { status = 1, requests = new[] { new { status = 4,
+                    seasons = new[] { new { seasonNumber = 1 } } } } } });
+            if (path == "/sub/api/v1/tv/73") return Reply(new { id = 73, name = "Dune", firstAirDate = "2000-01-01",
+                externalIds = new { tvdbId = 900 }, seasons = new[] { new { seasonNumber = 1 }, new { seasonNumber = 2 } },
+                mediaInfo = new { status = 4, seasons = new[] { new { seasonNumber = 1, status = 5 } } } });
+            if (path == "/sub/api/v1/request" && req.Method == HttpMethod.Post)
+            {
+                Posts++;
+                LastBody = await req.Content!.ReadAsStringAsync(token);
+                if (Timeout) throw new TaskCanceledException();
+                return Reply(new { id = 88, status = 1, requestedBy = new { id = Account },
+                    seasons = LastBody.Contains("\"tv\"") ? new[] { new { seasonNumber = 2 } } : null }, 201);
+            }
+            throw new Exception("Unexpected API call " + path);
+        }
+    }
+}

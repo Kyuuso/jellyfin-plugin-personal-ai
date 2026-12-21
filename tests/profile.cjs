@@ -17,6 +17,9 @@ async function run() {
         getUrl: path => '/jellyfin/' + path };
     let status = 'Pending';
     let issued;
+    let seerr = true;
+    let ticket = 'Pending';
+    let quotaFull = true;
     let approved = false;
     let linked = false;
     let remote = false;
@@ -35,6 +38,16 @@ async function run() {
         const path = opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', '');
         let body;
         if (path === 'GET Keys') body = [];
+        else if (path === 'GET Requests/Quota') body = { Movie: { Limit: 5, Remaining: 2, Days: 7 }, Tv: { Limit: 0 } };
+        else if (path === 'GET Requests') body = { Enabled: seerr, Items: seerr ? [
+            { ...batch, Status: ticket, Media: { Type: 'Series', Tmdb: 12, Title: '<img src=x>', Year: 2011, Seasons: [2] } }
+        ] : [] };
+        else if (path === 'POST Requests/123/Confirm') {
+            if (quotaFull) body = { Status: 'QuotaExceeded', Required: 1,
+                Quota: { Movie: { Limit: 5, Remaining: 2, Days: 7 }, Tv: { Limit: 1, Remaining: 0, Days: 30 } } };
+            else ticket = 'Submitted';
+        }
+        else if (path === 'POST Requests/123/Reject') ticket = 'Rejected';
         else if (path === 'POST Keys') {
             issued = JSON.parse(opts.body);
             body = { Key: 'fixture' };
@@ -96,6 +109,26 @@ async function run() {
     const form = panel.querySelector('form');
     assert.equal(form.querySelectorAll('input:checked').length, 0);
     assert.ok(form.elements.WriteRatings);
+    assert.ok(form.elements.ProposeRequests && form.elements.SendRequests);
+    assert.ok(!panel.querySelector('.ai-request-options').hidden);
+    assert.equal(panel.querySelector('.ai-requests img'), null);
+    await click('Consultar cuota');
+    assert.match(panel.querySelector('.ai-requests').textContent, /Películas.*2 de 5.*7 días.*Temporadas.*sin límite/);
+    await click('Enviar a Seerr');
+    assert.equal(ticket, 'Pending');
+    approved = true;
+    await click('Enviar a Seerr');
+    assert.equal(ticket, 'Pending');
+    assert.match(panel.querySelector('.ai-request-feedback').textContent, /Cuota insuficiente/);
+    assert.match(panel.querySelector('.ai-quota-info').textContent, /Temporadas.*0 de 1.*30 días/);
+    quotaFull = false;
+    await click('Enviar a Seerr');
+    assert.equal(ticket, 'Submitted');
+    ticket = 'Pending';
+    await click('Actualizar peticiones');
+    await click('Rechazar petición');
+    assert.equal(ticket, 'Rejected');
+    approved = false;
     form.elements.agent.value = 'Demo';
     form.elements.WriteRatings.checked = true;
     form.requestSubmit();
@@ -105,6 +138,21 @@ async function run() {
     form.requestSubmit();
     await tick();
     assert.ok(issued.Permissions.WriteRatings && !issued.Permissions.WritePlayed);
+    assert.ok(!issued.Permissions.ProposeRequests && !issued.Permissions.SendRequests);
+    form.elements.agent.value = 'Peticiones';
+    form.elements.SendRequests.checked = true;
+    form.requestSubmit();
+    await tick();
+    assert.ok(!issued.Permissions.SendRequests);
+    approved = true;
+    form.requestSubmit();
+    await tick();
+    assert.ok(issued.Permissions.SendRequests && !issued.Permissions.ProposeRequests);
+    assert.match(panel.querySelector('.ai-key textarea').value, /POST .*Requests\/Search/);
+    approved = false;
+    seerr = false;
+    await click('Actualizar peticiones');
+    assert.ok(panel.querySelector('.ai-request-options').hidden && panel.querySelector('.ai-requests').hidden);
     assert.equal(panel.querySelector('img'), null);
     assert.ok(!find('Confirmar cambios'));
     await click('Revisar');

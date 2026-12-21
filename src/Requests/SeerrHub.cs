@@ -1,0 +1,189 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+namespace Jellyfin.Plugin.PersonalAI;
+
+internal sealed record SeerrItem(Guid Id, string Agent, DateTimeOffset Created, string Status, SeerrMatch Media, int? SeerrId = null);
+internal sealed record SeerrEntry(Guid KeyId, int Account, string Endpoint, SeerrItem Item, DateTimeOffset? SubmittedAt = null);
+
+public sealed class SeerrHub : IDisposable
+{
+    private readonly string _root;
+    private readonly AccessStore _keys;
+    private readonly SeerrApi? _api;
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _gates = new();
+    internal bool Enabled => _api != null;
+
+    internal SeerrHub(string root, AccessStore keys, string? url, string? key, HttpMessageHandler? handler = null, bool allowHttp = false)
+    {
+        _root = root;
+        _keys = keys;
+        if (Uri.TryCreate(url?.TrimEnd('/') + "/api/v1/", UriKind.Absolute, out var uri)
+            && (uri.Scheme == "https" || allowHttp && uri.Scheme == "http")
+            && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+            && !string.IsNullOrWhiteSpace(key) && !key.Any(char.IsControl))
+            _api = new(uri, key, handler);
+    }
+
+    private string FileName(Guid owner) => Path.Combine(_root, $"{owner:N}.json");
+    private SemaphoreSlim Gate(Guid owner) => _gates.GetOrAdd(owner, _ => new(1, 1));
+    private List<SeerrEntry> Read(Guid owner)
+    {
+        var path = FileName(owner);
+        if (!File.Exists(path)) return [];
+        var items = JsonSerializer.Deserialize<List<SeerrEntry>>(File.ReadAllBytes(path)) ?? throw new InvalidDataException();
+        var ids = _keys.List(owner).Where(k => k.Permissions.ProposeRequests).Select(k => k.Id).ToHashSet();
+        for (int i = 0; i < items.Count; i++)
+        {
+            var entry = items[i];
+            if (entry.Item.Status != "Pending") continue;
+            if (!ids.Contains(entry.KeyId)) items[i] = entry with { Item = entry.Item with { Status = "Revoked" } };
+            else if (entry.Item.Created < DateTimeOffset.UtcNow.AddDays(-7))
+                items[i] = entry with { Item = entry.Item with { Status = "Expired" } };
+        }
+        return items;
+    }
+
+    private void Save(Guid owner, List<SeerrEntry> entries, SeerrEntry entry)
+    {
+        entries.RemoveAll(e => e.Item.Id == entry.Item.Id);
+        entries.Insert(0, entry);
+        var closed = 0;
+        var keep = entries.Where(e => e.Item.Status is "Pending" or "Uncertain" || ++closed <= 30).ToArray();
+        Directory.CreateDirectory(_root);
+        var path = FileName(owner);
+        File.WriteAllBytes(path + ".tmp", JsonSerializer.SerializeToUtf8Bytes(keep));
+        File.Move(path + ".tmp", path, true);
+    }
+
+    internal async Task<SeerrItem[]> List(Guid owner, CancellationToken token)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(token);
+        try { return Read(owner).Select(e => e.Item).ToArray(); }
+        finally { gate.Release(); }
+    }
+
+    private void Check(Guid owner, Guid key, Func<bool> active)
+    {
+        if (!active() || !_keys.List(owner).Any(k => k.Id == key)) throw new SeerrFault(403, "Revoked");
+    }
+
+    private static bool Overlaps(SeerrMatch a, SeerrMatch b) => a.Type == b.Type && a.Tmdb == b.Tmdb
+        && (a.Type == "Movie" || a.Seasons.Intersect(b.Seasons).Any());
+
+    internal async Task<SeerrQuota> Quota(Guid owner, Func<bool> active, CancellationToken token)
+    {
+        if (_api == null) throw new SeerrFault(503, "Disabled");
+        var gate = Gate(owner);
+        if (!await gate.WaitAsync(TimeSpan.FromSeconds(5), token)) throw new SeerrFault(429, "Busy");
+        try
+        {
+            if (!active()) throw new SeerrFault(403, "Forbidden");
+            var quota = await _api.Quota(await _api.Identify(owner, token), token);
+            if (!active()) throw new SeerrFault(403, "Revoked");
+            return quota;
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<SeerrResult> Act(Grant grant, string action, SeerrInput input, Func<bool> active, CancellationToken token)
+    {
+        if (_api == null) throw new SeerrFault(503, "Disabled");
+        if (!(action switch
+        {
+            "Search" => grant.Permissions.CanRequest,
+            "Propose" => grant.Permissions.ProposeRequests,
+            "Send" => grant.Permissions.SendRequests,
+            _ => false
+        })) throw new SeerrFault(403, "Forbidden");
+        var query = input.Parse();
+        var owner = grant.Owner;
+        var gate = Gate(owner);
+        if (!await gate.WaitAsync(TimeSpan.FromSeconds(5), token)) throw new SeerrFault(429, "Busy");
+        try
+        {
+            Check(owner, grant.Info.Id, active);
+            var user = await _api.Identify(owner, token);
+            var result = await _api.Resolve(query, user, token);
+            Check(owner, grant.Info.Id, active);
+            if (action == "Search" || result.Status != "Matched" || result.Match is not { } media) return result;
+            var entries = Read(owner);
+            var now = DateTimeOffset.UtcNow;
+            if (entries.Any(e => e.Account == user && e.Endpoint == _api.Endpoint && Overlaps(e.Item.Media, media)
+                && (e.Item.Status is "Pending" or "Uncertain" || e.Item.Status == "Submitted"
+                    && (e.SubmittedAt ?? e.Item.Created) > now.AddHours(-1))))
+                return new("Duplicate", media);
+            if (entries.Count(e => e.Item.Status is "Pending" or "Uncertain") >= 10)
+                throw new SeerrFault(429, "ReviewRequired");
+            var entry = new SeerrEntry(grant.Info.Id, user, _api.Endpoint, new(Guid.NewGuid(), grant.Info.Name, now, "Pending", media));
+            if (action == "Send") return await Submit(owner, entries, entry, active, token);
+            var quota = await _api.Quota(user, token);
+            Check(owner, grant.Info.Id, active);
+            if (quota.Check(media) is { } blocked) return blocked;
+            Save(owner, entries, entry);
+            return new("Pending", Item: entry.Item);
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<SeerrResult> Review(Guid owner, Guid id, bool confirm, Func<bool> active, CancellationToken token)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(token);
+        try
+        {
+            var entries = Read(owner);
+            var entry = entries.SingleOrDefault(e => e.Item.Id == id) ?? throw new SeerrFault(404, "NotFound");
+            if (!active()) throw new SeerrFault(403, "Forbidden");
+            if (!confirm && entry.Item.Status is "Pending" or "Uncertain")
+                return Finish(owner, entries, entry, entry.Item.Status == "Pending" ? "Rejected" : "Dismissed");
+            if (entry.Item.Status == "Revoked") throw new SeerrFault(403, "Revoked");
+            if (entry.Item.Status != "Pending") throw new SeerrFault(409, "NotPending");
+            if (_api == null) throw new SeerrFault(503, "Disabled");
+            if (entry.Endpoint != _api.Endpoint || await _api.Identify(owner, token) != entry.Account)
+                throw new SeerrFault(409, "IdentityMismatch");
+            var media = entry.Item.Media;
+            var ids = new Dictionary<string, string> { ["Tmdb"] = media.Tmdb.ToString() };
+            if (media.Imdb != null) ids.Add("Imdb", media.Imdb);
+            if (media.Tvdb > 0) ids.Add("Tvdb", media.Tvdb.Value.ToString());
+            var query = new SeerrInput(media.Type, media.Title, media.Year, ProviderIds: ids,
+                Seasons: media.Type == "Series" ? media.Seasons : null).Parse();
+            var result = await _api.Resolve(query, entry.Account, token);
+            if (result.Status != "Matched") return Finish(owner, entries, entry, result.Status);
+            return await Submit(owner, entries, entry, active, token);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<SeerrResult> Submit(Guid owner, List<SeerrEntry> entries, SeerrEntry entry, Func<bool> active, CancellationToken token)
+    {
+        var quota = await _api!.Quota(entry.Account, token);
+        Check(owner, entry.KeyId, active);
+        if (quota.Check(entry.Item.Media) is { } blocked) return blocked;
+        token.ThrowIfCancellationRequested();
+        // Persist before the POST. A crash or lost response must never trigger a blind retry.
+        entry = entry with { Item = entry.Item with { Status = "Uncertain" } };
+        Save(owner, entries, entry);
+        try
+        {
+            var id = await _api.Submit(entry.Item.Media, entry.Account, token);
+            return Finish(owner, entries, entry with { SubmittedAt = DateTimeOffset.UtcNow }, "Submitted", id);
+        }
+        catch (SeerrFault f) when (f.Status < 500)
+        {
+            Finish(owner, entries, entry, f.Code);
+            throw;
+        }
+        catch (SeerrFault) { return new("Uncertain", Item: entry.Item); }
+    }
+
+    private SeerrResult Finish(Guid owner, List<SeerrEntry> entries, SeerrEntry entry, string status, int? id = null)
+    {
+        var item = entry.Item with { Status = status, SeerrId = id };
+        Save(owner, entries, entry with { Item = item });
+        return new(status, Item: item);
+    }
+
+    public void Dispose() => _api?.Dispose();
+}

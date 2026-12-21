@@ -33,6 +33,12 @@ public sealed class Services : IPluginServiceRegistrator
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "imports")));
         services.AddSingleton(provider => new SyncStore(Path.Combine(
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai")));
+        services.AddSingleton(provider => new SeerrHub(
+            Path.Combine(provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "requests"),
+            provider.GetRequiredService<AccessStore>(),
+            Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_URL"),
+            Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_KEY"),
+            allowHttp: bool.TryParse(Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_ALLOW_HTTP"), out var allow) && allow));
         services.AddSingleton<SyncLibrary>();
         services.AddSingleton<ProviderHub>();
         services.AddSingleton<CompatHub>();

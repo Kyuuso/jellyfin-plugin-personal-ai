@@ -102,6 +102,60 @@ def verify_transport():
     print("PASS - cleartext and legacy transport rejected", flush=True)
 
 
+def seerr_lab():
+    login()
+    assert not call("a", "/AI/Requests")["Enabled"]
+    call("a", "/AI/Keys", "POST", {"Name":"Disabled","Permissions":{"SendRequests":True}}, expect=(503,))
+    assert call("b", "/AI/Requests")["Enabled"]
+    issued = []
+    def issue(user, scope):
+        key = call(user, "/AI/Keys", "POST", {"Name":"Lab", "Permissions":{scope:True}})
+        issued.append((user, key["Id"]))
+        return key["Key"]
+    try:
+        old, p, s = issue("b","Library"), issue("b","ProposeRequests"), issue("b","SendRequests")
+        other = issue("b2","SendRequests")
+        film = dict(Type="Movie", Url="https://www.imdb.com/title/tt1160419/")
+        show = dict(Type="Series", ProviderIds={"Tmdb":"73"}, Seasons=[2])
+        def action(key, route, data=film, expect=(200,)):
+            return api("/AI/Requests/"+route, "POST", data, key=key, expect=expect)
+        action(old,"Search",expect=(403,))
+        action(s,"Propose",expect=(403,))
+        action(p,"Send",expect=(403,))
+        action(s,"Send",dict(film,userId=1),expect=(400,))
+        action(p,"Search?UserId=1",expect=(400,))
+        api("/AI/Context",key=p,expect=(403,))
+        api("/AI/Requests/Quota",key=old,expect=(403,))
+        api("/AI/Requests/Quota?UserId=1",key=p,expect=(400,))
+        assert api("/AI/Requests/Quota",key=p)["Movie"]["Remaining"] == 2
+        assert call("b","/AI/Requests/Quota")["Tv"]["Remaining"] == 1
+        assert action(s,"Send",dict(show,Seasons=[1,2]))["Status"] == "QuotaExceeded"
+        assert action(p,"Search")["Match"]["Tmdb"] == 42
+        assert action(s,"Send",dict(Type="Movie", Title="Dune"))["Status"] == "Ambiguous"
+        item = action(p,"Propose")["Item"]
+        path = "/AI/Requests/"+item["Id"]+"/Confirm"
+        assert item["Status"] == "Pending" and not call("b2","/AI/Requests")["Items"]
+        api(path,"POST",{},key=s,expect=(401,403))
+        api(path,"POST",{},token=tokens["b"],key=p,expect=(403,))
+        call("b2",path,"POST",{},expect=(404,))
+        result = call("b",path,"POST",{})
+        assert result["Status"] == "Submitted" and result["Item"]["SeerrId"] == 1242
+        call("b",path,"POST",{},expect=(409,))
+        assert action(s,"Send")["Status"] == "Duplicate"
+        assert action(other,"Send")["Item"]["SeerrId"] == 1342
+        pending = action(p, "Propose", show)["Item"]
+        call("b","/AI/Keys/"+issued[1][1],"DELETE")
+        issued.pop(1)
+        call("b","/AI/Requests/"+pending["Id"]+"/Confirm","POST",{},expect=(403,))
+        assert action(s,"Send",show)["Item"]["SeerrId"] == 1273
+        data = str(call("b","/AI/Requests"))
+        assert all(x not in data for x in ("private@example","fixture-seerr","seerr.pai.test","1342"))
+        print("PASS - Seerr TLS, two accounts, confirmation, revocation, strict inputs and direct requests", flush=True)
+    finally:
+        for user, key_id in issued:
+            call(user, "/AI/Keys/"+key_id, "DELETE", expect=(204,404))
+
+
 def run():
     login()
     verify_transport()
@@ -571,6 +625,8 @@ def outage(step):
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         run()
+    elif sys.argv[1] == "seerr":
+        seerr_lab()
     elif sys.argv[1] == "services":
         service_lab()
     elif sys.argv[1] == "plain":

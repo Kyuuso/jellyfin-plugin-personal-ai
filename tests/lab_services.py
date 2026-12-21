@@ -11,6 +11,45 @@ from pathlib import Path
 
 
 class Mock(http.server.BaseHTTPRequestHandler):
+    seerr_users = {}
+    tickets = set()
+
+    def seerr(self, body=None):
+        if self.headers.get("X-Api-Key") != "fixture-seerr":
+            return self.send({}, 401)
+        path = self.path.removeprefix('/api/v1/')
+        if path.startswith('user/jellyfin/'):
+            guid = path.split('/')[-1]
+            assert len(guid) == 32 and int(guid, 16)
+            user = self.seerr_users.setdefault(guid, 12 + len(self.seerr_users))
+            return self.send(dict(id=user, jellyfinUserId=guid, email='private@example.test'))
+        who = int(self.headers.get("X-Api-User", "1"))
+        if who not in self.seerr_users.values():
+            return self.send({}, 403)
+        if path == 'auth/me':
+            return self.send(dict(id=who, jellyfinUserId=next(k for k,v in self.seerr_users.items() if v == who)))
+        if path == f'user/{who}/quota':
+            return self.send(dict(movie=dict(days=7, limit=2, remaining=2, restricted=False),
+                                  tv=dict(days=30, limit=1, remaining=1, restricted=False)))
+        film = dict(id=42, mediaType='movie', title='Dune', releaseDate='2021-10-22')
+        if path.startswith('search?'):
+            term = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)['query'][0]
+            return self.send(dict(totalPages=1, results=[film] if term == 'imdb:tt1160419'
+                                  else [film, dict(film, id=43, releaseDate='1984-12-01')]))
+        if path == 'movie/42':
+            return self.send(dict(film, externalIds=dict(imdbId='tt1160419'), mediaInfo=None))
+        if path == 'tv/73':
+            return self.send(dict(id=73, name='Demo', seasons=[dict(seasonNumber=n,episodeCount=5) for n in (1,2)]))
+        if path == 'request':
+            assert body in [dict(mediaType='movie',mediaId=42,is4k=False), dict(mediaType='tv',mediaId=73,seasons=[2],is4k=False)]
+            ticket = (who,body['mediaId'])
+            if ticket in self.tickets:
+                return self.send({},409)
+            self.tickets.add(ticket)
+            return self.send(dict(id=who*100+body['mediaId'],status=1,requestedBy=dict(id=who),
+                                  seasons=[dict(seasonNumber=n) for n in body.get('seasons',[])]),201)
+        return self.send({},404)
+
     def log_message(self, *args):
         pass
 
@@ -23,6 +62,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        if self.path.startswith('/api/v1/'):
+            return self.seerr()
         if self.headers.get("Authorization") == "Bearer fixture-mal":
             if self.path.startswith('/v2/anime/52?'):
                 return self.send(dict(id=52,media_type="tv",num_episodes=12,my_list_status=dict(
@@ -61,6 +102,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
             self.rfile.readline()
         else:
             raw = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path.startswith('/api/v1/'):
+            return self.seerr(json.loads(raw))
         if self.path == '/v1/oauth2/token':
             fields = urllib.parse.parse_qs(raw.decode())
             if (fields.get('code') != ['lab-code'] or fields.get('client_id') != ['lab-mal'] or

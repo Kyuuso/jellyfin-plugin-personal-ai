@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.PersonalAI;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed partial class PersonalAIController(AccessStore store, ImportStore imports, IUserManager users, ILibraryManager library,
     IUserDataManager userData, INetworkManager network, ITVSeriesManager series,
-    IDbContextFactory<JellyfinDbContext> database) : ControllerBase
+    IDbContextFactory<JellyfinDbContext> database, SeerrHub seerr) : ControllerBase
 {
     [HttpGet("profile.js"), AllowAnonymous]
     public IActionResult Script() => File(typeof(Plugin).Assembly.GetManifestResourceStream(
@@ -30,6 +30,7 @@ public sealed partial class PersonalAIController(AccessStore store, ImportStore 
     public IActionResult CreateKey([FromBody] KeyRequest request)
     {
         if (AccessStore.Owner(User) is not { } id || ActiveOwner(id) == null) return StatusCode(403);
+        if (request.Permissions?.CanRequest == true && !seerr.Enabled) return StatusCode(503, new { Status = "Disabled" });
         return store.TryIssue(id, request.Name, request.Permissions, out var issued)
             ? Ok(issued) : BadRequest("Indica un nombre, al menos un permiso y un máximo de 10 claves.");
     }

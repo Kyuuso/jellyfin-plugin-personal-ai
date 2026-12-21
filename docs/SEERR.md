@@ -1,0 +1,100 @@
+# Peticiones de películas y series en Seerr
+
+Disponible en la rama de desarrollo de Jellyfin Personal Sync & AI. La versión 1.5.0.0 del catálogo no incluye estas rutas. Se verificaron la identidad y las cuotas con Jellyfin 12.4 y Seerr 3.5.2 en una red aislada. Para la búsqueda y la entrega de peticiones se usó un simulador HTTPS. Queda por probar el envío completo en una instalación con catálogo y servicios de descarga.
+
+## Para el administrador
+
+1. Vincula Seerr con el mismo servidor de Jellyfin. Importa los usuarios que podrán hacer peticiones o deja que entren primero en Seerr con su cuenta de Jellyfin. Revisa sus permisos de petición, límites y aprobación automática en Seerr.
+2. Configura estas variables de entorno en el contenedor de **Jellyfin**. Usa la URL base de Seerr, con su subruta si la tiene, sin añadir `/api/v1`. Usa un secreto privado para el valor de la clave de servidor de Seerr. El ejemplo de Compose lee ese valor de la variable `SEERR_API_KEY` del administrador.
+
+```yaml
+environment:
+  JELLYFIN_PERSONAL_SEERR_URL: "https://seerr.example.org"
+  JELLYFIN_PERSONAL_SEERR_KEY: "${SEERR_API_KEY}"
+```
+
+3. Aplica la configuración al recrear el contenedor de Jellyfin. Si falta la URL o la clave, las opciones se ocultan y no se pueden conceder permisos nuevos para Seerr. El certificado HTTPS debe ser de confianza. Solo si administras una red privada aislada y aceptas enviar la clave en claro, puedes habilitar HTTP con `JELLYFIN_PERSONAL_SEERR_ALLOW_HTTP=true`. No lo uses a través de Internet.
+4. Si hay un proxy, debe conservar `X-Api-Key` y `X-Api-User` en todas las rutas de Seerr. No registres esas cabeceras ni `X-AI-Key`. La clave de servidor de Seerr da acceso administrativo. Restringe el acceso al entorno y a las copias de seguridad.
+
+El plugin busca la cuenta por el identificador de Jellyfin en [la API de Seerr](https://github.com/seerr-team/seerr/blob/main/seerr-api.yml), mediante `GET /user/jellyfin/{id}`. Después utiliza [la cabecera de usuario de Seerr](https://github.com/seerr-team/seerr/blob/main/server/middleware/auth.ts) y comprueba la identidad en `/auth/me`. Si la cuenta no está vinculada o la identidad no coincide, se bloquea el envío. El agente no puede indicar el usuario de destino. No requiere Moonfin ni usa su sesión. La configuración, las propuestas y las peticiones quedan en esta instancia de Jellyfin.
+
+## Para el usuario
+
+En Jellyfin Web, abre **Perfil → Jellyfin Personal Sync & AI** y crea una clave para cada agente. Las claves anteriores conservan sus permisos. Puedes elegir uno de estos permisos o los dos, independientemente del acceso a tu historial y catálogo.
+
+| Permiso | Qué autoriza |
+| --- | --- |
+| `ProposeRequests` | Buscar y dejar una propuesta en tu perfil. Solo tu sesión de Jellyfin puede confirmarla o rechazarla. |
+| `SendRequests` | Buscar y pedir directamente en tu nombre. Puede gastar cuota e iniciar una descarga si Seerr la aprueba automáticamente. |
+
+Comparte solo la conexión generada con el agente por privado. Para probar, concede únicamente **Proponer peticiones**. En **Peticiones de películas y series**, comprueba el título, año, temporadas, agente y enlace a TMDB antes de pulsar **Enviar a Seerr**. Revocar una clave invalida sus propuestas pendientes. Las peticiones que ya llegaron a Seerr se gestionan allí.
+
+### Cuotas por cuenta
+
+Pulsa **Consultar cuota** para ver lo que queda del límite de películas y de temporadas. Los periodos pueden ser distintos. Por ejemplo, con una temporada disponible, pedir dos temporadas de la misma serie requiere esperar o elegir expresamente solo una.
+
+El plugin consulta a Seerr antes de guardar una propuesta, al confirmarla y en cada envío directo. Las propuestas no consumen ni reservan cuota. Si esta se agota antes de confirmar, la propuesta sigue pendiente hasta su caducidad. Seerr vuelve a aplicar sus propias reglas al recibir el envío, incluso si mientras tanto la cuenta ha gastado cuota en otra aplicación.
+
+## Para el agente
+
+Usa HTTPS, la cabecera `X-AI-Key` y un cuerpo JSON. No añadas identificadores de usuario ni claves a la URL. Sustituye la URL base por la del usuario, incluida su subruta. Ejemplo de búsqueda sin efectos en Seerr con la clave en la variable local `AI_KEY`.
+
+```bash
+curl -sS 'https://jellyfin.example.org/AI/Requests/Search' \
+  -H "X-AI-Key: $AI_KEY" -H 'Content-Type: application/json' \
+  -d '{"Type":"Movie","Title":"Dune","Year":2021}'
+```
+
+- **Consultar cuota** con `GET /AI/Requests/Quota` y la misma cabecera. Devuelve `Movie` para películas y `Tv` para temporadas. Usa `Remaining` y `Restricted` para decidir si cabe la selección. `Limit` es el máximo y `Days` la duración del periodo. Si Seerr no indica un límite y `Restricted` es falso, no hay tope. No calcules una fecha exacta de renovación a partir de `Days`.
+- **Buscar** con `POST /AI/Requests/Search`. Devuelve `Status` y, según el caso, `Match` o `Candidates`. Contrasta el título, año, tipo e identificadores con lo que pidió la persona.
+- **Proponer** con `POST /AI/Requests/Propose`. Usa la ficha confirmada. `Pending` significa que falta la decisión en Jellyfin Web.
+- **Enviar directamente** con `POST /AI/Requests/Send` si la clave lo permite y el usuario quiere el envío. `Submitted` y `Item.SeerrId` indican que Seerr recibió la petición. La aprobación y la descarga dependen de Seerr.
+
+Las tres rutas aceptan el mismo formato. Usa **un** objeto por llamada. Para series indica las temporadas concretas al proponer o enviar.
+
+```json
+{"Type":"Movie","Url":"https://www.imdb.com/title/tt1160419/"}
+```
+```json
+{"Type":"Movie","Url":"https://www.themoviedb.org/movie/438631-dune","Year":2021}
+```
+```json
+{"Type":"Series","Url":"https://thetvdb.com/dereferrer/series/81189","Seasons":[1]}
+```
+```json
+{"Type":"Series","ProviderIds":{"Tmdb":"1396","Tvdb":"81189"},"Seasons":[2,3]}
+```
+
+Se interpretan localmente los enlaces oficiales a fichas de IMDb, TMDB y TVDB. Los identificadores de `ProviderIds` son cadenas. Si incluyes varios, deben coincidir con la ficha. Para buscar por nombre se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay más páginas, elige la ficha explícitamente. Un enlace de TVDB que solo contiene un nombre sirve como pista de búsqueda.
+
+| Resultado | Acción |
+| --- | --- |
+| `Matched` | Verifica `Match.Url` y usa el identificador TMDB de esa ficha. |
+| `Ambiguous`, `ChooseMatch`, `Mismatch`, `NotFound` | Comprueba los candidatos con la persona. Solicita un enlace o un año si hay dudas. No elijas el primer resultado automáticamente. |
+| `ChooseSeasons`, `InvalidSeasons` | Revisa `Match.Seasons` y pide temporadas concretas. Se excluyen especiales y temporadas sin episodios. |
+| `Unavailable`, `Duplicate` | La selección ya está disponible, bloqueada, en trámite o coincide con otra petición. Revisa Seerr antes de cambiar la selección. |
+| `Uncertain` | Se perdió la confirmación o la respuesta no acredita todas las temporadas. No repitas el envío. El usuario debe revisar Seerr y archivar el aviso en su perfil. |
+| `Disabled`, `NotLinked`, `IdentityMismatch` | Revisa la configuración y la vinculación de la cuenta en Seerr. |
+| `Forbidden`, `Revoked`, `SeerrDenied` | Revisa los permisos de la clave, los de Seerr y la cuota. |
+| `QuotaExceeded` | `Required` indica el coste de la selección y `Quota` contiene los límites actuales. Espera o consulta al usuario antes de reducir la selección. |
+| `Busy`, `RateLimited`, `ReviewRequired` | Espera o pide al usuario que revise las peticiones pendientes. |
+
+Los fallos de permisos, vinculación o conexión pueden devolver HTTP 4xx o 5xx. Comprueba también `Status` cuando recibas HTTP 200. La disponibilidad procede de la información de Seerr, que puede ir por detrás de la biblioteca de Jellyfin. Se solicitan versiones estándar. No se envían automáticamente todas las temporadas ni se recorta una selección con temporadas ya disponibles.
+
+## Revisión y conservación
+
+Solo la sesión del titular puede consultar `GET /AI/Requests` o usar `POST /AI/Requests/{id}/Confirm` y `POST /AI/Requests/{id}/Reject`. Se vuelven a comprobar la identidad, la ficha, la disponibilidad y la clave antes del envío. Confirmar no admite cambios de título ni de cuenta.
+
+Se guardan hasta diez propuestas o envíos sin confirmar y los últimos treinta resultados por usuario en `DataPath/personal-ai/requests`. Las propuestas caducan a los siete días. Un envío sin respuesta se conserva hasta que el usuario compruebe el resultado y lo archive. Para detectar coincidencias se usan el tipo, el identificador TMDB y las temporadas en común. La protección local frente a duplicados complementa el control de Seerr.
+
+## Comprobación manual sin solicitar contenido
+
+1. En un entorno de prueba, vincula una cuenta normal de Jellyfin a Seerr. Configura dos películas cada siete días y una temporada cada treinta días, sin solicitudes previas.
+2. Desde el perfil pulsa **Consultar cuota**. Deberías ver dos películas y una temporada disponibles. Comprueba los mismos valores con una clave que solo permita proponer.
+
+```bash
+curl -sS 'https://jellyfin.example.org/AI/Requests/Quota' -H "X-AI-Key: $AI_KEY"
+```
+
+3. Prueba la consulta con una clave que solo tenga Catálogo. Debe devolver HTTP 403. La consulta de cuota nunca acepta un identificador de usuario.
+4. Para probar confirmaciones, accesos cruzados, caducidad, cortes y solicitudes parciales sin consumir cuota de nadie, sigue las [instrucciones del laboratorio aislado](LOCAL-SYNC.md#pruebas).

@@ -8,6 +8,10 @@ The local build includes per-link permissions, optional Trakt and AniList connec
 
 Give a recommendation agent a personal key for your own Jellyfin profile. Each agent can read only the categories you select. Optionally authorize proposals for changes you review and confirm in Jellyfin Web. No server API key or account password is required. The plugin does not contact an AI provider.
 
+## Seerr requests · Development branch
+
+Administrators can [configure Seerr and review API examples](docs/SEERR.md). Each user chooses whether an agent can propose requests for review, submit requests directly, or both. Both options default to off. Existing keys retain their original permissions. Requests use the linked user's Seerr account. The profile and authorized agents can check the remaining movie and season quotas.
+
 ## Server setup
 
 1. Use Jellyfin 12.4 with [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) enabled. The web profile hook was tested with version 3.0.3.0.

@@ -14,7 +14,9 @@
         AllRatings: 'Lista completa de mis valoraciones, incluso de títulos que figuran como no vistos',
         WriteRatings: 'Proponer notas, votos o quitar valoraciones',
         WriteFavorites: 'Proponer añadir o quitar favoritos',
-        WritePlayed: 'Proponer marcar películas y episodios como vistos o no vistos'
+        WritePlayed: 'Proponer marcar películas y episodios como vistos o no vistos',
+        ProposeRequests: 'Proponer peticiones para que yo las revise',
+        SendRequests: 'Enviar peticiones directamente a Seerr en mi nombre'
     };
     const t = (obj, key) => obj[key] ?? obj[key[0].toLowerCase() + key.slice(1)];
     const normalized = value => String(value || '').replaceAll('-', '').toLowerCase();
@@ -146,12 +148,25 @@
             <div class="ai-feedback" role="status" aria-live="polite"></div>
             <div class="ai-batches"></div>
           </div>
+          <div class="ai-imports ai-requests" hidden>
+            <strong>Peticiones de películas y series · Seerr</strong>
+            <button type="button" class="ai-request-reload">Actualizar peticiones</button>
+            <button type="button" class="ai-quota">Consultar cuota</button>
+            <small class="ai-quota-info" role="status"></small>
+            <small>Las propuestas caducan a los 7 días. Una petición enviada sigue las reglas de aprobación y los límites de Seerr.</small>
+            <div class="ai-request-feedback" role="status" aria-live="polite"></div>
+            <div class="ai-tickets"></div>
+          </div>
           <form>
             <label>Nombre del agente<input type="text" name="agent" maxlength="60" required autocomplete="off" placeholder="Ej. Sumomo"></label>
             <div class="ai-choices"></div>
             <div class="ai-proposals">
               <strong>Propuestas de cambios · Opcional</strong>
               <small>Requieren catálogo. El agente no puede confirmar ni deshacer cambios.</small>
+            </div>
+            <div class="ai-proposals ai-request-options" hidden>
+              <strong>Peticiones en Seerr · Opcional</strong>
+              <small>Ambos permisos permiten buscar en Seerr y consultar tu cuota de películas y temporadas. El envío directo puede consumir cuota e iniciar descargas sin pedirte confirmación.</small>
             </div>
             <button type="submit">Crear clave</button>
           </form>
@@ -183,7 +198,7 @@
             input.type = 'checkbox';
             input.name = key;
             label.append(input, text);
-            get(key.startsWith('Write') ? '.ai-proposals' : '.ai-choices').append(label);
+            get(key.endsWith('Requests') ? '.ai-request-options' : key.startsWith('Write') ? '.ai-proposals' : '.ai-choices').append(label);
         }
 
         async function request(method, suffix = '', body, section = 'Keys') {
@@ -198,6 +213,9 @@
                 },
                 body: body && JSON.stringify(body)
             });
+            if (!response.ok && section === 'Requests') throw Error(response.status === 403 ?
+                'Seerr ha denegado la petición o se revocó la clave. Comprueba los permisos y la cuota.' :
+                'Comprueba la conexión, la cuenta vinculada en Seerr y el estado de la petición.');
             if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
@@ -645,6 +663,80 @@
             diff('LastPlayed', 'Última reproducción', v => v ? new Date(v).toLocaleString() : 'sin fecha');
             return changes.join(' · ') || 'Sin cambios';
         }
+        const tickets = get('.ai-tickets'), ticketFeedback = get('.ai-request-feedback');
+        const quotaInfo = get('.ai-quota-info');
+        function showQuota(quota) {
+            const describe = (name, value) => {
+                const limit = t(value, 'Limit'), days = t(value, 'Days');
+                if (t(value, 'Restricted') && !limit) return name + ' · Sin cuota disponible';
+                if (!limit) return name + ' · sin límite';
+                return name + ' · quedan ' + t(value, 'Remaining') + ' de ' + limit +
+                    (days ? ' en ' + days + (days === 1 ? ' día' : ' días') : '');
+            };
+            quotaInfo.textContent = describe('Películas', t(quota, 'Movie')) + '  |  ' + describe('Temporadas', t(quota, 'Tv'));
+        }
+        get('.ai-quota').onclick = async event => {
+            const el = event.currentTarget;
+            el.disabled = true;
+            quotaInfo.textContent = ticketFeedback.textContent = '';
+            try {
+                const quota = await request('GET', '/Quota', null, 'Requests');
+                if (node.open && node.isConnected && normalized(client.getCurrentUserId()) === id) showQuota(quota);
+            } catch (error) { ticketFeedback.textContent = error.message; }
+            finally { el.disabled = false; }
+        };
+        const ticketStates = { Pending: 'Pendiente de tu confirmación', Rejected: 'Rechazada', Submitted: 'Enviada a Seerr',
+            Revoked: 'Clave revocada', Expired: 'Caducada', Unavailable: 'Ya disponible, solicitada o bloqueada',
+            Mismatch: 'La ficha ha cambiado', InvalidSeasons: 'Revisa las temporadas', SeerrDenied: 'Denegada por Seerr',
+            RateLimited: 'Límite de Seerr alcanzado', SeerrRejected: 'Rechazada por Seerr', Dismissed: 'Archivada',
+            Uncertain: 'Envío sin confirmar. Comprueba en Seerr si llegó antes de volver a pedirlo.' };
+        async function refreshRequests() {
+            const data = await request('GET', '', null, 'Requests');
+            if (!node.isConnected || !node.open || normalized(client.getCurrentUserId()) !== id) return;
+            const enabled = t(data, 'Enabled'), items = t(data, 'Items');
+            get('.ai-request-options').hidden = !enabled;
+            get('.ai-quota').hidden = !enabled;
+            quotaInfo.textContent = '';
+            get('.ai-requests').hidden = !enabled && !items.length;
+            if (!enabled) form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
+            tickets.replaceChildren();
+            if (!items.length) line(tickets, 'small', 'Sin peticiones.');
+            for (const item of items) {
+                const state = t(item, 'Status'), media = t(item, 'Media'), seasons = t(media, 'Seasons') || [];
+                const title = [t(media, 'Title'), t(media, 'Year'), seasons.length ? 'Temporadas ' + seasons.join(', ') : 'Película']
+                    .filter(Boolean).join(' · ');
+                const card = document.createElement('article');
+                tickets.append(card);
+                line(card, 'strong', title);
+                line(card, 'small', [t(item, 'Agent'), new Date(t(item, 'Created')).toLocaleString(), ticketStates[state] || state,
+                    t(item, 'SeerrId') && '#' + t(item, 'SeerrId')].filter(Boolean).join(' · '));
+                const tmdb = t(media, 'Tmdb');
+                if (Number.isSafeInteger(tmdb) && tmdb > 0) {
+                    const link = line(card, 'a', 'TMDB ' + tmdb);
+                    link.href = 'https://www.themoviedb.org/' + (t(media, 'Type') === 'Movie' ? 'movie/' : 'tv/') + tmdb;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                }
+                const review = async decision => {
+                    let result;
+                    try { result = await request('POST', '/' + t(item, 'Id') + '/' + decision, {}, 'Requests'); }
+                    finally { await refreshRequests(); }
+                    if (result && t(result, 'Status') === 'QuotaExceeded') {
+                        showQuota(t(result, 'Quota'));
+                        ticketFeedback.textContent = 'Cuota insuficiente. La propuesta sigue pendiente. Necesitas ' +
+                            t(result, 'Required') + (seasons.length ? ' de la cuota de temporadas.' : ' de la cuota de películas.');
+                    }
+                };
+                if (state === 'Pending' && enabled) button(card, 'Enviar a Seerr', async () => {
+                    if (confirm('¿Enviar a Seerr en tu nombre?\n' + title)) await review('Confirm');
+                }, ticketFeedback);
+                if (state === 'Pending') button(card, 'Rechazar petición', () => review('Reject'), ticketFeedback);
+                if (state === 'Uncertain') button(card, 'Archivar tras comprobar', async () => {
+                    if (confirm('¿Has comprobado en Seerr si llegó? Archivar permitirá volver a pedirlo.')) await review('Reject');
+                }, ticketFeedback);
+            }
+        }
+        get('.ai-request-reload').onclick = () => refreshRequests().catch(report);
         async function refreshImports() {
             const batches = await imports('GET');
             const area = get('.ai-batches');
@@ -719,6 +811,7 @@
                 list.append(row);
             }
             await refreshImports();
+            await refreshRequests().catch(report);
             await refreshSync();
         }
         node.ontoggle = () => {
@@ -727,6 +820,11 @@
             fileMessage.textContent = '';
             syncPanel.replaceChildren();
             status.textContent = '';
+            tickets.replaceChildren();
+            ticketFeedback.textContent = '';
+            quotaInfo.textContent = '';
+            get('.ai-request-options').hidden = get('.ai-requests').hidden = true;
+            form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
             if (node.open) refresh().catch(report);
         };
         get('.ai-done').onclick = clear;
@@ -756,6 +854,7 @@
                 status.textContent = 'Selecciona al menos un permiso.';
                 return;
             }
+            if (permissions.SendRequests && !confirm('¿Permitir que este agente envíe peticiones a Seerr sin tu confirmación? Puede consumir tu cuota e iniciar descargas.')) return;
             const submit = get('button[type=submit]');
             submit.disabled = true;
             try {
@@ -763,7 +862,16 @@
                 form.reset();
                 clear();
                 if (node.open && node.isConnected && normalized(client.getCurrentUserId()) === id) {
-                    secret.value = 'GET ' + new URL('Context', root).href + '\nX-AI-Key: ' + t(issued, 'Key');
+                    const endpoints = [];
+                    if (['History','Favorites','Progress','Stats','Library','AllRatings'].some(k => permissions[k]))
+                        endpoints.push('GET ' + new URL('Context', root).href);
+                    if (permissions.ProposeRequests || permissions.SendRequests) {
+                        endpoints.push('GET ' + new URL('Requests/Quota', root).href);
+                        endpoints.push('POST ' + new URL('Requests/Search', root).href + ' {"Type":"Movie","Title":"Dune","Year":2021}');
+                    }
+                    if (permissions.ProposeRequests) endpoints.push('POST ' + new URL('Requests/Propose', root).href);
+                    if (permissions.SendRequests) endpoints.push('POST ' + new URL('Requests/Send', root).href);
+                    secret.value = endpoints.join('\n') + '\nX-AI-Key: ' + t(issued, 'Key');
                     box.hidden = false;
                     secret.focus();
                     secret.select();

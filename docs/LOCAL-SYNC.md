@@ -124,9 +124,13 @@ En **Letterboxd → Importar o exportar CSV**, elige `ratings.csv` para notas o 
 
 **Descargar películas vistas** genera un archivo para el [importador de Letterboxd](https://letterboxd.com/importing-data/). Incluir las notas es opcional, con redondeo a enteros de 1 a 10. Revisa los títulos antes de aceptarlos en Letterboxd. El archivo queda en tu equipo. No hay acceso automático a la API de Letterboxd.
 
+### Peticiones de películas y series
+
+La [integración opcional con Seerr](SEERR.md) funciona por cuenta y por clave de agente. Las peticiones y la clave de servidor de Seerr se quedan en la instancia que las gestiona. Los enlaces entre servidores no habilitan esta función.
+
 ## Pruebas
 
-El laboratorio reproducible usa imágenes locales de Jellyfin 12.4, Nginx Alpine y Python 3.12 Slim, OpenSSL, FFmpeg y una compilación Release del plugin. Ejecuta los comandos en la raíz del proyecto. La configuración se crea una sola vez en `.work/cluster`. Todas las redes son internas. La autoridad de certificación temporal solo se monta dentro del laboratorio. El simulador de Trakt, AniList y MyAnimeList acepta exclusivamente los valores ficticios de las pruebas.
+El laboratorio reproducible usa imágenes locales de Jellyfin 12.4, Nginx Alpine y Python 3.12 Slim, OpenSSL, FFmpeg y una compilación Release del plugin. Ejecuta los comandos en la raíz del proyecto. La configuración se crea una sola vez en `.work/cluster`. Todas las redes son internas. La autoridad de certificación temporal solo se monta dentro del laboratorio. El simulador de Trakt, AniList, MyAnimeList y Seerr acepta exclusivamente los valores ficticios de las pruebas.
 
 ```powershell
 dotnet build src/Jellyfin.Plugin.PersonalAI.csproj -c Release -v q /clp:ErrorsOnly
@@ -138,6 +142,8 @@ docker compose -f .work/cluster/compose.json up -d --pull never
 & .\tests\verify_lab.ps1
 docker compose -f .work/cluster/compose.json down --volumes
 ```
+
+La fase `seerr` comprueba la conexión HTTPS a un simulador, el aislamiento de dos usuarios, la separación entre proponer y enviar, la confirmación del titular, las cuotas independientes de películas y temporadas, la revocación y el rechazo de identificadores de usuario en el cuerpo de la petición. Solo B tiene Seerr configurado.
 
 La suite `services` utiliza la implementación del plugin en las tres instancias. Verifica los sentidos de transferencia, las bibliotecas excluidas, la prohibición de reenvío en origen, la separación de cuentas, la confirmación y reversión de notas y el bloqueo de un lote cuando cambian los permisos. También prueba que importar un visto y editar después su nota no produce una reproducción nueva. A elige el destino que ofrece C a través de B y el proveedor simulado registra una única pausa al 50 %. Revocar la conexión corta los envíos externos. Las pruebas no acreditan el funcionamiento con cuentas reales ni la conectividad por Internet.
 
