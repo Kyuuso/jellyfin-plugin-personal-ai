@@ -15,6 +15,15 @@ internal static class CompatChecks
         c.Observe([first with { Position = 20000000000 }], false);
         var point = c.Points().Single();
         check(point.Origin == c.Node && point.Position == 20000000000 && point.Valid(), "remote playback observation");
+        check(point.Services == 0, "Quick Connect requires a separate grant for providers");
+        var relay = new LinkRules(Services: 7).Outbound(new([c.Node], [point], []), Guid.NewGuid(), services: 7);
+        check(relay.Points.Single().Services == 0, "a relay cannot grant services to Quick Connect activity");
+        var observed = c.Seen[id];
+        c.Seen[id] = observed with { Point = point with { Services = 3, Handled = 3, Confirmed = 3 } };
+        c.Rules = new(Services: 5);
+        check(c.Points().Single() is { Services: 1, Handled: 1, Confirmed: 1 }, "service grants and receipts intersect");
+        c.Rules = new();
+        c.Seen[id] = observed;
         c.Observe([first with { Position = 20000000000 }], false);
         check(c.Points().Single().Id == point.Id, "stable replay");
         c.Rules = new(Receive: 1);

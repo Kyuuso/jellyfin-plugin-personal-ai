@@ -91,6 +91,42 @@ internal static class ProviderFlow
                 if (node == account.Node || service.IncludeLinked) service.Starts.TryAdd(node, revision);
     }
 
+    // Resolve the complete title before filtering permissions or receipts. Stored
+    // decisions can supersede an event, but only the frame can authorize a write.
+    internal static SyncFrame Candidates(SyncAccount account, SyncFrame frame)
+    {
+        if (frame.Points.Length == 0) return frame;
+        var blocked = account.Conflicts.SelectMany(c => c.Options).SelectMany(p => p.Media.Keys()).ToHashSet();
+        var index = frame.Points.Concat(account.Local.Values).Concat(account.Applied.Values)
+            .DistinctBy(p => p.Id).SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
+        var visible = frame.Points.Select(p => p.Id).ToHashSet();
+        var seen = new HashSet<Guid>();
+        var visited = new HashSet<string>();
+        var winners = new List<ProgressPoint>();
+        foreach (var point in frame.Points)
+        {
+            if (!seen.Add(point.Id)) continue;
+            var group = new List<ProgressPoint> { point };
+            var ambiguous = false;
+            // Partial ID sets may bridge two incompatible editions or titles.
+            for (var i = 0; i < group.Count; i++)
+                foreach (var key in group[i].Media.Keys())
+                {
+                    if (!visited.Add(key)) continue;
+                    if (blocked.Contains(key)) ambiguous = true;
+                    foreach (var match in index[key])
+                    {
+                        if (!seen.Add(match.Id)) continue;
+                        if (!ambiguous && group.Any(p => !p.Media.Compatible(match.Media))) ambiguous = true;
+                        group.Add(match);
+                    }
+                }
+            if (!ambiguous && ProgressPoint.Heads(group) is [var head] && visible.Contains(head.Id))
+                winners.Add(head);
+        }
+        return frame with { Points = winners.ToArray() };
+    }
+
     // Only the server holding the authorization dispatches. A receipt can suppress a
     // duplicate downstream, but never names or grants access to a connector.
     internal static SyncFrame Mark(SyncAccount account, SyncFrame frame,
@@ -103,11 +139,13 @@ internal static class ProviderFlow
                     Confirmed = log.Deliveries.GetValueOrDefault(p.Id)?.State == "Confirmed" ? p.Confirmed | bit : p.Confirmed }
             ).ToArray() };
         }
+        SyncFrame? candidates = null;
         foreach (var provider in account.Providers)
         {
             var bit = provider.Provider;
             var eligible = ready(bit) && provider.Mask != 0
-                ? restrict(new(Exclude: provider.Exclude), frame).Points.Where(p => provider.Allowed(account.Node, p))
+                ? restrict(new(Exclude: provider.Exclude), candidates ??= Candidates(account, frame))
+                    .Points.Where(p => provider.Allowed(account.Node, p))
                     .Select(p => p.Id).ToHashSet() : [];
             frame = frame with { Points = frame.Points.Select(p =>
             {

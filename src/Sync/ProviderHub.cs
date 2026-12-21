@@ -182,12 +182,13 @@ internal sealed class ProviderHub : IDisposable
         {
             var snapshot = _store.Read(owner, a => a);
             if (snapshot.PolicyRevision != revision) return;
+            SyncFrame? candidates = null;
             foreach (var p in snapshot.Providers)
             {
                 var now = DateTimeOffset.UtcNow;
                 if (p.Mask == 0 || !Ready(p.Provider) || p.RetryAfter > now ||
                     (!manual && (p.Minutes == 0 || p.Next > now))) continue;
-                var filtered = restrict(new(Exclude: p.Exclude), frame);
+                var filtered = restrict(new(Exclude: p.Exclude), candidates ??= ProviderFlow.Candidates(snapshot, frame));
                 var previous = snapshot.PastDeliveries.GetValueOrDefault(p.Provider);
                 var jobs = filtered.Points.Where(q => previous?.Covers(q) != true && p.Allowed(snapshot.Node, q) &&
                     (!p.Deliveries.TryGetValue(q.Id, out var state) ||

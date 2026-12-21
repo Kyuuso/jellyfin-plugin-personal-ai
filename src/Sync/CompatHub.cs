@@ -62,7 +62,8 @@ internal sealed class CompatAccount
 
     internal IEnumerable<ProgressPoint> Points() => Seen.Values.Select(v => v.Point).OfType<ProgressPoint>()
         .Where(p => p.Origin == Node && (p.Category & Rules.Receive) != 0)
-        .Select(p => p with { MayForward = Rules.Forward });
+        .Select(p => p with { MayForward = p.MayForward && Rules.Forward,
+            Services = p.Services & Rules.Services, Handled = p.Handled & Rules.Services, Confirmed = p.Confirmed & Rules.Services });
 }
 
 internal sealed class CompatHub(SyncStore store) : IDisposable

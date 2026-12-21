@@ -86,7 +86,7 @@ Se interpretan localmente los enlaces oficiales a fichas de IMDb, TMDB y TVDB. L
 | `Uncertain` | Se perdió la confirmación o la respuesta no acredita todas las temporadas. No repitas el envío. El usuario debe revisar Seerr y archivar el aviso en su perfil. |
 | `Disabled`, `NotLinked`, `IdentityMismatch` | Revisa la configuración y la vinculación de la cuenta en Seerr. |
 | `Forbidden`, `Revoked`, `SeerrDenied` | Revisa los permisos de la clave, los de Seerr y la cuota. |
-| `QuotaExceeded` | `Required` indica el coste de la selección y `Quota` contiene los límites actuales. Espera o consulta al usuario antes de reducir la selección. |
+| `QuotaExceeded` | `Required` indica el coste de la selección y `Quota` contiene los límites actuales. Si se agota la cuota entre la validación y el envío de una propuesta, esta sigue pendiente. Cuando se recupere la cuota, el titular debe volver a confirmarla. No hay reenvío automático. Consulta al usuario antes de reducir la selección. |
 | `Busy`, `RateLimited`, `ReviewRequired` | Espera o pide al usuario que revise las peticiones pendientes. |
 
 Los fallos de permisos, vinculación o conexión pueden devolver HTTP 4xx o 5xx. Comprueba también `Status` cuando recibas HTTP 200. Seerr determina si la solicitud está permitida y puede ir por detrás del catálogo. La comprobación adicional lee los catálogos de Jellyfin autorizados en ese momento. Se solicitan versiones estándar. No se envían automáticamente todas las temporadas ni se recorta una selección con temporadas ya disponibles.

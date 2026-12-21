@@ -222,7 +222,7 @@
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
             if (section === 'Sync' && response.status === 429) throw Error('Espera tres segundos antes de volver a sincronizar.');
             if (section === 'Sync' && suffix === '/Review' && response.status === 409)
-                throw Error('Comprueba que has reconocido tu cuenta en el otro servidor y que la invitación sigue vigente.');
+                throw Error('Comprueba que has reconocido la cuenta en el otro servidor. Si la invitación caducó o los datos cambiaron, cancela el vínculo pendiente y crea otra invitación.');
             if (!response.ok && section === 'Sync') throw Error(response.status === 409
                 ? 'Código caducado o ya utilizado, servidor desconectado o datos modificados. Actualiza la vista previa con una invitación nueva.'
                 : 'No se pudo acceder a la sincronización. Comprueba los permisos y la conexión.');
@@ -517,7 +517,7 @@
                 });
             }
         }
-        async function refreshSync() {
+        async function refreshSync(message = '') {
             const info = await request('GET', '', null, 'Sync');
             syncPanel.replaceChildren();
             if (t(info,'RecoveryRequired')) {
@@ -529,19 +529,21 @@
             if (syncPanel.hidden) return;
             line(syncPanel, 'strong', 'Sincronización entre cuentas · ' + t(info, 'Name'));
             line(syncPanel, 'small', 'Solo para tus cuentas. Los servidores vinculados pueden reenviar tu progreso, incluso si no tienen el título. No compartas códigos ni uses claves de IA.');
-            const errors = line(syncPanel, 'div', '');
+            const errors = line(syncPanel, 'div', message);
             errors.setAttribute('role', 'status');
             const control = (parent, label, run) => button(parent, label, run, errors);
+            const confirmDraft = async id => {
+                try { await syncPost('Confirm', { Id: id }); }
+                catch (error) { return refreshSync(error.message); }
+                await refreshSync();
+            };
             const links = t(info, 'Links');
             const folders = t(info, 'Folders') || [];
             const activating = t(info,'Activating') || [];
             for (const draft of activating) {
                 const row = line(syncPanel,'article','Confirmación pendiente con ' + t(draft,'Peer') +
                     '. Se reintentará automáticamente hasta ' + new Date(t(draft,'Expires')).toLocaleTimeString() + '.');
-                control(row,'Reintentar confirmación',async () => {
-                    try { await syncPost('Confirm',{Id:t(draft,'Id')}); }
-                    finally { await refreshSync(); }
-                });
+                control(row,'Reintentar confirmación',() => confirmDraft(t(draft,'Id')));
                 control(row,'Cancelar vinculación pendiente',async () => {
                     await syncPost('Unlink',{Id:t(draft,'Id')}); await refreshSync();
                 });
@@ -575,6 +577,16 @@
             control(syncPanel, 'Actualizar conexiones', refreshSync);
             for (const conflict of t(info, 'Conflicts')) {
                 const row = line(syncPanel, 'article', 'Revisar · ' + t(conflict, 'Title'));
+                const local = t(conflict, 'Local');
+                if (local) {
+                    const seconds = Math.floor(t(local, 'Position') / 10000000);
+                    const state = t(local, 'Played') ? 'Visto' : Math.floor(seconds / 60) + ' min ' + (seconds % 60) + ' s';
+                    control(row, 'Conservar en este servidor · ' + state, async () => {
+                        if (!confirm('¿Conservar el estado local sin enviar este historial a otras cuentas?')) return;
+                        await syncPost('Resolve', { Item: t(conflict, 'Item'), Choice: '00000000-0000-0000-0000-000000000000', Version: t(conflict, 'Version') });
+                        await refreshSync();
+                    });
+                }
                 for (const option of t(conflict, 'Options')) {
                     const secs = Math.floor(t(option, 'Position') / 10000000);
                     const at = Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s';
@@ -587,12 +599,17 @@
                 }
             }
             const waiting = t(info, 'Waiting') || [];
+            const reviewed = t(info, 'Reviewed') || [];
+            const historyScope = mode => mode === 'Merge'
+                ? 'Se combinará el historial de las cuentas ya vinculadas y de las que se vinculen más adelante, según los permisos de cada vínculo. Los títulos vistos y el progreso previo pueden compartirse a través de servidores que no tengan esos títulos. Se excluyen los borrados anteriores.'
+                : 'Solo se compartirán cambios futuros.';
             for (const claim of t(info, 'Claims') || []) {
                 const name = t(claim, 'Claimant') + ' en ' + t(claim, 'Peer');
                 const row = line(syncPanel, 'article', 'Ha canjeado tu código · ' + name);
-                line(row, 'p', t(claim, 'Mode') === 'Merge' ? 'Autorizar la comparación de historiales' : 'Solo cambios futuros');
+                const scope = historyScope(t(claim, 'Mode'));
+                line(row, 'p', scope);
                 control(row, 'Reconozco esta cuenta', async () => {
-                    if (!confirm('¿Es tu cuenta ' + name + '? La otra cuenta podrá revisar el vínculo.')) return;
+                    if (!confirm('¿Reconoces tu cuenta ' + name + ' y autorizas el intercambio cuando confirmes el vínculo allí?\n' + scope)) return;
                     await syncPost('Approve', { Id: t(claim,'Id') });
                     await refreshSync();
                 });
@@ -601,13 +618,17 @@
                     await refreshSync();
                 });
             }
-            for (const draft of waiting) {
-                const row = line(syncPanel, 'article', 'En ' + t(draft, 'Peer') +
-                    ', pulsa Actualizar conexiones y reconoce tu cuenta. Después vuelve aquí.');
+            for (const draft of waiting.concat(reviewed)) {
+                const row = line(syncPanel, 'article', '');
+                const peer = t(draft, 'Peer');
+                const ready = 'Pendiente de confirmar con ' + peer + ' hasta ' + new Date(t(draft, 'Expires')).toLocaleTimeString() + '.';
+                const title = line(row, 'span', reviewed.includes(draft) ? ready :
+                    'En ' + peer + ', pulsa Actualizar conexiones y reconoce tu cuenta. Después vuelve aquí.');
+                line(row, 'p', historyScope(t(draft, 'Mode')));
                 const preview = line(row, 'div', '');
                 control(row, 'Vista previa', async () => {
-                    const plan = await syncPost('Review', { Id:t(draft, 'Id') });
                     preview.replaceChildren();
+                    const plan = await syncPost('Review', { Id:t(draft, 'Id') });
                     for (const result of t(plan, 'Counts')) {
                         line(preview, 'div', t(result, 'Server') + ' · ' + t(result, 'Changes') + ' cambios · ' +
                             t(result, 'Missing') + ' sin copia · ' + t(result, 'Conflicts') + ' conflictos · ' +
@@ -617,10 +638,11 @@
                         line(preview, 'p', 'Vista parcial. Vuelve a intentarlo cuando respondan ' + t(plan, 'Offline').join(', '));
                         return;
                     }
+                    title.textContent = ready;
                     control(preview, 'Confirmar y vincular', async () => {
-                        if (!confirm('¿Vincular las cuentas y compartir el progreso con la red indicada?')) return;
-                        try { await syncPost('Confirm', { Id: t(plan, 'Id') }); }
-                        finally { await refreshSync(); }
+                        if (!confirm('¿Vincular las cuentas y compartir el progreso con la red indicada?\n' + historyScope(t(plan, 'Mode')))) return;
+                        preview.replaceChildren();
+                        await confirmDraft(t(plan, 'Id'));
                     }).className = 'ai-approve';
                 });
                 control(row, 'Cancelar', async () => {
@@ -628,13 +650,15 @@
                     await refreshSync();
                 });
             }
-            const available = t(info, 'Peers').filter(peer => !links.concat(activating, waiting).some(l => t(l, 'Peer') === peer));
+            const available = t(info, 'Peers').filter(peer => !links.concat(activating, waiting, reviewed).some(l => t(l, 'Peer') === peer));
             if (!available.length) return;
             const peer = line(line(syncPanel, 'label', 'Otro servidor'), 'select', '');
             for (const name of available) line(peer, 'option', name).value = name;
             const mode = line(line(syncPanel, 'label', 'Alcance · elige la misma opción en ambos servidores'), 'select', '');
             line(mode, 'option', 'Solo desde ahora').value = 'Future';
             line(mode, 'option', 'Combinar el historial existente').value = 'Merge';
+            const scopeNote = line(syncPanel, 'small', historyScope(mode.value));
+            mode.onchange = () => { scopeNote.textContent = historyScope(mode.value); };
             const setup = fold(syncPanel, 'Permisos del nuevo vínculo', 'sync-invite');
             const getRules = linkPicker(setup, {}, folders);
             const hint = line(syncPanel, 'small', 'Crea el código aquí y úsalo en tu perfil del otro servidor. Si ya tienes un código, pégalo abajo.');

@@ -102,6 +102,32 @@ internal sealed record Taste(double? Rating, bool Favorite, bool Played, int Pla
 }
 
 internal sealed record ImportRow(Guid Id, string Type, string Title, string Identity, Taste Before, Taste After);
+
+internal static class ProviderImport
+{
+    internal static ILookup<Guid, (int Number, Guid Id)> Episodes(IEnumerable<Guid> candidates,
+        Func<Guid[], IEnumerable<(Guid Series, int Number, Guid Id)>> visible) =>
+        candidates.Chunk(500).SelectMany(visible)
+            // Two versions of one episode can fall in different visibility batches.
+            .GroupBy(e => (e.Series, e.Number)).Where(g => g.Count() == 1).Select(g => g.Single())
+            .OrderBy(e => e.Number).ToLookup(e => e.Series, e => (e.Number, e.Id));
+
+    internal static ImportRow[] Changes(List<(Guid Id, string Type, double? Rating)> items,
+        Func<ImportInput[], ImportRow[]> resolve, Func<Guid, bool> included)
+    {
+        // Check duplicate targets across the whole page before splitting the state reads.
+        var duplicates = items.CountBy(i => i.Id).Where(p => p.Value > 1).Select(p => p.Key).ToHashSet();
+        return items.Where(i => !duplicates.Contains(i.Id))
+            .Select(i => new ImportInput(i.Type, i.Id.ToString("N"), Played: i.Rating.HasValue ? null : true, Rating: i.Rating))
+            .Chunk(200).SelectMany(chunk =>
+            {
+                if (chunk.Any(i => !i.Valid(true))) throw new InvalidDataException();
+                return resolve(chunk);
+            })
+            .Where(r => r.Before != r.After && included(r.Id)).Take(200).ToArray();
+    }
+}
+
 internal sealed record ImportBatch(Guid Id, Guid KeyId, string Agent, string? Source, DateTimeOffset Created,
     int Skipped, ImportRow[] Rows, string Status = "Pending", int Attempted = 0, DateTimeOffset? Reviewed = null,
     Guid? ServiceAuthorization = null, bool OwnerFile = false)

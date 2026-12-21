@@ -29,6 +29,9 @@ class Mock(http.server.BaseHTTPRequestHandler):
         if path == 'auth/me':
             return self.send(dict(id=who, jellyfinUserId=next(k for k,v in self.seerr_users.items() if v == who)))
         if path == f'user/{who}/quota':
+            if Path('/tmp/quota-race').exists() and Path('/tmp/quota-race').read_text() == str(who):
+                return self.send(dict(movie=dict(days=7, limit=2, remaining=0, restricted=True),
+                                      tv=dict(days=30, limit=1, remaining=1, restricted=False)))
             return self.send(dict(movie=dict(days=7, limit=2, remaining=2, restricted=False),
                                   tv=dict(days=30, limit=1, remaining=1, restricted=False)))
         film = dict(id=42, mediaType='movie', title='Dune', releaseDate='2021-10-22')
@@ -43,6 +46,10 @@ class Mock(http.server.BaseHTTPRequestHandler):
         if path == 'tv/73':
             return self.send(dict(id=73, name='Demo', seasons=[dict(seasonNumber=n,episodeCount=5) for n in (1,2)]))
         if path == 'request':
+            race = Path('/tmp/quota-race')
+            if race.exists() and body.get('mediaId') == 42:
+                race.write_text(str(who) if not race.read_text() else 'retried')
+                return self.send({},403)
             if body.get('mediaId') in (86753,86754,67890):
                 with Path('/tmp/availability-posts').open('a') as log:
                     print(who, body['mediaId'], file=log)

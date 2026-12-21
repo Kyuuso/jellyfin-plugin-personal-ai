@@ -160,14 +160,27 @@ internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTim
     string? Claimant = null, bool Approved = false);
 internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
     DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null, bool Awaiting = false);
-internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options)
+internal sealed record LocalPlayback(bool Played, long Position, DateTimeOffset? At);
+internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options, LocalPlayback? Local = null)
 {
-    public string Version => string.Join("-", Options.Select(p => p.Id.ToString("N")).Order());
+    public string Version => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+        new { Item, Options = Options.Select(p => p.Id).Order(), Local })));
 }
 internal sealed record SyncAccount
 {
     public Guid Node { get; set; } = Guid.NewGuid();
     public long Revision { get; set; }
+    internal void KeepLocal(SyncConflict conflict, MediaKey media)
+    {
+        var state = conflict.Local ?? throw new InvalidOperationException("No local choice");
+        ObserveClocks(conflict.Options);
+        // Acknowledge the competing clocks privately. Only later playback may publish a successor.
+        var decision = ProgressPoint.New(Node, ++Revision, media, state.Position, state.Played,
+            state.At ?? DateTimeOffset.UnixEpoch, conflict.Options, historical: true);
+        Applied[conflict.Item] = decision with { MayForward = false, DecisionOrigin = Node, Services = 0 };
+        Local.Remove(conflict.Item);
+        Conflicts.RemoveAll(c => c.Item == conflict.Item);
+    }
     internal void ObserveClocks(IEnumerable<ProgressPoint> points)
     {
         foreach (var point in points)

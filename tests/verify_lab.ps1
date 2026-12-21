@@ -74,6 +74,7 @@ Invoke-LabPhase prepare
 Invoke-OfflinePhase c c_offline -Restart
 Invoke-LabPhase c_back
 Invoke-LabPhase later
+Invoke-LabPhase provider_order
 $requests = docker compose -f $compose logs --no-color gw-a gw-b gw-c | Select-String '/AI/Sync/Peer/\w+ 200 '
 if ($LASTEXITCODE -ne 0 -or !$requests -or ($requests | Where-Object { $_.Line -notmatch 'TLSv1.3 .* legacy:0 payload:WRAPPED' })) {
     throw 'Expected protected peer messages over TLS 1.3'

@@ -39,11 +39,15 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
             {
-                store.Expire();
+                store.Expire(stoppingToken, ex =>
+                    logger.LogWarning("Personal Sync deferred account cleanup ({Kind})", ex.GetType().Name));
                 foreach (var owner in store.Active())
                 {
-                    if (catalog.Owner(owner) is not { } user) continue;
-                    try { await Refresh(user, stoppingToken).ConfigureAwait(false); }
+                    stoppingToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        if (catalog.Owner(owner) is { } user) await Refresh(user, stoppingToken).ConfigureAwait(false);
+                    }
                     catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                     {
                         logger.LogWarning("Personal Sync deferred a refresh ({Kind})", ex.GetType().Name);
@@ -56,8 +60,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     private void Flush()
     {
-        try { store.Flush(); }
-        catch (Exception ex) { logger.LogWarning("Personal Sync could not flush playback ({Kind})", ex.GetType().Name); }
+        store.Flush(ex => logger.LogWarning("Personal Sync deferred a playback flush ({Kind})", ex.GetType().Name));
     }
 
     public override void Dispose()
@@ -180,7 +183,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return [];
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
-        var counts = new List<SyncPreview> { catalog.Inspect(user, account, incoming, false) };
+        var counts = new List<SyncPreview> { catalog.Inspect(user, account, incoming).Preview };
         foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)))
         {
             if (!walk.TryVisit(link.Other, out var path)) throw new InvalidOperationException("NetworkLimit");
@@ -237,14 +240,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var snapshot = store.Read(user.Id, a => a);
         if (snapshot.Links.Count == 0 && snapshot.Jellyfin.Count == 0 && snapshot.Providers.Count == 0) throw new InvalidOperationException("NoLinks");
         var frame = await Gather(user, [], false, ct);
-        var result = store.Update(user.Id, account =>
-        {
-            if (!account.Links.Select(l => l.Id).SequenceEqual(snapshot.Links.Select(l => l.Id))
-                || account.Node != snapshot.Node || account.PolicyRevision != snapshot.PolicyRevision || catalog.Owner(user.Id) == null)
-                throw new InvalidOperationException("Changed");
-            ProviderFlow.Observe(account, frame.Revisions);
-            return catalog.Inspect(user, account, frame, true);
-        });
+        ct.ThrowIfCancellationRequested();
+        var result = store.Reconcile(user.Id, snapshot, current => catalog.Apply(user, current, frame));
         if (snapshot.Providers.Count > 0)
             await providers.Dispatch(user.Id, frame, snapshot.PolicyRevision, manual,
                 (rules, data) => catalog.Restrict(user, rules, data), ct);
@@ -275,8 +272,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             Wanted: rules.Receive, Claimant: user.Username);
         var claim = await Call(peer, "Claim", wire, ct);
         if (claim.Expires == null || claim.Error != null) throw new InvalidOperationException("Unavailable");
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
         var waiting = new SyncDraft(wire.Link, peer, wire.Token, Guid.Empty, mode, "", "",
-            DateTimeOffset.UtcNow.AddMinutes(10), rules, Awaiting: true);
+            claim.Expires.Value < deadline ? claim.Expires.Value : deadline, rules, Awaiting: true);
         store.Update(user.Id, a =>
         {
             if (a.Node != node || a.Drafts.Any(d => d.Peer == peer && d.Prepared != null) || a.Links.Any(l => l.Peer == peer))
@@ -304,15 +302,15 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     internal async Task<object> Review(User user, Guid id, CancellationToken ct)
     {
         var account = store.Read(user.Id, a => a);
-        var waiting = account.Drafts.Single(d => d.Id == id && d.Awaiting && d.Expires > DateTimeOffset.UtcNow);
-        var (peer, mode, node, rules) = (waiting.Peer, waiting.Mode, account.Node, waiting.Rules ?? new());
-        var wire = new SyncWire(id, waiting.Token, node, MetadataOnly: mode == "Future", Wanted: rules.Receive);
+        var pending = account.Drafts.Single(d => d.Id == id && d.Prepared == null && d.Expires > DateTimeOffset.UtcNow);
+        var (peer, mode, node, rules) = (pending.Peer, pending.Mode, account.Node, pending.Rules ?? new());
+        var wire = new SyncWire(id, pending.Token, node, MetadataOnly: mode == "Future", Wanted: rules.Receive);
         var claim = await Call(peer, "Offer", wire, ct);
         var offer = claim.Offer ?? throw new InvalidOperationException(claim.Error ?? "Invalid");
         var local = Out(user, rules, node, await Gather(user, [], offer.Mode == "Future", ct), offer.Wanted);
         if (local.Offline.Length > 0 || offer.Frame.Offline.Length > 0)
             return new { Partial = true, Offline = local.Offline.Union(offer.Frame.Offline).ToArray(),
-                Counts = new[] { catalog.Inspect(user, account, In(user, rules, offer.Frame), false) } };
+                Counts = new[] { catalog.Inspect(user, account, In(user, rules, offer.Frame)).Preview } };
         if (offer.Node == node || offer.Mode != mode || local.Nodes.Union(offer.Frame.Nodes).Count() > 8)
             throw new InvalidOperationException("Invalid");
         var counts = await Compare(user, In(user, rules, offer.Frame), [], ct);
@@ -320,12 +318,18 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (remote.Counts == null) throw new InvalidOperationException("Offline");
         var stamp = local.Stamp() + offer.Frame.Stamp();
         var plan = counts.Concat(remote.Counts).Distinct().ToArray();
-        var draft = new SyncDraft(wire.Link, peer, wire.Token, offer.Node, offer.Mode, stamp, SyncPreview.Stamp(plan), waiting.Expires, rules, offer.Wanted);
+        var draft = pending with { Awaiting = false, Other = offer.Node, Stamp = stamp, Plan = SyncPreview.Stamp(plan), Wanted = offer.Wanted };
         store.Update(user.Id, a =>
         {
-            if (a.Node != node || a.PolicyRevision != account.PolicyRevision || a.Drafts.RemoveAll(d => d.Id == id && d.Awaiting) != 1)
+            var index = a.Drafts.FindIndex(d => d.Id == id && d.Prepared == null);
+            if (index < 0 || a.Node != node || a.PolicyRevision != account.PolicyRevision)
                 throw new InvalidOperationException("Changed");
-            a.Drafts.Add(draft);
+            var current = a.Drafts[index];
+            // Confirm uses the draft ID. A second tab must never replace the plan the first tab saw.
+            if (!current.Awaiting && (current.Stamp != draft.Stamp || current.Plan != draft.Plan
+                || current.Other != draft.Other || current.Wanted != draft.Wanted))
+                throw new InvalidOperationException("Changed");
+            if (current.Awaiting) a.Drafts[index] = draft;
             return true;
         });
         return new { draft.Id, draft.Mode, draft.Expires, Counts = plan.Select(c =>
@@ -360,7 +364,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         // Persist exactly the reviewed link before the remote side can commit it.
         store.Update(user.Id, a =>
         {
-            var index = a.Drafts.FindIndex(d => d.Id == id && d.Prepared == null && d.Stamp == draft.Stamp);
+            var index = a.Drafts.FindIndex(d => d.Id == id && d.Prepared == null && d.Stamp == draft.Stamp && d.Plan == draft.Plan);
             if (index < 0 || a.Node != account.Node || a.PolicyRevision != account.PolicyRevision ||
                 a.Links.Any(l => l.Peer == draft.Peer)) throw new InvalidOperationException("Changed");
             a.Drafts[index] = prepared;
@@ -404,10 +408,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     internal async Task<bool> Resolve(User user, Guid item, Guid choice, string version, CancellationToken ct)
     {
         var snapshot = store.Read(user.Id, a => a);
-        var links = snapshot.Links.Select(l => l.Id).ToArray();
         var frame = await Gather(user, [], false, ct);
-        return store.Update(user.Id, a => a.PolicyRevision == snapshot.PolicyRevision && links.SequenceEqual(a.Links.Select(l => l.Id))
-            && catalog.Resolve(user, a, item, choice, version, frame));
+        return store.Reconcile(user.Id, snapshot, current => catalog.Resolve(user, current, item, choice, version, frame));
     }
 
     internal async Task Disconnect(User user, Guid id, CancellationToken ct)

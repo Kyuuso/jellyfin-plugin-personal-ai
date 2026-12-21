@@ -239,8 +239,16 @@ def seerr_lab():
         api(path,"POST",{},key=s,expect=(401,403))
         api(path,"POST",{},token=tokens["b"],key=p,expect=(403,))
         call("b2",path,"POST",{},expect=(404,))
+        race = Path("/tmp/quota-race")
+        race.write_text("")
+        try:
+            assert call("b",path,"POST",{})["Status"] == "QuotaExceeded"
+            assert race.read_text() == "12" and call("b","/AI/Requests")["Items"][0]["Status"] == "Pending"
+        finally:
+            race.unlink(missing_ok=True)
         result = call("b",path,"POST",{})
         assert result["Status"] == "Submitted" and result["Item"]["SeerrId"] == 1242
+        print("PASS - quota race preserved the proposal and required a fresh confirmation", flush=True)
         call("b",path,"POST",{},expect=(409,))
         assert action(s,"Send")["Status"] == "Duplicate"
         assert action(other,"Send")["Item"]["SeerrId"] == 1342
@@ -280,19 +288,29 @@ def run():
     print("PASS - auth and administrator allowlist", flush=True)
     ab = preview("a", "b", "Merge")
     assert not status("a")["Links"]
+    refreshed = status("b")
+    draft, = refreshed["Reviewed"]
+    assert not refreshed["Waiting"] and not refreshed["Activating"]
+    assert set(draft) == {"Id", "Peer", "Mode", "Expires"} and draft["Peer"] == "A"
+    assert draft["Id"] == ab["Id"] and draft["Mode"] == "Merge" and draft["Expires"] == ab["Expires"]
+    assert not status("b2")["Reviewed"]
+    sync("b2", "Review", Id=ab["Id"], expect=(409,))
+    assert sync("b", "Review", Id=ab["Id"]) == ab
     sync("b", "Confirm", Id=ab["Id"])
-    assert status("b")["Pending"] == 1
+    assert status("b")["Pending"] == 1 and not status("b")["Reviewed"]
     bc = preview("b", "c", "Merge")
     print("merge preview", bc["Counts"], flush=True)
     assert next(row for row in bc["Counts"] if row["Server"] == "C")["Changes"] == 1
     assert read("c")["PlaybackPositionTicks"] == 0
     sync("c", "Unlink", Id=bc["Id"])
     sync("c", "Confirm", Id=bc["Id"], expect=(409,))
-    assert not status("c")["Links"]
+    assert not status("c")["Links"] and not status("c")["Reviewed"]
     bc = preview("b", "c", "Merge")
     update("a", 28600000000)
+    sync("c", "Review", Id=bc["Id"], expect=(409,))
     sync("c", "Confirm", Id=bc["Id"], expect=(409,))
     assert read("c")["PlaybackPositionTicks"] == 0
+    sync("c", "Unlink", Id=bc["Id"])
     update("a", 28520000000)
     bc = preview("b", "c", "Merge")
     sync("c", "Confirm", Id=bc["Id"])
@@ -329,6 +347,24 @@ def run():
     sync("c", "Now")
     assert read("c")["PlaybackPositionTicks"] == 0, "rating-only update must not reissue pre-link progress"
     print("PASS - no replay of older activity on a preference-only change", flush=True)
+    reset()
+    update("c", 0, True)
+    pair = preview("a", "c", "Future")
+    sync("c", "Confirm", Id=pair["Id"])
+    update("a", 26300000000)
+    sync("c", "Now")
+    local, = status("c")["Conflicts"]
+    assert local["Local"]["Played"] and not local["Options"]
+    preserve = dict(Item=local["Item"], Choice="00000000-0000-0000-0000-000000000000", Version=local["Version"])
+    update("a", 26400000000)
+    sync("c","Resolve",expect=(409,),**preserve)
+    sync("c","Now")
+    preserve["Version"] = status("c")["Conflicts"][0]["Version"]
+    sync("c","Resolve",**preserve)
+    for site in "cac": sync(site,"Now")
+    assert read("c")["Played"] and not status("c")["Conflicts"]
+    assert read("a")["PlaybackPositionTicks"] == 26400000000 and not read("a")["Played"]
+    print("PASS - stale choice rejected, pre-link watched state kept locally without re-export", flush=True)
     reset()
     ab = preview("a", "b", "Merge")
     sync("b", "Confirm", Id=ab["Id"])
@@ -515,6 +551,36 @@ def service_lab(resume=False):
     print("PASS - origin and destination suppress duplicate Trakt sends", flush=True)
 
 
+def provider_order_lab():
+    login()
+    reset()
+    if movies["b"]:
+        update("b",0)
+    rules = dict(Services=1)
+    for left,right in [("a","b"),("b","c")]:
+        draft = preview(left,right,"Future",Rules=rules)
+        sync(right,"Confirm",Id=draft["Id"])
+    ticket = sync("b","Services/Start",Provider=1)
+    time.sleep(ticket["Interval"] + 0.1)
+    assert sync("b","Services/Poll",Provider=1)["Connected"]
+    session = status("b")["Services"]["Connections"][0]["Session"]
+    sync("b","Services/Settings",Provider=1,Session=session,Mask=2,IncludeLinked=True,Minutes=0)
+    log = Path("/tmp/writes")
+    offset = len(log.read_text().splitlines())
+    # A's counter is larger than C's, but C continued watching from A's event.
+    for pct in range(5,11):
+        update("a",pct*600000000)
+    sync("c","Now")
+    assert read("c")["PlaybackPositionTicks"] == 6000000000
+    update("c",30000000000)
+    sync("b","Now")
+    sync("b","Now")
+    sent = [float(p) for p in log.read_text().splitlines()[offset:]]
+    assert sent == [50.0], sent
+    assert sync("b","Services/Disconnect",Provider=1,Session=session)["Revoked"]
+    print("PASS - A at 10%, C continues to 50%, B submits only 50% to Trakt across two polls",flush=True)
+
+
 def plain_lab():
     login()
     reset()
@@ -554,6 +620,18 @@ def plain_lab():
         assert not status("b")["Jellyfin"]["Links"][0].get("Error"), status("b")["Jellyfin"]["Links"][0].get("Error")
     session = connect("Merge")
     settings(0,15,False)
+    ticket = sync("b","Services/Start",Provider=1)
+    time.sleep(ticket["Interval"] + 0.1)
+    assert sync("b","Services/Poll",Provider=1)["Connected"]
+    auth = status("b")["Services"]["Connections"][0]["Session"]
+    sync("b","Services/Settings",Provider=1,Session=auth,Mask=2,IncludeLinked=True,Minutes=0)
+    before_writes = Path("/tmp/writes").read_text()
+    update("d",16500000000)
+    sync("b","Now")
+    assert status("b")["Jellyfin"]["Links"][0]["Received"] >= 1
+    assert Path("/tmp/writes").read_text() == before_writes
+    assert sync("b","Services/Disconnect",Provider=1,Session=auth)["Revoked"]
+    print("PASS - Quick Connect playback reached B and produced no Trakt POST", flush=True)
     with agent("b", Availability=True) as lookup:
         available = lookup("Availability", dict(Type="Movie", ProviderIds={"Tmdb":"67890"}))
         assert available["Status"] == "AvailableElsewhere" and sites(available)["D"]["Status"] == "Available", available
@@ -640,6 +718,10 @@ def anime_lab():
     ticket = post("c","Start",4)
     state = urllib.parse.parse_qs(urllib.parse.urlsplit(ticket["Url"]).query)["state"][0]
     post("c","Connect",4,Token="http://localhost:8765/callback?code=lab-code&state="+state)
+    imported = post("c","Import",4,Kind="Watched",Page=1)
+    assert imported["Matched"] == 1 and imported["Received"] == 1, imported
+    assert not call("c","/Items/"+episode["c"])["UserData"]["Played"]
+    print("PASS - batched MyAnimeList episode import found the visible episode for review", flush=True)
     for provider in [2,4]:post("c","Settings",provider,Mask=4,IncludeLinked=True,Minutes=0)
     rules=dict(Services=6,Availability=True)
     for left,right in [('a','b'),('b','c')]:
@@ -704,13 +786,16 @@ def activation(step):
 def outage(step):
     """Run each step from a separate process while the lab disconnects B's WAN gateway."""
     if step == "slow_c":
+        from concurrent.futures import ThreadPoolExecutor
         use("a")
         tokens["a"] = api("/Users/AuthenticateByName","POST",dict(Username="Testa",Pw=password),auth=fixture["client"])["AccessToken"]
         start = time.monotonic()
-        sync("a", "Now")
+        # A manual refresh can overlap the periodic one during an outage.
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda _: sync("a", "Now"), range(2)))
         elapsed = time.monotonic() - start
         assert elapsed < 14 and status("a")["Offline"] == ["C"], (elapsed, status("a")["Offline"])
-        print(f"PASS - stalled C, healthy B, partial result at A after {elapsed:.1f}s", flush=True)
+        print(f"PASS - two concurrent refreshes, stalled C, healthy B, partial results at A after {elapsed:.1f}s", flush=True)
         return
     login()
     if step == "prepare":
@@ -846,6 +931,8 @@ if __name__ == "__main__":
         service_lab(sys.argv[1] == "services_skew")
     elif sys.argv[1] == "plain":
         plain_lab()
+    elif sys.argv[1] == "provider_order":
+        provider_order_lab()
     elif sys.argv[1] == "anime":
         anime_lab()
     elif sys.argv[1] in ("activation","recover"):

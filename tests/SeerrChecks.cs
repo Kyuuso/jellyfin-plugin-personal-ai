@@ -141,6 +141,28 @@ internal static class SeerrChecks
             stub.MoviesLeft = 0;
             check((await Review(id)).Status == "QuotaExceeded" && (await hub.List(owner, default)).Single().Status == "Pending",
                 "recheck at confirmation and retain proposal");
+            var raceApi = new FakeSeerr(owner) { SeasonsLeft = 2, DenyPost = true };
+            using (var raceHub = new SeerrHub(Path.Combine(root, "quota-race"), keys, "https://seerr.test/sub", "fixture", raceApi))
+            {
+                var seasons = new SeerrInput("Series", ProviderIds: new() { ["Tmdb"] = "74" }, Seasons: [1, 2]);
+                var pendingId = (await raceHub.Act(propose, "Propose", seasons, () => true, default)).Item!.Id;
+                Task<SeerrResult> Confirm() => raceHub.Review(owner, pendingId, true, () => true, default);
+                raceApi.ConsumeSlot = true;
+                var denied = await Confirm();
+                check(denied is { Status: "QuotaExceeded", Required: 2, Quota.Tv.Remaining: 1 } && raceApi.Posts == 1
+                    && (await raceHub.List(owner, default)).Single() is { Status: "Pending" } retained && retained.Id == pendingId,
+                    "a quota race at submission retains the entire proposal without retry");
+                raceApi.SeasonsLeft = 2;
+                raceApi.ConsumeSlot = false;
+                await Fails(Confirm, "SeerrDenied");
+                check((await raceHub.List(owner, default)).Single().Status == "SeerrDenied" && raceApi.Posts == 2,
+                    "a genuine permission denial closes the proposal");
+                var deniedId = (await raceHub.Act(propose, "Propose", film, () => true, default)).Item!.Id;
+                raceApi.FailRecheck = true;
+                await Fails(() => raceHub.Review(owner, deniedId, true, () => true, default), "SeerrDenied");
+                check((await raceHub.List(owner, default))[0].Status == "SeerrDenied" && raceApi.Posts == 3,
+                    "an unavailable quota check cannot turn a definitive refusal into uncertain delivery");
+            }
             stub.MoviesLeft = 1;
             stub.Available = true;
             check((await Review(id)).Status == "Unavailable" && stub.Posts == 0, "recheck before approving");
@@ -195,6 +217,7 @@ internal static class SeerrChecks
         public int Calls, Posts, Account = 10;
         public int? MoviesLeft, SeasonsLeft;
         public bool WrongUser, Unlinked, Available, Timeout, NoLink;
+        public bool DenyPost, ConsumeSlot, FailRecheck, QuotaUnavailable;
         public string? LastBody;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
         {
@@ -206,6 +229,7 @@ internal static class SeerrChecks
             if (path == $"/sub/api/v1/user/jellyfin/{owner:N}") return Reply(new { id = Account, jellyfinUserId = owner }, Unlinked ? 404 : 200);
             if (req.Headers.GetValues("X-Api-User").Single() != Account.ToString()) throw new Exception("missing user");
             if (path == "/sub/api/v1/auth/me") return Reply(new { id = WrongUser ? 1 : Account, jellyfinUserId = NoLink ? (Guid?)null : owner });
+            if (path == $"/sub/api/v1/user/{Account}/quota" && QuotaUnavailable) return Reply(new { }, 503);
             if (path == $"/sub/api/v1/user/{Account}/quota") return Reply(new {
                 movie = new { days = 7, limit = MoviesLeft.HasValue ? 2 : 0, remaining = MoviesLeft, restricted = MoviesLeft == 0 },
                 tv = new { days = 30, limit = SeasonsLeft.HasValue ? 4 : 0, remaining = SeasonsLeft, restricted = SeasonsLeft == 0 } });
@@ -232,6 +256,9 @@ internal static class SeerrChecks
                 Posts++;
                 LastBody = await req.Content!.ReadAsStringAsync(token);
                 if (Timeout) throw new TaskCanceledException();
+                if (ConsumeSlot) SeasonsLeft--;
+                if (FailRecheck) QuotaUnavailable = true;
+                if (DenyPost) return Reply(new { }, 403);
                 return Reply(new { id = 88, status = 1, requestedBy = new { id = Account },
                     seasons = LastBody.Contains("\"tv\"") ? new[] { new { seasonNumber = 2 } } : null }, 201);
             }

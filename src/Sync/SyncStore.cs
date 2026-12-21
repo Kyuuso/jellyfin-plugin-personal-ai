@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,10 +9,13 @@ namespace Jellyfin.Plugin.PersonalAI.Sync;
 internal sealed class SyncStore
 {
     private readonly string _folder;
-    private readonly object _gate = new();
-    private readonly Dictionary<Guid, SyncAccount> _accounts = [];
+    // Published snapshots are never mutated. An owner's lock survives cleanup and re-linking.
+    private readonly ConcurrentDictionary<Guid, object> _gates = new();
+    private object Gate(Guid owner) => _gates.GetOrAdd(owner, static _ => new object());
+    private readonly ConcurrentDictionary<Guid, SyncAccount> _accounts = new();
     private readonly HashSet<Guid> _unavailable = [];
-    private readonly HashSet<Guid> _dirty = [];
+    private readonly ConcurrentDictionary<Guid, byte> _dirty = new();
+    private readonly ConcurrentDictionary<Guid, byte> _cleanup = new();
     internal bool Unavailable(Guid owner) => _unavailable.Contains(owner);
 
     internal SyncStore(string folder)
@@ -54,14 +58,14 @@ internal sealed class SyncStore
 
     internal Guid[] Active()
     {
-        lock (_gate) return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
+        return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
             || e.Value.Drafts.Any(d => d.Prepared != null) || e.Value.Providers.Any(p => p.Mask != 0 && p.Minutes > 0))
             .Select(e => e.Key).ToArray();
     }
 
     internal void RecordImport(Guid owner, Guid item, Taste state)
     {
-        lock (_gate)
+        lock (Gate(owner))
         {
             if (!_accounts.ContainsKey(owner)) return;
             Update(owner, a =>
@@ -77,51 +81,83 @@ internal sealed class SyncStore
 
     internal Guid? Find(Func<SyncAccount, bool> predicate)
     {
-        lock (_gate)
-            foreach (var (id, account) in _accounts)
-                if (predicate(account)) return id;
+        foreach (var (id, account) in _accounts)
+            if (predicate(account)) return id;
         return null;
     }
 
     internal void Cleanup(Guid owner)
     {
-        lock (_gate)
+        lock (Gate(owner))
         {
+            _cleanup.TryRemove(owner, out _);
             if (!_accounts.TryGetValue(owner, out var a) || a.Links.Count != 0 || a.Jellyfin.Count != 0 || a.Providers.Count != 0
                 || a.Invites.Any(i => i.Expires > DateTimeOffset.UtcNow)
                 || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
-            File.Delete(Path.Combine(_folder, owner.ToString("N") + ".json"));
-            _accounts.Remove(owner);
-            _dirty.Remove(owner);
+            try { File.Delete(Path.Combine(_folder, owner.ToString("N") + ".json")); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _cleanup[owner] = 0;
+                throw;
+            }
+            _accounts.TryRemove(owner, out _);
+            _dirty.TryRemove(owner, out _);
         }
     }
 
-    internal void Expire()
+    internal void Expire(CancellationToken ct = default, Action<Exception>? warn = null)
     {
-        lock (_gate)
+        foreach (var (owner, a) in _accounts)
         {
-            foreach (var owner in _accounts.Keys.ToArray())
+            ct.ThrowIfCancellationRequested();
+            var now = DateTimeOffset.UtcNow;
+            var expired = a.Invites.Any(i => i.Expires <= now) || a.Drafts.Any(d => d.Expires <= now);
+            if (!expired && !_cleanup.ContainsKey(owner)) continue;
+            try
             {
-                var a = _accounts[owner];
-                if (!a.Invites.Any(i => i.Expires <= DateTimeOffset.UtcNow)
-                    && !a.Drafts.Any(d => d.Expires <= DateTimeOffset.UtcNow)) continue;
-                Update(owner, _ => true);
-                Cleanup(owner);
+                lock (Gate(owner))
+                {
+                    if (!ReferenceEquals(_accounts.GetValueOrDefault(owner), a)) continue;
+                    if (expired) Update(owner, _ => true);
+                    Cleanup(owner);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                warn?.Invoke(ex);
             }
         }
     }
 
     internal T Read<T>(Guid owner, Func<SyncAccount, T> action)
     {
-        lock (_gate) return action(_accounts.GetValueOrDefault(owner) ?? new SyncAccount());
+        return action(_accounts.GetValueOrDefault(owner) ?? new SyncAccount());
     }
 
-    internal T Update<T>(Guid owner, Func<SyncAccount, T> action)
+    private sealed class StaleSnapshot() : InvalidOperationException("Changed");
+
+    // A concurrent poll can replace the snapshot without invalidating the gathered frame.
+    // Only the pre-commit guard can request another scan, before any Jellyfin writes.
+    internal T Reconcile<T>(Guid owner, SyncAccount source, Func<SyncAccount, T> apply)
     {
-        lock (_gate)
+        for (var attempt = 0; ; attempt++)
+        {
+            if (!_accounts.TryGetValue(owner, out var current) || current.Node != source.Node ||
+                current.Revision != source.Revision || current.PolicyRevision != source.PolicyRevision ||
+                !current.Links.Select(l => l.Id).SequenceEqual(source.Links.Select(l => l.Id)))
+                throw new InvalidOperationException("Changed");
+            try { return apply(current); }
+            catch (StaleSnapshot) when (attempt < 2) { }
+        }
+    }
+
+    internal T Update<T>(Guid owner, Func<SyncAccount, T> action, SyncAccount? expected = null)
+    {
+        lock (Gate(owner))
         {
             if (Unavailable(owner)) throw new InvalidOperationException("Account data unavailable");
             var before = _accounts.GetValueOrDefault(owner);
+            if (expected != null && !ReferenceEquals(before, expected)) throw new StaleSnapshot();
             var original = before == null ? null : JsonSerializer.SerializeToUtf8Bytes(before);
             var account = original == null ? new SyncAccount() : JsonSerializer.Deserialize<SyncAccount>(original)!;
             account.Invites.RemoveAll(i => i.Expires <= DateTimeOffset.UtcNow);
@@ -132,7 +168,7 @@ internal sealed class SyncStore
             account.LastSync = before?.LastSync;
             var bytes = JsonSerializer.SerializeToUtf8Bytes(account);
             account.LastSync = last;
-            if (original == null || !original.AsSpan().SequenceEqual(bytes) || _dirty.Contains(owner))
+            if (original == null || !original.AsSpan().SequenceEqual(bytes) || _dirty.ContainsKey(owner))
                 Persist(owner, last == before?.LastSync ? bytes : JsonSerializer.SerializeToUtf8Bytes(account));
             _accounts[owner] = account;
             return result;
@@ -142,22 +178,32 @@ internal sealed class SyncStore
     // Playback ticks touch only these collections. Readers keep an immutable snapshot.
     internal void Progress(Guid owner, Func<SyncAccount, bool> track)
     {
-        lock (_gate)
+        lock (Gate(owner))
         {
             if (!_accounts.TryGetValue(owner, out var a)) return;
             var next = a with { Local = new(a.Local), Applied = new(a.Applied), Baseline = new(a.Baseline),
                 Imported = new(a.Imported), Conflicts = new(a.Conflicts) };
             if (!track(next)) return;
             _accounts[owner] = next;
-            _dirty.Add(owner);
+            _dirty[owner] = 0;
         }
     }
 
-    internal void Flush()
+    internal void Flush(Action<Exception>? warn = null)
     {
-        lock (_gate)
-            foreach (var owner in _dirty.ToArray())
-                Persist(owner, JsonSerializer.SerializeToUtf8Bytes(_accounts[owner]));
+        foreach (var owner in _dirty.Keys)
+        {
+            try
+            {
+                lock (Gate(owner))
+                    if (_dirty.ContainsKey(owner) && _accounts.TryGetValue(owner, out var a))
+                        Persist(owner, JsonSerializer.SerializeToUtf8Bytes(a));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                warn?.Invoke(ex);
+            }
+        }
     }
 
     private void Persist(Guid owner, byte[] bytes)
@@ -166,12 +212,12 @@ internal sealed class SyncStore
         var file = Path.Combine(_folder, owner.ToString("N") + ".json");
         File.WriteAllBytes(file + ".tmp", bytes);
         File.Move(file + ".tmp", file, true);
-        _dirty.Remove(owner);
+        _dirty.TryRemove(owner, out _);
     }
 
     internal (Guid Node, string Peer, string Token, string Operation)? Revoke(Guid owner, Guid id)
     {
-        lock (_gate)
+        lock (Gate(owner))
         {
             if (!_accounts.TryGetValue(owner, out var a)) return null;
             if (a.Links.FirstOrDefault(l => l.Id == id) is { } link)

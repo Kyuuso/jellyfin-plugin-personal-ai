@@ -23,13 +23,16 @@ async function run() {
     let elsewhere = false;
     let approved = false;
     let linked = false;
-    let waiting = false, recognized = false;
+    let keepLocal = true;
+    let waiting = false, recognized = false, reviewed = false, stale = false;
+    const draft = {Peer:'B',Id:'456',Mode:'Merge',Expires:new Date(Date.now()+300000).toISOString()};
+    let prompt;
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
     let options;
     let csv;
-    window.confirm = () => approved;
+    window.confirm = message => { prompt = message; return approved; };
     const before = { Favorite: true, Played: true, Rating: 8, Position: 0, PlayCount: 2 };
     const after = { Favorite: false, Played: false, Rating: 0, Position: 0, PlayCount: 0 };
     const batch = { Id: '123', Source: '<img src=x>', Agent: 'Agent', Created: new Date().toISOString(),
@@ -65,14 +68,21 @@ async function run() {
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
-            Waiting: waiting ? [{Peer:'B',Id:'456'}] : [],
+            Waiting: waiting ? [draft] : [],
+            Reviewed: reviewed ? [draft] : [],
             Claims: waiting && !recognized ? [{Id:'456', Peer:'B', Claimant:'Manuel <img src=x>',Mode:'Merge'}] : [],
             Jellyfin:{Servers:['D'],Links:remote ? [{Server:'D',Session:'session-1',Name:'Other <img src=x>',Mode:'Future',
                 Rules:remoteRules,Sent:0,Received:0,Conflicts:0}] : []},
             Folders: [{Id:'folder',Name:'Movies <img src=x>'}],
             Services:{Mal:true,Trakt:true,AniList:'123', Connections:[{Provider:1,Session:'trakt-1',Name:'Tester',Mask:0,Minutes:15,
                 Ready:true,IncludeLinked:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}]},
-            Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Conflicts: [], Offline: [], Pending: 0 };
+            Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Offline: [], Pending: 0,
+            Conflicts: linked && keepLocal ? [{ Item:'movie', Title:'Film', Version:'snapshot',
+                Local:{Played:true,Position:0}, Options:[] }] : [] };
+        else if (path === 'POST Sync/Resolve') {
+            assert.deepEqual(JSON.parse(opts.body), { Item:'movie', Choice:'00000000-0000-0000-0000-000000000000', Version:'snapshot' });
+            keepLocal = false;
+        }
         else if (path === 'POST Sync/Jellyfin/Start') {
             assert.deepEqual(JSON.parse(opts.body), {Server:'D',Mode:'Future'});
             body = {Code:'456789'};
@@ -100,10 +110,19 @@ async function run() {
         }
         else if (path === 'POST Sync/Preview') { waiting = true; body = {Id:'456',AwaitingApproval:true}; }
         else if (path === 'POST Sync/Approve') recognized = true;
-        else if (path === 'POST Sync/Review' && recognized) body = { Id: '456', Mode: 'Merge', Counts: [
-            { Server: 'B', Changes: 1, Missing: 0, Conflicts: 0, Ambiguous: 0 }] };
-        else if (path === 'POST Sync/Confirm') { waiting=false; linked=true; }
-        else if (path === 'POST Sync/Unlink') linked = false;
+        else if (path === 'POST Sync/Review' && recognized) {
+            assert.deepEqual(JSON.parse(opts.body), {Id:'456'});
+            if (stale) return {ok:false,status:409};
+            waiting = false;
+            reviewed = true;
+            body = { Id: '456', Mode: 'Merge', Counts: [
+                { Server: 'B', Changes: 1, Missing: 0, Conflicts: 0, Ambiguous: 0 }] };
+        }
+        else if (path === 'POST Sync/Confirm') {
+            if (stale) return {ok:false,status:409};
+            reviewed=false; linked=true;
+        }
+        else if (path === 'POST Sync/Unlink') linked = reviewed = recognized = waiting = false;
         else throw Error(path);
         return { ok: true, status: body ? 200 : 204, json: () => body };
     };
@@ -220,6 +239,17 @@ async function run() {
     assert.ok(!JSON.stringify(csv).includes('private') && !csv.Items[0].Played);
     assert.equal(panel.querySelector('.sync-invite .sync-direction').value, 'both');
     panel.querySelector('.sync-invite .sync-direction').value = 'in';
+    const syncPanel = panel.querySelector('.sync-panel');
+    const mergeNotice = /historial.*vinculen más adelante.*permisos/i;
+    const selectMerge = () => {
+        const scope = syncPanel.querySelector(':scope > label > select option[value="Merge"]').parentElement;
+        assert.equal(scope.value,'Future');
+        assert.doesNotMatch(syncPanel.textContent, mergeNotice);
+        scope.value = 'Merge';
+        scope.dispatchEvent(new window.Event('change'));
+        assert.match(syncPanel.textContent, mergeNotice);
+    };
+    selectMerge();
     await click('Crear invitación');
     assert.equal(rules.Send, 0);
     assert.equal(rules.Receive, 15);
@@ -230,10 +260,37 @@ async function run() {
     await click('Canjear invitación');
     assert.ok(!find('Confirmar y vincular') && panel.textContent.includes('Manuel <img src=x>') && !panel.querySelector('img'));
     await click('Reconozco esta cuenta');
+    assert.match(prompt, mergeNotice);
     await click('Vista previa');
-    assert.ok(!linked && panel.textContent.includes('1 cambios'));
+    assert.ok(!linked && syncPanel.textContent.includes('1 cambios'));
+    await click('Actualizar conexiones');
+    assert.ok(!find('Crear invitación') && !find('Confirmar y vincular') && find('Cancelar'));
+    await click('Vista previa');
+    assert.ok(syncPanel.textContent.includes('1 cambios') && find('Confirmar y vincular'));
+    stale = true;
+    await click('Vista previa');
+    assert.ok(!find('Confirmar y vincular') && !syncPanel.textContent.includes('1 cambios'));
+    await click('Cancelar');
+    assert.ok(!reviewed && find('Crear invitación'));
+    stale = false;
+    selectMerge();
+    await click('Crear invitación');
+    await click('Canjear invitación');
+    await click('Reconozco esta cuenta');
+    await click('Vista previa');
+    await click('Actualizar conexiones');
+    await click('Vista previa');
+    stale = true;
     await click('Confirmar y vincular');
+    assert.ok(!linked && !find('Confirmar y vincular') && find('Cancelar'));
+    assert.match(syncPanel.textContent, /datos modificados/);
+    stale = false;
+    await click('Vista previa');
+    await click('Confirmar y vincular');
+    assert.match(prompt, mergeNotice);
     assert.ok(linked);
+    await click('Conservar en este servidor · Visto');
+    assert.ok(!keepLocal && !find('Conservar en este servidor · Visto'));
     panel.querySelector('.sync-link .sync-direction').value = 'out';
     panel.querySelector('.sync-link .sync-folder').checked = true;
     await click('Guardar vínculo');

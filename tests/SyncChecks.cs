@@ -87,6 +87,20 @@ internal static class SyncChecks
             "causal rewind wins even with clocks thirteen minutes apart");
         var resolved = ProgressPoint.New(c, 2, movie, 0, true, t.AddSeconds(3), [later, rival]);
         check(ProgressPoint.Heads([rival, later, resolved, first]).Single().Id == resolved.Id, "resolution dominates both branches");
+        var localState = new LocalPlayback(true, 0, t);
+        var conflict = new SyncConflict(Guid.NewGuid(), "Local", [later, rival], localState);
+        check(conflict.Version != (conflict with { Local = localState with { Played = false, Position = 12 } }).Version &&
+            conflict.Version != (conflict with { Local = localState with { At = t.AddMinutes(1) } }).Version,
+            "a stale choice cannot keep a different local state");
+        var keep = new SyncAccount { Node = a };
+        keep.Conflicts.Add(conflict);
+        keep.KeepLocal(conflict, movie);
+        var kept = keep.Applied[conflict.Item];
+        check(kept.Played && kept.Historical && kept.Services == 0 && !kept.MayForward &&
+            keep.Local.Count == 0 && keep.Conflicts.Count == 0 && kept.Dominates(later) && kept.Dominates(rival),
+            "keeping a baseline dominates both clocks without publishing old history");
+        var resumed = ProgressPoint.New(a, ++keep.Revision, movie, 0, true, t, [kept]);
+        check(resumed.Dominates(kept) && !resumed.Historical, "a new local event can continue the private decision");
         check(!first.AllowedAfter(t) && later.AllowedAfter(t) && first.AllowedAfter(null), "future cutoffs use original time");
         check(!(later with { Historical = true }).AllowedAfter(t), "discovered history cannot cross a future-only link");
         var b = Guid.NewGuid();
@@ -237,8 +251,86 @@ internal static class SyncChecks
                 "progress ticks coalesce before disk flush");
             store.Flush();
             check(new SyncStore(directory.FullName).Read(b, acc => acc.Revision) == 51, "flush persists latest playback tick");
+            StoreIsolation(store, folder.FullName, b, check);
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    private static void StoreIsolation(SyncStore store, string folder, Guid healthy, Action<bool, string> check)
+    {
+        var blocked = Guid.NewGuid();
+        using var writing = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var slow = Task.Run(() => store.Update(blocked, a =>
+        {
+            writing.Set();
+            release.Wait(TimeSpan.FromSeconds(8));
+            a.Invites.Add(new("B", "expired", "Future", DateTimeOffset.UtcNow.AddMinutes(-1)));
+            return true;
+        }));
+        check(writing.Wait(TimeSpan.FromSeconds(4)), "slow account entered its update");
+        var other = Task.Run(() =>
+        {
+            store.Progress(healthy, a => { a.Revision++; return true; });
+            return store.Read(healthy, a => a.Revision);
+        });
+        var independent = other.Wait(TimeSpan.FromSeconds(2));
+        release.Set();
+        Task.WaitAll(slow, other);
+        check(independent && other.Result == 52, "another account's progress and reads cannot wait for a slow writer");
+        var snapshot = store.Read(healthy, a => a);
+        store.Progress(healthy, a => { a.Revision++; return true; });
+        var invoked = false;
+        try { store.Update(healthy, a => invoked = true, snapshot); }
+        catch (InvalidOperationException) { }
+        check(!invoked && store.Read(healthy, a => a.Revision) == 53, "stale catalog work is discarded before applying writes");
+        var basis = store.Read(healthy, a => a);
+        var scans = 0;
+        var commits = 0;
+        var result = store.Reconcile(healthy, basis, current =>
+        {
+            if (++scans == 1) store.Update(healthy, a => a.LastSync = DateTimeOffset.UtcNow);
+            return store.Update(healthy, a => ++commits, current);
+        });
+        check(scans == 2 && result == 1 && commits == 1, "overlapping refreshes may replan but cannot repeat side effects");
+        store.Update(healthy, a => ++a.PolicyRevision);
+        try { store.Reconcile(healthy, basis, current => ++commits); }
+        catch (InvalidOperationException) { }
+        check(commits == 1, "a policy change invalidates the entire gathered frame");
+        var expired = Guid.NewGuid();
+        store.Update(expired, a => { a.Invites.Add(new("B", "expired", "Future", DateTimeOffset.UnixEpoch)); return true; });
+        var obstruction = Directory.CreateDirectory(Path.Combine(folder, blocked.ToString("N") + ".json.tmp"));
+        store.Progress(blocked, a => { a.Revision++; return true; });
+        var flushFailures = 0;
+        store.Flush(_ => flushFailures++);
+        var persisted = new SyncStore(Directory.GetParent(folder)!.FullName);
+        check(flushFailures == 1 && persisted.Read(healthy, a => a.Revision) == 53 &&
+            persisted.Read(blocked, a => a.Revision) == 0, "a failed playback flush allows other owners to persist");
+        var failures = 0;
+        store.Expire(default, _ => failures++);
+        check(failures == 1 && store.Read(blocked, a => a.Invites.Count == 1) && !File.Exists(Path.Combine(folder, expired.ToString("N") + ".json")),
+            "expiry isolates an unwritable account and retains its invitation for retry");
+        obstruction.Delete();
+        store.Flush();
+        check(new SyncStore(Directory.GetParent(folder)!.FullName).Read(blocked, a => a.Revision) == 1,
+            "a failed playback flush stays dirty until the disk recovers");
+        store.Expire();
+        check(!File.Exists(Path.Combine(folder, blocked.ToString("N") + ".json")), "expiration retries after storage recovers");
+        store.Update(blocked, a => a.Revision++);
+        var file = Path.Combine(folder, blocked.ToString("N") + ".json");
+        File.Delete(file);
+        var badPath = Directory.CreateDirectory(file);
+        try { store.Cleanup(blocked); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        store.Expire(default, _ => failures++);
+        check(failures == 2 && store.Read(blocked, a => a.Revision) == 1, "failed deletion remains queued");
+        badPath.Delete();
+        store.Expire();
+        check(store.Read(blocked, a => a.Revision) == 0, "queued cleanup runs even after expired drafts are gone");
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        try { store.Expire(cancel.Token); throw new Exception("expiry ignored shutdown"); }
+        catch (OperationCanceledException) { check(true, "expiry respects shutdown cancellation"); }
     }
 
     private static async Task BridgeChecks(PeerChannel sender, SyncPeer peer, Action<bool, string> check)

@@ -138,6 +138,7 @@ internal static class ProviderChecks
             File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, "A", [], config)));
             var store = new SyncStore(root.FullName);
             using var hub = new ProviderHub(store, client, vault);
+            await CheckHeads(check, store, hub, fake, tok, movie, ct);
             await hub.Connect(owner, 1, tok, ct);
             var saved = store.Read(owner, a => a.Providers.Single());
             check(saved.Mask == 0 && !saved.IncludeLinked && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
@@ -241,9 +242,80 @@ internal static class ProviderChecks
         finally { root.Delete(recursive: true); }
     }
 
+    private static async Task CheckHeads(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
+        ProviderToken token, MediaKey movie, CancellationToken ct)
+    {
+        var owner = Guid.NewGuid();
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var quick = new CompatAccount { Rules = new(Receive: 15) };
+        await hub.Connect(owner, 1, token, ct);
+        hub.Configure(owner, 1, store.Read(owner, s => s.Providers.Single().Authorization), 3, true, 15, [],
+            new() { [a] = 0, [b] = 0, [quick.Node] = 0 });
+        var account = store.Read(owner, s => s);
+        var old = ProgressPoint.New(a, 100, movie, movie.Duration / 10, false, DateTimeOffset.UtcNow, []);
+        var latest = ProgressPoint.New(b, 1, movie, movie.Duration / 2, false, old.At, [old]);
+        var frame = new SyncFrame([a, b], [old, latest], []);
+        Task Dispatch(params ProgressPoint[] points) => hub.Dispatch(owner, frame with { Points = points },
+            account.PolicyRevision, true, (_, f) => f, ct);
+        var before = fake.Progress.Count;
+        await Dispatch(old, latest);
+        await Dispatch(latest, old);
+        check(fake.Progress.Skip(before).SequenceEqual([50d]) &&
+            store.Read(owner, s => s.Providers.Single().Deliveries.Keys.SequenceEqual([latest.Id])),
+            "Trakt receives only the causal head and never replays its ancestor on the next poll");
+        var marked = ProviderFlow.Mark(account, frame, (_, f) => f, _ => true);
+        check(marked.Points.Select(p => p.Handled).SequenceEqual([0, 1]), "reserve only the winning event");
+
+        before = fake.Progress.Count;
+        var next = ProgressPoint.New(b, 2, movie, latest.Position, false, latest.At, [latest]);
+        await Dispatch(old, next with { Services = 0 });
+        await Dispatch(old, next with { Handled = 1 });
+        await Dispatch(old, next with { Position = 0, ClearedCategory = 2 });
+        await Dispatch(old, next with { DecisionOrigin = a });
+        await Dispatch(old, next with { Historical = true });
+        await Dispatch(old, ProgressPoint.New(b, 3, movie, latest.Position, false, latest.At, []));
+        await Dispatch(old, next with { Media = movie with { Edition = "Director" } });
+        var bridge = next with { Media = movie with { Ids = new() { ["Tmdb"] = "900", ["Imdb"] = "tt1234567" } } };
+        var partial = ProgressPoint.New(b, 3, movie with { Ids = new() { ["Imdb"] = "tt1234567" } },
+            latest.Position, false, latest.At, [bridge]);
+        await Dispatch(bridge, partial, old);
+        await hub.Dispatch(owner, frame with { Points = [old, next] }, account.PolicyRevision, true,
+            (_, f) => f with { Points = f.Points.Where(p => p.Id != next.Id).ToArray() }, ct);
+        check(fake.Progress.Count == before, "blocked, concurrent or ambiguous heads never expose stale progress");
+
+        var item = Guid.NewGuid();
+        var visible = new CompatItem(item, movie, latest.Position, false, DateTimeOffset.UtcNow);
+        quick.Observe([visible with { Position = 0 }], true);
+        quick.Observe([visible], false);
+        var remote = quick.Points().Single();
+        check(account.Providers.Single().Allowed(account.Node, remote with { Services = 1 }),
+            "Quick Connect progress would otherwise qualify for delivery");
+        await Dispatch(remote);
+        check(fake.Progress.Count == before, "include-linked cannot grant Quick Connect access to Trakt");
+
+        store.Update(owner, s => { s.Conflicts.Add(new(item, "Movie", [next])); return true; });
+        await Dispatch(next);
+        store.Update(owner, s =>
+        {
+            s.Conflicts.Clear();
+            s.Applied[item] = next with { Historical = true, DecisionOrigin = a };
+            return true;
+        });
+        await Dispatch(old);
+        check(fake.Progress.Count == before, "an unresolved conflict or a stored decision blocks stale writes");
+
+        var unrelated = ProgressPoint.New(a, 101, movie with { Ids = new() { ["Tmdb"] = "901" } },
+            latest.Position, false, latest.At, []);
+        await Dispatch(old, unrelated);
+        check(fake.Progress.Count == before + 1 && store.Read(owner, s => s.Providers.Single().Deliveries.ContainsKey(unrelated.Id)),
+            "unrelated titles can still advance");
+    }
+
     private sealed class Mock : HttpMessageHandler
     {
         public int Writes;
+        public readonly List<double> Progress = [];
         public bool NoLeaks = true;
         public bool RejectNext;
         public Action? OnWrite;
@@ -263,7 +335,7 @@ internal static class ProviderChecks
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Post && body.Contains("watched_at") && body.Contains("900") => Ack("""{"added":{"movies":1,"episodes":0}}"""),
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get && uri.Query.Contains("start_at") => "[]",
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get => """[{"type":"movie","movie":{"ids":{"tmdb":900}}}]""",
-                "api.trakt.tv/scrobble/pause" when body.Contains("50") => Ack("""{"action":"pause","progress":50}"""),
+                "api.trakt.tv/scrobble/pause" => Pause(body),
                 "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":3}}}"""),
                 "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":12,"mediaListEntry":{"progress":2,"status":"CURRENT"}}}}""",
                 "graphql.anilist.co/" when body.Contains("Page") => """{"data":{"Page":{"mediaList":[{"mediaId":321,"progress":3,"score":8.5,"media":{"format":"TV"}}]}}}""",
@@ -271,6 +343,12 @@ internal static class ProviderChecks
                 _ => throw new Exception("Unexpected API path " + uri.AbsolutePath)
             };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
+        }
+        private string Pause(string body)
+        {
+            var progress = JsonSerializer.Deserialize<JsonElement>(body).GetProperty("progress").GetDouble();
+            Progress.Add(progress);
+            return Ack(JsonSerializer.Serialize(new { action = "pause", progress }));
         }
         private string Ack(string response) { Writes++; OnWrite?.Invoke(); return response; }
     }

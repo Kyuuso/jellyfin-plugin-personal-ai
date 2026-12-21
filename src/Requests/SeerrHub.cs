@@ -197,6 +197,19 @@ public sealed class SeerrHub : IDisposable
         }
         catch (SeerrFault f) when (f.Status < 500)
         {
+            if (agent == null && f.Status == 403)
+            {
+                // Another client may have used the last slot between our check and the POST.
+                try
+                {
+                    if ((await _api.Quota(entry.Account, token)).Check(entry.Item.Media) is { } exhausted)
+                    {
+                        Finish(owner, entries, entry, "Pending");
+                        return exhausted;
+                    }
+                }
+                catch (SeerrFault) { /* The POST was refused even if the quota lookup failed. */ }
+            }
             Finish(owner, entries, entry, f.Code);
             throw;
         }

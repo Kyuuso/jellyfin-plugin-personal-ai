@@ -33,10 +33,13 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
                 .Select(i => new { Id = i.Link, i.Peer, i.Claimant, i.Mode, i.Expires }).ToArray(),
             Waiting = a.Drafts.Where(d => d.Awaiting && d.Expires > DateTimeOffset.UtcNow)
                 .Select(d => new { d.Id, d.Peer, d.Mode, d.Expires }).ToArray(),
+            Reviewed = a.Drafts.Where(d => !d.Awaiting && d.Prepared == null && d.Expires > DateTimeOffset.UtcNow)
+                .Select(d => new { d.Id, d.Peer, d.Mode, d.Expires }).ToArray(),
             Activating = a.Drafts.Where(d => d.Prepared != null).Select(d => new { d.Id, d.Peer, d.Expires }).ToArray(),
             a.LastSync, a.Offline, Pending = a.Pending.Length,
-            Conflicts = a.Conflicts.Where(c => Engine.Catalog.CanSee(user, c.Item)).Select(c => new { c.Item, c.Title, c.Version,
-                Options = c.Options.Select(o => new { o.Id, o.Position, o.Played, o.At, Cleared = o.ValidClear() }).ToArray() }).ToArray()
+            Conflicts = a.Conflicts.Where(c => Engine.Catalog.CanSee(user, c.Item)).Select(c => new { c.Item, c.Title, c.Version, c.Local,
+                Options = c.Options.Where(o => c.Local?.Played != true || o.Played || o.ValidClear())
+                    .Select(o => new { o.Id, o.Position, o.Played, o.At, Cleared = o.ValidClear() }).ToArray() }).ToArray()
         }));
     }
 

@@ -90,7 +90,26 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var source = entries.DistinctBy(e => e.Kind + "/" + string.Join("/", e.Ids.OrderBy(p => p.Key))).ToArray();
         if (source.Length == 0) return ([], 0);
         var matches = catalog.Resolve(source.Select(e => new ImportInput(e.Kind, ProviderIds: e.Ids)).ToArray(), false).Results;
-        var inputs = new List<ImportInput>();
+        var series = matches.Where(m => m.Id != null && source[m.Index] is { Kind: "Series", Score: null })
+            .GroupBy(m => Guid.Parse(m.Id!)).ToDictionary(g => g.Key, g => g.Max(m => source[m.Index].Episodes));
+        IEnumerable<Guid> EpisodeIds()
+        {
+            if (series.Count == 0) yield break;
+            using var db = database.CreateDbContext();
+            var parents = series.Keys.ToArray();
+            var children = db.Set<BaseItemEntity>().AsNoTracking()
+                .Where(e => e.SeriesId != null && parents.Contains(e.SeriesId.Value));
+            // Keep the per-series safety limit without dropping other series on the same page.
+            var allowed = children.GroupBy(e => e.SeriesId).Where(g => g.Count() <= 5000).Select(g => g.Key).ToArray();
+            var candidates = children.Where(e => allowed.Contains(e.SeriesId) && e.Type == typeof(Episode).FullName
+                && e.ParentIndexNumber == 1 && e.IndexNumber > 0).Select(e => new { e.Id, e.SeriesId, e.IndexNumber });
+            foreach (var e in candidates)
+                if (e.IndexNumber <= series[e.SeriesId!.Value]) yield return e.Id;
+        }
+        var episodes = ProviderImport.Episodes(EpisodeIds(), ids => catalog.Visible(ids).Values.OfType<Episode>()
+            .Where(e => e.ParentIndexNumber == 1 && e.IndexNumber is > 0)
+            .Select(e => (e.SeriesId, e.IndexNumber!.Value, e.Id)));
+        var inputs = new List<(Guid Id, string Type, double? Rating)>();
         int skipped = 0;
         foreach (var m in matches)
         {
@@ -98,26 +117,15 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var entry = source[m.Index];
             if (entry.Kind == "Series" && !entry.Score.HasValue)
             {
-                var series = Guid.Parse(m.Id);
-                using var db = database.CreateDbContext();
-                var ids = db.Set<BaseItemEntity>().AsNoTracking().Where(e => e.SeriesId == series)
-                    .Select(e => e.Id).Take(5001).ToArray();
-                if (ids.Length > 5000) { skipped++; continue; }
-                var episodes = catalog.Visible(ids).Values.OfType<Episode>()
-                    .Where(e => e.ParentIndexNumber == 1 && e.IndexNumber is > 0 && e.IndexNumber <= entry.Episodes)
-                    .GroupBy(e => e.IndexNumber).Where(g => g.Count() == 1).Select(g => g.First()).OrderBy(e => e.IndexNumber);
                 var before = inputs.Count;
-                foreach (var ep in episodes) inputs.Add(new("Episode", ep.Id.ToString("N"), Played: true));
+                foreach (var ep in episodes[Guid.Parse(m.Id)].TakeWhile(e => e.Number <= entry.Episodes))
+                    inputs.Add((ep.Id, "Episode", null));
                 if (before == inputs.Count) skipped++;
             }
-            else inputs.Add(new(entry.Kind, m.Id, Played: entry.Score.HasValue ? null : true, Rating: entry.Score));
+            else inputs.Add((Guid.Parse(m.Id), entry.Kind, entry.Score));
         }
-        if (inputs.Count == 0) return ([], skipped);
-        if (inputs.Any(i => !i.Valid(true))) throw new InvalidDataException();
-        var rows = catalog.Resolve(inputs.ToArray(), true).Rows;
-        var changed = rows.Where(r => r.Before != r.After && (excluded.Length == 0 ||
-            (library.GetItemById(r.Id) is { } item && !library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id)))))
-            .Take(200).ToArray();
+        var changed = ProviderImport.Changes(inputs, chunk => catalog.Resolve(chunk, true).Rows, id => excluded.Length == 0 ||
+            (library.GetItemById(id) is { } item && !library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id))));
         return (changed, skipped + inputs.Count - changed.Length);
     }
 
@@ -192,13 +200,16 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     private bool Playing(Guid user, Guid id) =>
         sessions.Sessions.Any(s => s.ContainsUser(user) && s.NowPlayingItem?.Id == id);
 
-    private bool Write(User user, Guid id, ProgressPoint point)
+    private static LocalPlayback Playback(UserItemData state) =>
+        new(state.Played, state.PlaybackPositionTicks, state.LastPlayedDate);
+
+    internal sealed record Inspection(SyncPreview Preview, List<SyncConflict> Conflicts, List<ProgressPoint> Pending,
+        List<(BaseItem Item, ProgressPoint Point, LocalPlayback Before)> Writes);
+
+    private bool Write(User user, BaseItem item, ProgressPoint point, UserItemData state)
     {
-        var item = library.GetItemById(id);
-        if (item == null || !item.IsVisibleStandalone(user) || Playing(user.Id, id)
-            || Describe(item) is not { } media || !media.Compatible(point.Media)
-            || point.Position >= media.Duration) return false;
-        var state = data.GetUserDataBatch([item], user)[id];
+        if (Playing(user.Id, item.Id) || !item.IsVisibleStandalone(user) ||
+            point.Position >= item.RunTimeTicks.GetValueOrDefault()) return false;
         if (Same(point, state)) return true;
         if (state.Played && !point.Played && !point.ValidClear()) return false;
         var updated = new UserItemData
@@ -212,16 +223,17 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return true;
     }
 
-    internal SyncPreview Inspect(User user, SyncAccount account, SyncFrame frame, bool apply, List<SyncConflict>? check = null)
+    // Resolve candidates and read the library against an immutable snapshot, before taking the owner's commit lock.
+    internal Inspection Inspect(User user, SyncAccount account, SyncFrame frame, bool preview = true)
     {
         var incoming = frame.Points.Where(p => p.Origin != account.Node).ToArray();
-        if (apply) account.ObserveClocks(incoming);
         var items = Candidates(user, incoming);
         var index = items.Values.Select(i => (Item: i, Key: Describe(i))).Where(p => p.Key != null)
             .SelectMany(p => p.Key!.Keys().Select(k => (Key: k, p.Item, Media: p.Key!))).ToLookup(p => p.Key);
         var groups = new Dictionary<Guid, List<ProgressPoint>>();
         var pending = new List<ProgressPoint>();
         var conflicts = new List<SyncConflict>();
+        var writes = new List<(BaseItem, ProgressPoint, LocalPlayback)>();
         int changes = 0, missing = 0, ambiguous = 0;
         foreach (var point in incoming)
         {
@@ -249,50 +261,85 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             if (heads.Length > 1 || Playing(user.Id, id) || (state.Played && !heads[0].Played && !heads[0].ValidClear())
                 || (current != null && !Same(current, state)) || (current == null && (state.Played || state.PlaybackPositionTicks > 0)))
             {
-                conflicts.Add(new(id, items[id].Name, heads));
+                var local = (state.Played || state.PlaybackPositionTicks > 0) &&
+                    (current == null || !Same(current, state) || !heads.Any(h => h.Id == current.Id) ||
+                        (current.Historical && current.DecisionOrigin == account.Node)) ? Playback(state) : null;
+                conflicts.Add(new(id, items[id].Name, heads, local));
                 continue;
             }
             if (!Same(heads[0], state)) changes++;
-            if (apply && Write(user, id, heads[0]))
+            if (!preview)
             {
-                account.Applied[id] = heads[0];
-                // A disconnected origin must not make us advertise a superseded local value again.
-                account.Local.Remove(id);
+                // Save against Jellyfin's canonical item so its user-data cache also sees the change.
+                var target = library.GetItemById(id);
+                if (target == null || Describe(target) is not { } media || !media.Compatible(heads[0].Media))
+                    pending.Add(heads[0]);
+                else writes.Add((target, heads[0], Playback(state)));
             }
-            else if (apply) pending.Add(heads[0]);
         }
-        check?.AddRange(conflicts);
-        if (apply)
-        {
-            account.Pending = pending.ToArray();
-            account.Conflicts = conflicts;
-            account.Offline = frame.Offline;
-            account.LastSync = DateTimeOffset.UtcNow;
-        }
-        var digest = apply ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        var digest = !preview ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(groups.Keys.Order().Select(id => new
             {
                 id, states[id].PlaybackPositionTicks, states[id].Played, items[id].RunTimeTicks,
                 Changes = groups[id].Select(p => p.Id).Distinct().Order().ToArray()
             }).ToArray())));
-        return new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest);
+        return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest), conflicts, pending, writes);
+    }
+
+    internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame)
+    {
+        var plan = Inspect(user, snapshot, frame, preview: false);
+        var latest = data.GetUserDataBatch(plan.Writes.Select(w => w.Item).ToArray(), user);
+        if (Owner(user.Id) == null) throw new InvalidOperationException("Changed");
+        return store.Update(user.Id, account =>
+        {
+            account.ObserveClocks(frame.Points.Where(p => p.Origin != account.Node));
+            ProviderFlow.Observe(account, frame.Revisions);
+            foreach (var (item, point, before) in plan.Writes)
+            {
+                if (!latest.TryGetValue(item.Id, out var state) || Playback(state) != before ||
+                    !Write(user, item, point, state))
+                {
+                    plan.Pending.Add(point);
+                    continue;
+                }
+                account.Applied[item.Id] = point;
+                account.Local.Remove(item.Id);
+            }
+            account.Pending = plan.Pending.ToArray();
+            account.Conflicts = plan.Conflicts;
+            account.Offline = frame.Offline;
+            account.LastSync = DateTimeOffset.UtcNow;
+            return plan.Preview;
+        }, snapshot);
     }
 
     internal bool CanSee(User user, Guid item) => library.GetItemById(item)?.IsVisibleStandalone(user) == true;
 
-    internal bool Resolve(User user, SyncAccount account, Guid item, Guid choice, string version, SyncFrame frame)
+    internal bool Resolve(User user, SyncAccount snapshot, Guid item, Guid choice, string version, SyncFrame frame)
     {
-        if (frame.Offline.Length != 0 || !account.Conflicts.Any(c => c.Item == item && c.Version == version)) return false;
-        var current = new List<SyncConflict>();
-        Inspect(user, account, frame, false, current);
-        var conflict = current.FirstOrDefault(c => c.Item == item && c.Version == version);
-        var chosen = conflict?.Options.FirstOrDefault(p => p.Id == choice);
-        if (conflict == null || chosen == null || !Write(user, item, chosen)) return false;
-        account.ObserveClocks(conflict.Options);
-        account.Local[item] = ProgressPoint.Decide(account.Node, ++account.Revision, chosen, conflict.Options);
-        account.Imported.Remove(item);
-        account.Applied.Remove(item);
-        account.Conflicts.RemoveAll(c => c.Item == item);
-        return true;
+        if (frame.Offline.Length != 0 || !snapshot.Conflicts.Any(c => c.Item == item && c.Version == version)) return false;
+        var conflict = Inspect(user, snapshot, frame, preview: false).Conflicts
+            .FirstOrDefault(c => c.Item == item && c.Version == version);
+        if (conflict == null || library.GetItemById(item) is not { } title || !title.IsVisibleStandalone(user)
+            || Describe(title) is not { } media || Playing(user.Id, item)) return false;
+        var state = data.GetUserDataBatch([title], user)[item];
+        if (conflict.Local != null && Playback(state) != conflict.Local) return false;
+        return store.Update(user.Id, account =>
+        {
+            if (choice == Guid.Empty && conflict.Local != null)
+            {
+                account.KeepLocal(conflict, media);
+                return true;
+            }
+            var chosen = conflict.Options.FirstOrDefault(p => p.Id == choice);
+            if (chosen == null || !media.Compatible(chosen.Media) || !Write(user, title, chosen, state)) return false;
+            account.ObserveClocks(conflict.Options);
+            account.Local[item] = ProgressPoint.Decide(account.Node, ++account.Revision, chosen, conflict.Options);
+            account.Imported.Remove(item);
+            account.Applied.Remove(item);
+            account.Conflicts.RemoveAll(c => c.Item == item);
+            return true;
+        }, snapshot);
     }
 }

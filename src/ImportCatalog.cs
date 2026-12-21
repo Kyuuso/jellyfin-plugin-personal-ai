@@ -45,7 +45,7 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
 
     private static bool Matches(ImportInput input, BaseItem item)
     {
-        if (input.Type != item.GetType().Name || (input.Id != null && Guid.Parse(input.Id) != item.Id)) return false;
+        if (input.Type != item.GetType().Name) return false;
         if (input.Title != null) return input.MatchesTitle(item.Name, item.OriginalTitle, item.ProductionYear);
         if (input.ProviderIds == null) return true;
         var ids = Recommendations.ExternalIds(item.ProviderIds);
@@ -84,6 +84,10 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
         var visible = Visible(ids.ToArray());
         var results = inputs.Select((input, index) =>
         {
+            if (input.Id != null)
+                return visible.TryGetValue(Guid.Parse(input.Id), out var local) && Matches(input, local)
+                    ? new MatchResult(index, "Matched", local.Id.ToString("N"), Title(local))
+                    : new MatchResult(index, "Unmatched");
             var found = visible.Values.Where(item => Matches(input, item)).Take(2).ToArray();
             return found.Length switch
             {
