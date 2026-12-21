@@ -27,7 +27,7 @@ internal sealed class ProviderAccount
 
     internal bool Allowed(Guid node, ProgressPoint point) =>
         (Mask & point.Category) != 0 && !point.Historical && point.DecisionOrigin == null && point.At > Since &&
-        (point.Origin == node || (Share && (Provider == 1 ? point.Trakt : point.AniList) == Id));
+        (point.Origin == node || (Share && (Provider switch { 1 => point.Trakt, 2 => point.AniList, 4 => point.Mal, _ => null }) == Id));
 
     // Save this claim in the same atomic account update BEFORE performing I/O.
     internal string? Claim(Guid id, DateTimeOffset now)
@@ -54,10 +54,10 @@ internal static class ProviderFlow
             account.Using.FirstOrDefault(c => c.Provider == provider && (c.Mask & p.Category) != 0 && p.At > c.Since)?.Id;
         return local with
         {
-            Points = local.Points.Select(p => p with { Trakt = Destination(p, 1), AniList = Destination(p, 2) }).ToArray(),
+            Points = local.Points.Select(p => p with { Trakt = Destination(p, 1), AniList = Destination(p, 2), Mal = Destination(p, 4) }).ToArray(),
             Routes = account.Providers.Select(p => p.Route(account.Node, host)).OfType<SharedRoute>().ToArray()
         };
     }
 
-    internal static int Supported(int provider) => provider == 1 ? 15 : provider == 2 ? 4 : 0;
+    internal static int Supported(int provider) => provider == 1 ? 15 : provider is 2 or 4 ? 4 : 0;
 }

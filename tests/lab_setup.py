@@ -33,25 +33,39 @@ sub.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'c
          '6000', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', str(w/'movie.mp4')], check=True)
 
 # Test doubles exist solely inside these internal Docker networks. Never install their CA on the host.
-mock_hosts = ['auth.trakt.tv', 'api.trakt.tv', 'graphql.anilist.co']
+mock_hosts = ['auth.trakt.tv', 'api.trakt.tv', 'graphql.anilist.co', 'myanimelist.net', 'api.myanimelist.net']
 certificate(w/'mock', 'mock', mock_hosts)
-nets = {k: {'internal': True} for k in ['a', 'b', 'c', 'wan', 'control']}
+nets = {k: {'internal': True} for k in ['a', 'b', 'c', 'd', 'wan', 'control', 'controlc']}
 services = {
-    'tester': {'image': 'python:3.12-slim', 'pull_policy': 'never', 'networks': ['wan', 'control'],
+    'tester': {'image': 'python:3.12-slim', 'pull_policy': 'never', 'networks': ['wan', 'control', 'controlc'],
                'working_dir': '/lab', 'volumes': ['../../tests:/lab/tests:ro', './fake-password:/lab/.work/cluster/fake-password:ro',
-                                                  './mock:/mock:ro'], 'entrypoint': ['python','-I','tests/lab_services.py','serve']}}
-for s in 'abc':
+                                                  './mock:/mock:ro', './faults:/faults'], 'entrypoint': ['python','-I','tests/lab_services.py','serve']}}
+(w/'load').mkdir()
+(w/'faults').mkdir()
+show = w/'anime/Fixture (2026) [tvdbid-77521]'
+(show/'Season 01').mkdir(parents=True)
+(show/'tvshow.nfo').write_text('<tvshow><title>Fixture</title><tvdbid>77521</tvdbid>'
+    '<uniqueid type="tvdb" default="true">77521</uniqueid><uniqueid type="Mal">52</uniqueid>'
+    '<uniqueid type="AniList">222</uniqueid></tvshow>')
+episode = show/'Season 01/Fixture S01E01'
+shutil.copy(w/'movie.mp4',episode.with_suffix('.mp4'))
+episode.with_suffix('.nfo').write_text('<episodedetails><title>Start</title><season>1</season><episode>1</episode>'
+    '<uniqueid type="tvdb" default="true">997701</uniqueid></episodedetails>')
+for s in 'abcd':
     d = w/s
     for folder in ['plugin', 'media', 'keys', 'tls']:
         (d/folder).mkdir(parents=True)
     name = 'Jellyfin.Plugin.PersonalAI.dll'
-    shutil.copy('src/bin/Release/net10.0/'+name, d/'plugin'/name)
-    shutil.copy('meta.json', d/'plugin/meta.json')
+    if s != 'd':
+        shutil.copy('src/bin/Release/net10.0/'+name, d/'plugin'/name)
+        shutil.copy('meta.json', d/'plugin/meta.json')
     peers = [dict(Name=t.upper(), Url=f'https://{t}.pai.test/{t}/', Secret=shared[''.join(sorted(s+t))])
-             for t in 'abc' if t != s]
+             for t in 'abc' if s != 'd' and t != s]
     config = dict(Enabled=True, Name=s.upper(), Peers=peers,
-                  Providers=dict(TraktId='fixture-client', TraktSecret='fixture-secret', AniListId='123'))
-    (d/'keys/sync.json').write_text(json.dumps(config))
+                  Providers=dict(TraktId='fixture-client', TraktSecret='fixture-secret', AniListId='123',
+                      MalId='lab-mal', MalRedirectUri='http://localhost:8765/callback'),
+                  Jellyfin=[dict(Name='D', Url='https://d.pai.test/d')])
+    if s != 'd': (d/'keys/sync.json').write_text(json.dumps(config))
     if s != 'b':
         directory = d/'media/Synthetic (2026) [tmdbid-67890]'
         directory.mkdir()
@@ -68,6 +82,9 @@ stream {
   a.pai.test gw-a:8443;
   b.pai.test gw-b:8443;
   c.pai.test gw-c:8443;
+  d.pai.test gw-d:8443;
+  myanimelist.net tester:9443;
+  api.myanimelist.net tester:9443;
   api.trakt.tv tester:9443;
   auth.trakt.tv tester:9443;
   graphql.anilist.co tester:9443;
@@ -88,6 +105,10 @@ http {
    ssl_certificate_key /tls/key.pem;
    access_log /dev/stdout secure;
    location /SITE/ {
+     set $tag '"Tag":';
+     if (-f /faults$uri) { set $tag '"Discarded":'; }
+     sub_filter_types application/json;
+     sub_filter '"Tag":' $tag;
      set $upstream http://jf-SITE:8096;
      rewrite ^/SITE/(.*)$ /$1 break;
      proxy_pass $upstream;
@@ -105,10 +126,25 @@ http {
                         'JELLYFIN_PERSONAL_SYNC_KEY':base64.b64encode(secrets.token_bytes(32)).decode()},
         'volumes':[f'./{s}/plugin:/config/plugins/PersonalAI_1.5.0.0', f'./{s}/keys:/config/data/personal-ai',
                    f'./{s}/media:/media:ro','./ca.crt:/trust/ca.crt:ro']}
-    routes = {s:{'aliases':[f'{t}.pai.test' for t in 'abc'] + mock_hosts}, 'wan':{}}
+    if s == 'd':
+        services['jf-d']['volumes'] = ['./d/media:/media:ro']
+        services['jf-d']['environment'] = {'DOTNET_PROCESSOR_COUNT':'2'}
+    elif s in 'ac':
+        cut = 'Extended' if s=='a' else 'Theatrical'
+        extra = d/'editions/Edition (2026) [tmdbid-86123]'
+        extra.mkdir(parents=True)
+        shutil.copy(w/'movie.mp4',extra/f'Edition (2026) [tmdbid-86123] - {cut}.mp4')
+        (extra/'movie.nfo').write_text('<movie><title>Edition</title><year>2026</year>'
+            '<uniqueid type="tmdb" default="true">86123</uniqueid><tmdbid>86123</tmdbid></movie>')
+        services['jf-'+s]['volumes'].extend(['./load:/load:ro','./anime:/anime:ro',f'./{s}/editions:/editions:ro'])
+    elif s == 'b':
+        services['jf-b']['volumes'].append('./a/media:/later:ro')
+    routes = {s:{'aliases':[f'{t}.pai.test' for t in 'abcd'] + mock_hosts}, 'wan':{}}
     if s == 'b':
         routes['control'] = {'aliases':['controller-b']}
+    if s == 'c':
+        routes['controlc'] = {'aliases':['controller-c']}
     services['gw-'+s] = {'image':'nginx:alpine','pull_policy':'never','networks':routes,
-        'volumes':[f'./{s}/tls:/tls:ro'],'entrypoint':['nginx','-c','/tls/nginx.conf','-g','daemon off;']}
+        'volumes':[f'./{s}/tls:/tls:ro','./faults:/faults:ro'],'entrypoint':['nginx','-c','/tls/nginx.conf','-g','daemon off;']}
 (w/'compose.json').write_text(json.dumps({'name':'jpsync-local-check','services':services,'networks':nets},indent=2))
 print('Lab configured, internal networks only')

@@ -70,7 +70,8 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
     {
         if (args.SaveReason is not (UserDataSaveReason.PlaybackFinished or UserDataSaveReason.PlaybackProgress
             or UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData)) return;
-        if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
+        if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
+            || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
         if (Owner(args.UserId) is not { } user || !args.Item.IsVisibleStandalone(user)) return;
         store.Update(user.Id, account => Track(account, args.Item, args.UserData, false));
     }
@@ -126,9 +127,9 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
         return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
     }
 
-    internal Guid Prepare(User user, bool includeHistory)
+    internal Guid Prepare(User user, bool includeHistory, SyncAccount? preview = null)
     {
-        var node = store.Update(user.Id, account => account.Node);
+        var node = preview?.Node ?? store.Update(user.Id, account => account.Node);
         if (store.Read(user.Id, a => a.Links.Count > 0 && (!includeHistory || a.Baseline.Count == 0))) return node;
         var history = new Dictionary<Guid, BaseItem>();
         foreach (var played in new[] { true, false })
@@ -142,7 +143,7 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
             foreach (var item in result.Items) history[item.Id] = item;
         }
         var values = data.GetUserDataBatch(history.Values.ToArray(), user);
-        return store.Update(user.Id, account =>
+        Guid Fill(SyncAccount account)
         {
             foreach (var item in history.Values)
             {
@@ -151,7 +152,8 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
                 else account.Baseline[item.Id] = state.Played ? -1 : state.PlaybackPositionTicks;
             }
             return account.Node;
-        });
+        }
+        return preview != null ? Fill(preview) : store.Update(user.Id, Fill);
     }
 
     internal SyncFrame Export(User user, SyncAccount account, bool metadataOnly)

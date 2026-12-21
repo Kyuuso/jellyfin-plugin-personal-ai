@@ -20,14 +20,16 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
         if (AccessStore.Owner(User) is not { } id || Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key"))
             return StatusCode(403);
         if (!Engine.Store.Config.Enabled) return Ok(new { Enabled = false });
+        if (Engine.Store.Unavailable(id)) return Ok(new { Enabled = false, RecoveryRequired = true });
         if (Engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
         var config = Engine.Store.Config;
         return Engine.Store.Read(id, a => Ok(new
         {
             config.Enabled, config.Name, Peers = config.Peers!.Select(p => p.Name).ToArray(),
-            Services = Engine.Providers.Status(a),
+            Services = Engine.Providers.Status(a), Jellyfin = Engine.Compat.Status(a),
             Folders = Engine.Catalog.Folders(user).Select(f => new { Id = f.Key, Name = f.Value }).ToArray(),
             Links = a.Links.Select(l => new { l.Id, l.Peer, l.Start, Rules = l.Policy }).ToArray(),
+            Activating = a.Drafts.Where(d => d.Prepared != null).Select(d => new { d.Id, d.Peer, d.Expires }).ToArray(),
             a.LastSync, a.Offline, Pending = a.Pending.Length,
             Conflicts = a.Conflicts.Where(c => Engine.Catalog.CanSee(user, c.Item)).Select(c => new { c.Item, c.Title, c.Version,
                 Options = c.Options.Select(o => new { o.Id, o.Position, o.Played, o.At }).ToArray() }).ToArray()

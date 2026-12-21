@@ -113,6 +113,19 @@ internal static class SyncChecks
             check(SyncConfig.Load(directory.FullName).Enabled, "separate configured pair keys");
             Save(bc with { Secret = ab.Secret.TrimEnd('=').Replace('/', '_').Replace('+', '-') });
             check(!SyncConfig.Load(directory.FullName).Enabled, "base64 aliases must not allow shared pair keys");
+            File.WriteAllText(file,"{");
+            check(!SyncConfig.Load(directory.FullName).Enabled,"invalid configuration disables only sync");
+            Save(bc);
+            var folder = Directory.CreateDirectory(Path.Combine(directory.FullName,"sync"));
+            var damaged = Path.Combine(folder.FullName, a.ToString("N") + ".json");
+            File.WriteAllText(damaged,"{");
+            var store = new SyncStore(directory.FullName);
+            check(store.Unavailable(a) && !store.Unavailable(b), "isolated corrupt account");
+            var rejected = false;
+            try { store.Update(a, account => ++account.Revision); }
+            catch (InvalidOperationException) { rejected=true; }
+            check(rejected && File.ReadAllText(damaged)=="{" && store.Update(b, account => ++account.Revision)==1,
+                "never overwrite a corrupt account or block its peers");
         }
         finally { directory.Delete(recursive: true); }
     }

@@ -8,12 +8,14 @@ using System.Text.Json;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed record ProviderOptions(string? TraktId = null, string? TraktSecret = null, string? AniListId = null)
+internal sealed record ProviderOptions(string? TraktId = null, string? TraktSecret = null, string? AniListId = null,
+    string? MalId = null, string? MalSecret = null, string? MalRedirectUri = null)
 {
     internal bool Enabled(int provider) => provider switch
     {
         1 => !string.IsNullOrWhiteSpace(TraktId) && !string.IsNullOrWhiteSpace(TraktSecret),
         2 => int.TryParse(AniListId, out var id) && id > 0,
+        4 => MalAuth.Valid(this),
         _ => false
     };
 }
@@ -54,7 +56,7 @@ internal sealed class ProviderVault(byte[] key)
     }
 }
 
-internal sealed class ProviderApi(HttpClient http, ProviderOptions options)
+internal sealed partial class ProviderApi(HttpClient http, ProviderOptions options)
 {
     private const string Auth = "https://auth.trakt.tv/oauth/";
     private const string Trakt = "https://api.trakt.tv/";
@@ -92,7 +94,7 @@ internal sealed class ProviderApi(HttpClient http, ProviderOptions options)
             Math.Clamp(data.GetProperty("interval").GetInt32(), 5, 120));
     }
 
-    private static ProviderToken ReadToken(JsonElement data)
+    internal static ProviderToken ReadToken(JsonElement data)
     {
         var token = new ProviderToken(data.GetProperty("access_token").GetString()!, data.GetProperty("refresh_token").GetString(),
             DateTimeOffset.UtcNow.AddSeconds(data.GetProperty("expires_in").GetInt32()));
@@ -124,6 +126,11 @@ internal sealed class ProviderApi(HttpClient http, ProviderOptions options)
             var viewer = (await Call(Ani, token, new { query = "query { Viewer { id name } }" }, ct)).GetProperty("Viewer");
             return (viewer.GetProperty("id").ToString(), viewer.GetProperty("name").GetString()!);
         }
+        if (provider == 4)
+        {
+            var profile = await MalCall("users/@me?fields=id,name", token, null, ct);
+            return (profile.GetProperty("id").ToString(), profile.GetProperty("name").GetString()!);
+        }
         var user = (await Call(Trakt + "users/settings", token, null, ct)).GetProperty("user");
         var ids = user.GetProperty("ids");
         return ((ids.TryGetProperty("uuid", out var uuid) ? uuid : ids.GetProperty("slug")).ToString(),
@@ -140,6 +147,7 @@ internal sealed class ProviderApi(HttpClient http, ProviderOptions options)
     internal async Task<ProviderRow[]> Read(int provider, ProviderToken token, string user, string kind, int page, CancellationToken ct)
     {
         if (page is < 1 or > 10000 || kind is not ("Watched" or "Ratings")) throw new InvalidDataException();
+        if (provider == 4) return await MalRead(token, kind, page, ct);
         var result = new List<ProviderRow>();
         if (provider == 2)
         {
@@ -175,6 +183,7 @@ internal sealed class ProviderApi(HttpClient http, ProviderOptions options)
 
     internal async Task<string> Send(int provider, ProviderToken token, ProgressPoint point, bool reconcile, CancellationToken ct)
     {
+        if (provider == 4) return await MalSend(token, point, reconcile, ct);
         if (provider == 2) return await AniList(token, point, reconcile, ct);
         var media = point.Media;
         var type = media.Kind == "Movie" ? "movie" : "episode";

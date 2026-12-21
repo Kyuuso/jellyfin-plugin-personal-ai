@@ -1,0 +1,59 @@
+# Run from the repository root, against a fresh lab from lab_setup.py and lab_load.py.
+$ErrorActionPreference = 'Stop'
+$compose = '.work/cluster/compose.json'
+$project = 'jpsync-local-check'
+if ((Get-Content -LiteralPath $compose -Raw | ConvertFrom-Json).name -ne $project) { throw 'Unexpected Compose project' }
+$containers = docker compose -f $compose ps --format '{{.Name}}'
+if ($containers.Count -ne 9 -or ($containers | Where-Object { $_ -notmatch '^jpsync-local-check-((gw|jf)-[abcd]|tester)-1$' })) {
+    throw 'Expected four test sites, their gateways and one tester'
+}
+foreach ($net in @('a','b','c','d','control','controlc','wan')) {
+    if ((docker network inspect --format '{{.Internal}}' "${project}_$net") -ne 'true') { throw "Non-isolated network: $net" }
+}
+function Invoke-LabPhase([string]$Phase) {
+    docker compose -f $compose exec -T tester python -I tests/lab_services.py $Phase
+    if ($LASTEXITCODE -ne 0) { throw "Failed phase $Phase" }
+}
+function Restart-LabB {
+    docker compose -f $compose restart jf-b
+    if ($LASTEXITCODE -ne 0) { throw 'Could not restart lab Jellyfin B' }
+    Invoke-LabPhase wait
+}
+function Invoke-OfflinePhase([ValidateSet('b','c')] [string]$Site, [string]$Phase, [switch]$Restart) {
+    $gateway = "$project-gw-$Site-1"
+    docker network disconnect "${project}_wan" $gateway
+    if ($LASTEXITCODE -ne 0) { throw "Could not disconnect $gateway" }
+    try {
+        Invoke-LabPhase $Phase
+        if ($Restart) { Restart-LabB }
+    } finally {
+        docker network connect --alias "gw-$Site" "${project}_wan" $gateway
+        if ($LASTEXITCODE -ne 0) { throw "Could not reconnect $gateway" }
+        Start-Sleep -Seconds 2
+    }
+}
+Invoke-LabPhase setup
+Invoke-LabPhase run
+Invoke-LabPhase prepare
+Invoke-LabPhase services
+Invoke-LabPhase plain
+Invoke-LabPhase activation
+Restart-LabB
+Invoke-LabPhase recover
+Invoke-LabPhase prepare
+Invoke-OfflinePhase b offline -Restart
+Invoke-LabPhase catchup
+Invoke-LabPhase automatic
+Invoke-OfflinePhase b revoke
+Invoke-LabPhase check_revoked
+Invoke-LabPhase load
+Invoke-LabPhase anime
+Invoke-LabPhase prepare
+Invoke-OfflinePhase c c_offline -Restart
+Invoke-LabPhase c_back
+Invoke-LabPhase later
+$requests = docker compose -f $compose logs --no-color gw-a gw-b gw-c | Select-String '/AI/Sync/Peer/\w+ 200 '
+if ($LASTEXITCODE -ne 0 -or !$requests -or ($requests | Where-Object { $_.Line -notmatch 'TLSv1.3 .* legacy:0 payload:WRAPPED' })) {
+    throw 'Expected protected peer messages over TLS 1.3'
+}
+Write-Output "PASS $($requests.Count) protected peer requests, four Jellyfin sites, seven isolated networks"

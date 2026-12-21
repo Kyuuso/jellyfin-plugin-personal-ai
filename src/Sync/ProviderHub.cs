@@ -28,7 +28,7 @@ internal sealed class ProviderHub : IDisposable
         _api = new(http, _options);
     }
 
-    private static ProviderVault? Vault()
+    internal static ProviderVault? Vault()
     {
         var key = new byte[32];
         var value = Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SYNC_KEY");
@@ -42,11 +42,20 @@ internal sealed class ProviderHub : IDisposable
         foreach (var gate in _locks) gate.Dispose();
     }
 
+    private readonly MalAuth _mal = new();
+    internal object StartMal(Guid owner) => Ready(4) ? _mal.Start(owner, _options) : throw new InvalidOperationException();
+    internal async Task ConnectMal(Guid owner, string callback, CancellationToken ct)
+    {
+        if (!Ready(4)) throw new InvalidOperationException();
+        var ticket = _mal.Complete(owner, _options, callback);
+        await Connect(owner, 4, await _api.MalToken(ticket.Code, ticket.Verifier, null, ct), ct);
+    }
+
     private bool Ready(int provider) => _vault != null && _options.Enabled(provider);
     private SemaphoreSlim Gate(Guid owner) => _locks[owner.GetHashCode() & 63];
     internal object Status(SyncAccount a) => new
     {
-        Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null,
+        Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null,
         Connections = a.Providers.Select(p => new
         {
             p.Provider, p.Name, p.Mask, p.Share, p.Minutes, p.Exclude, p.Error, Ready = Ready(p.Provider),
@@ -158,8 +167,8 @@ internal sealed class ProviderHub : IDisposable
     {
         if (!Ready(p.Provider)) throw new InvalidOperationException();
         var token = _vault!.Unlock(owner, p.Provider, p.Encrypted);
-        if (p.Provider != 1 || token.Expires > DateTimeOffset.UtcNow.AddMinutes(5)) return token;
-        var next = await _api.Refresh(token, ct);
+        if (p.Provider is not (1 or 4) || token.Expires > DateTimeOffset.UtcNow.AddMinutes(5)) return token;
+        var next = p.Provider == 4 ? await _api.MalToken(null, null, token.Refresh, ct) : await _api.Refresh(token, ct);
         _store.Update(owner, a => a.Providers.Single(c => c.Authorization == p.Authorization).Encrypted = _vault.Lock(owner, p.Provider, next));
         return next;
     }

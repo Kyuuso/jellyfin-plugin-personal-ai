@@ -21,16 +21,20 @@ internal sealed record SyncPeer(string Name, string Url, string Secret)
         && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
 }
 
-internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null, ProviderOptions? Providers = null)
+internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null, ProviderOptions? Providers = null,
+    CompatServer[]? Jellyfin = null)
 {
     internal static SyncConfig Load(string folder)
     {
         var path = Path.Combine(folder, "sync.json");
         if (!File.Exists(path)) return new();
-        var config = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(path));
-        if (config is not { Enabled: true, Peers.Length: <= 16 } || (config.Peers.Length == 0 && config.Providers == null)
+        SyncConfig? config;
+        try { config = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(path)); }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        if (config is not { Enabled: true, Peers.Length: <= 16 } || (config.Peers.Length == 0 && config.Providers == null && config.Jellyfin is not { Length: > 0 })
             || !SyncPeer.ValidName(config.Name)
             || config.Peers.Any(p => p == null || !p.Valid() || p.Name == config.Name)
+            || !CompatServer.Valid(config)
             || config.Peers.DistinctBy(p => p.Name).Count() != config.Peers.Length
             || config.Peers.DistinctBy(p => Convert.ToBase64String(p.Key())).Count() != config.Peers.Length) return new();
         return config;
@@ -69,7 +73,7 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
 
 internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaKey Media, long Position,
     bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false,
-    bool MayForward = true, Guid? Trakt = null, Guid? AniList = null, Guid? DecisionOrigin = null)
+    bool MayForward = true, Guid? Trakt = null, Guid? AniList = null, Guid? DecisionOrigin = null, Guid? Mal = null)
 {
     internal int Category => (Media.Kind == "Movie" ? 1 : 4) * (Played ? 1 : 2);
 
@@ -104,7 +108,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
 public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = true, bool Forward = true,
     Guid[]? Exclude = null, int Services = 0)
 {
-    internal bool Valid() => Send is >= 0 and <= 15 && Receive is >= 0 and <= 15 && Services is >= 0 and <= 3
+    internal bool Valid() => Send is >= 0 and <= 15 && Receive is >= 0 and <= 15 && Services is >= 0 and <= 7
         && (Exclude == null || (Exclude.Length <= 64 && !Exclude.Contains(Guid.Empty)));
 
     internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0) =>
@@ -119,7 +123,8 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
         {
             Points = frame.Points.Where(p => (p.Category & mask) != 0 && Pass(p.DecisionOrigin ?? p.Origin, p.MayForward))
                 .Select(p => p with { MayForward = p.MayForward && (local == null || Forward),
-                    Trakt = (services & 1) != 0 ? p.Trakt : null, AniList = (services & 2) != 0 ? p.AniList : null }).ToArray(),
+                    Trakt = (services & 1) != 0 ? p.Trakt : null, AniList = (services & 2) != 0 ? p.AniList : null,
+                    Mal = (services & 4) != 0 ? p.Mal : null }).ToArray(),
             Routes = (frame.Routes ?? []).Where(r => (services & r.Provider) != 0 && Pass(r.Node, r.MayForward))
                 .Select(r => r with { MayForward = r.MayForward && (local == null || Forward) }).ToArray()
         };
@@ -136,7 +141,7 @@ internal sealed record SyncLink(Guid Id, string Peer, string Token, Guid Other, 
 internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTimeOffset Expires,
     Guid? ClaimedBy = null, string? Token = null, Guid? Link = null, LinkRules? Rules = null, int Wanted = 15);
 internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
-    DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15);
+    DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null);
 internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options)
 {
     public string Version => string.Join("-", Options.Select(p => p.Id.ToString("N")).Order());
@@ -146,6 +151,7 @@ internal sealed class SyncAccount
     public Guid Node { get; set; } = Guid.NewGuid();
     public long Revision { get; set; }
     public long PolicyRevision { get; set; }
+    public List<CompatAccount> Jellyfin { get; set; } = [];
     public List<ProviderAccount> Providers { get; set; } = [];
     public List<ProviderChoice> Using { get; set; } = [];
     public SharedRoute[] Available { get; set; } = [];

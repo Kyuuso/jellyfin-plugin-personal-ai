@@ -14,7 +14,7 @@ movies = {}
 
 
 def use(site):
-    api.__globals__["BASE"] = "http://127.0.0.1:" + str(19547 + "abc".index(site[0]))
+    api.__globals__["BASE"] = "http://127.0.0.1:" + str(19547 + "abcd".index(site[0]))
 
 
 def call(site, path, method="GET", body=None, expect=(200, 204)):
@@ -29,7 +29,8 @@ def login():
         name = ("Other" if site == "b2" else "Test") + site[0]
         auth = fixture["client"].replace("demo", "sync-" + name)
         tokens[site] = api("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": password}, auth=auth)["AccessToken"]
-        movies[site] = call(site, "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
+        movies[site] = [m for m in call(site, "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
+                        if m.get("ProviderIds",{}).get("Tmdb") == "67890"]
         if site in ("a", "c"):
             assert movies[site][0]["ProviderIds"]["Tmdb"] == "67890"
         assert status(site)["Enabled"]
@@ -65,8 +66,12 @@ def preview(left, right, mode):
 
 def reset():
     for site in ("a", "b", "c"):
+        for item in status(site).get("Jellyfin",{}).get("Links",[]):
+            sync(site,"Jellyfin/Disconnect",Server=item["Server"])
+        for draft in status(site).get("Activating",[]):
+            sync(site,"Unlink",Id=draft["Id"])
         for item in status(site)["Services"]["Connections"]:
-            assert Path("/mock/cert.pem").exists() and item["Name"] in ("TestTrakt", "TestAniList")
+            assert Path("/mock/cert.pem").exists() and item["Name"] in ("TestTrakt", "TestAniList", "TestMAL")
             sync(site, "Services/Disconnect", Provider=item["Provider"])
         for link in status(site)["Links"]:
             sync(site, "Unlink", Id=link["Id"])
@@ -215,7 +220,7 @@ def service_lab():
         return file.read_text().splitlines() if file.exists() else []
 
     assert Path("/mock/cert.pem").exists() and status("c")["Services"]["Trakt"]
-    assert status("a")["Folders"] and status("a")["Folders"][0]["Name"] == "Local"
+    local = {site:next(f["Id"] for f in status(site)["Folders"] if f["Name"]=="Local") for site in "ac"}
     sample = {"Items":[{"Title":"Synthetic","Year":2026,"Rating":7.5}]}
     proposal = call("c","/AI/Letterboxd/Import","POST",sample)
     assert proposal["Matched"] == 1
@@ -236,14 +241,14 @@ def service_lab():
     permissions("a","b", Forward=False)
     sync("c","Now")
     assert read("c")["PlaybackPositionTicks"] == 28520000000, "forward prohibited by origin"
-    permissions("a","b", Exclude=[status("a")["Folders"][0]["Id"]])
+    permissions("a","b", Exclude=[local["a"]])
     sync("c","Now")
     assert read("c")["PlaybackPositionTicks"] == 28520000000, "excluded source folder"
     permissions("a","b")
     permissions("c","b", Receive=1)
     sync("c","Now")
     assert read("c")["PlaybackPositionTicks"] == 28520000000, "only movies marked watched"
-    permissions("c","b", Exclude=[status("c")["Folders"][0]["Id"]])
+    permissions("c","b", Exclude=[local["c"]])
     sync("c","Now")
     assert read("c")["PlaybackPositionTicks"] == 28520000000, "excluded destination folder"
     permissions("c","b")
@@ -252,11 +257,19 @@ def service_lab():
     print("PASS - direction, both library exclusions, resume and forwarding", flush=True)
 
     service("c", "Connect", 2, Token="lab-ani-token")
+    ticket = service("c", "Start", 4)
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(ticket["Url"]).query)["state"][0]
+    callback = "http://localhost:8765/callback?code=lab-code&state=" + state
+    sync("c", "Services/Connect", (409,), Provider=4, Token=callback+"bad")
+    service("c", "Connect", 4, Token=callback)
+    sync("c", "Services/Connect", (409,), Provider=4, Token=callback)
+    assert service("c","Import",4,Kind="Ratings",Page=1)["Received"] == 1
+    assert "fixture-mal" not in str(status("c"))
     ticket = service("c","Start")
     assert ticket["UserCode"] == "MOCK" and "Code" not in ticket
     time.sleep(ticket["Interval"] + 0.1)
     assert service("c","Poll")["Connected"]
-    assert len(status("c")["Services"]["Connections"]) == 2
+    assert len(status("c")["Services"]["Connections"]) == 3
     assert "fixture-access" not in str(status("c")) and "lab-ani-token" not in str(status("c"))
     assert not status("b2")["Services"]["Connections"]
     cid = movies["c"][0]["Id"]
@@ -265,7 +278,7 @@ def service_lab():
     proposal = service("c","Import",Kind="Ratings",Page=1)
     assert proposal["Matched"] == 1 and read("c").get("Rating") == before
     batch = "/AI/Imports/"+proposal["Id"]
-    service("c","Settings",Mask=0,Exclude=[status("c")["Folders"][0]["Id"]])
+    service("c","Settings",Mask=0,Exclude=[local["c"]])
     call("c",batch+"/Confirm","POST",{},expect=(409,))
     assert read("c").get("Rating") == before
     service("c","Settings",Mask=0,Exclude=[])
@@ -306,8 +319,179 @@ def service_lab():
     service("a","Use")
     assert service("c","Disconnect")["Revoked"]
     service("c","Disconnect",2)
+    service("c","Disconnect",4)
     assert not status("c")["Services"]["Connections"]
     print("PASS - A via B to C, one provider write, receipt, revocation and no credential transfer", flush=True)
+
+
+def plain_lab():
+    login()
+    reset()
+    update("a",0)
+    use("d")
+    tokens["d"] = api("/Users/AuthenticateByName","POST",{"Username":"Testd","Pw":password},
+                      auth=fixture["client"].replace("demo","plain-test"))["AccessToken"]
+    movies["d"] = call("d","/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
+    update("d",16000000000)
+    item = movies["d"][0]["Id"]
+    call("d","/UserItems/"+item+"/UserData","POST",{"ItemId":item,"Rating":8,"IsFavorite":True,"PlayCount":3})
+    before = read("d")
+    assert before["PlaybackPositionTicks"] == 16000000000
+    def connect(mode):
+        assert status("b")["Jellyfin"]["Servers"] == ["D"]
+        sync("b","Jellyfin/Start",(409,),Server="https://invalid.test",Mode=mode)
+        ticket = sync("b","Jellyfin/Start",Server="D",Mode=mode)
+        assert set(ticket)=={"Code","Expires"}
+        sync("b2","Jellyfin/Poll",(409,),Server="D")
+        call("d","/QuickConnect/Authorize?code="+ticket["Code"],"POST")
+        result = sync("b","Jellyfin/Poll",Server="D")
+        assert result["Connected"] and result["Name"]=="Testd"
+        sync("b","Jellyfin/Poll",(409,),Server="D")
+        assert not status("b2")["Jellyfin"]["Links"]
+        link = status("b")["Jellyfin"]["Links"][0]
+        assert link["Rules"]["Send"] == link["Rules"]["Receive"] == 0
+        assert not any(key in str(link) for key in ["Encrypted","AccessToken","Secret","Url"])
+    def settings(send,receive,forward=True):
+        rules = dict(Send=send,Receive=receive,Relay=True,Forward=forward)
+        previous = read("d")
+        counts = sync("b","Jellyfin/Preview",Server="D",Rules=rules)
+        assert any(row["Server"]=="D" for row in counts)
+        assert previous == read("d")
+        sync("b","Jellyfin/Settings",Server="D",Rules=rules)
+        sync("b","Now")
+        assert not status("b")["Jellyfin"]["Links"][0].get("Error"), status("b")["Jellyfin"]["Links"][0].get("Error")
+    connect("Merge")
+    settings(0,15,False)
+    ab = preview("a","b","Merge")
+    sync("b","Confirm",Id=ab["Id"])
+    sync("a","Now")
+    assert read("a")["PlaybackPositionTicks"] == 0
+    update("d",17000000000)
+    settings(0,15)
+    sync("a","Now")
+    assert read("a")["PlaybackPositionTicks"] == 17000000000 and not movies["b"], (status("a"),status("b")["Jellyfin"])
+    update("a",20000000000)
+    sync("b","Now")
+    assert read("d")["PlaybackPositionTicks"] == 17000000000
+    before = read("d")
+    settings(15,0)
+    after = read("d")
+    assert after["PlaybackPositionTicks"] == 20000000000, status("b")["Jellyfin"]
+    assert all(after.get(k)==before.get(k) for k in ("Rating","PlayCount","IsFavorite"))
+    sync("b","Now")
+    assert status("b")["Jellyfin"]["Links"][0]["Sent"] == 1
+    assert sync("b","Jellyfin/Disconnect",Server="D")["Revoked"]
+    assert not status("b")["Jellyfin"]["Links"]
+    update("d",23100000000)
+    connect("Future")
+    settings(0,15)
+    sync("a","Now")
+    assert read("a")["PlaybackPositionTicks"] == 20000000000
+    update("d",24300000000)
+    sync("b","Now")
+    assert status("b")["Jellyfin"]["Links"][0]["Received"] == 1
+    assert sync("b","Jellyfin/Disconnect",Server="D")["Revoked"]
+    reset()
+    print("PASS - stock Jellyfin D, Quick Connect, opt-in, D ↔ empty B ↔ A, account isolation, permissions, logout and Future")
+
+
+def anime_lab():
+    assert Path("/mock/cert.pem").is_file()
+    import secrets
+    unique = secrets.token_hex(4)
+    episode, edition = {}, {}
+    for site in 'abc':
+        use(site)
+        admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
+        name = "Episode-"+site+"-"+unique
+        api("/Users/New","POST",dict(Name=name,Password=password),admin)
+        auth = fixture["client"].replace("demo","episode-"+name)
+        tokens[site] = api("/Users/AuthenticateByName","POST",dict(Username=name,Pw=password),auth=auth)["AccessToken"]
+        if site == 'b':continue
+        folders = api("/Library/VirtualFolders",token=admin)
+        for folder,kind,path,types in [('Shows','tvshows','/anime',['Series','Season','Episode']),
+                                      ('Variants','movies','/editions',['Movie'])]:
+            if any(f['Name']==folder for f in folders):continue
+            query=urllib.parse.urlencode(dict(name=folder,collectionType=kind,refreshLibrary='false',paths=path))
+            api("/Library/VirtualFolders?"+query,"POST",{"LibraryOptions":{"EnableRealtimeMonitor":False,
+                "EnableInternetProviders":False,"TypeOptions":[{"Type":t,"MetadataFetchers":[],"ImageFetchers":[]} for t in types]}},admin)
+        api("/Library/Refresh","POST",token=admin)
+        for _ in range(90):
+            episodes = call(site,"/Items?recursive=true&includeItemTypes=Episode&fields=ProviderIds")["Items"]
+            films = call(site,"/Items?recursive=true&includeItemTypes=Movie&searchTerm=Edition&fields=ProviderIds")["Items"]
+            if episodes and films and all(i.get("RunTimeTicks") for i in [episodes[0],films[0]]):break
+            time.sleep(1)
+        assert episodes and films, (site,len(episodes),len(films))
+        assert films[0]['ProviderIds']['Tmdb']=='86123'
+        episode[site],edition[site] = episodes[0]["Id"],films[0]["Id"]
+        series = '/Items/'+episodes[0]["SeriesId"]
+        profile = api(series,token=admin)
+        if not {"AniList","Mal"} <= set(profile["ProviderIds"]):
+            profile["ProviderIds"].update(AniList="222", Mal="52")
+            api(series,"POST",profile,admin)
+        assert api(series,token=admin)["ProviderIds"].get("Mal")=="52"
+    def post(site,operation,provider,**options):
+        return sync(site,"Services/"+operation,Provider=provider,**options)
+    for svc in ("ani","mal"):
+        Path("/tmp/"+svc+"-write").unlink(missing_ok=True)
+    post("c","Connect",2,Token="lab-ani-token")
+    ticket = post("c","Start",4)
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(ticket["Url"]).query)["state"][0]
+    post("c","Connect",4,Token="http://localhost:8765/callback?code=lab-code&state="+state)
+    for provider in [2,4]:post("c","Settings",provider,Mask=4,Share=True,Minutes=0)
+    rules=dict(Services=6)
+    for left,right in [('a','b'),('b','c')]:
+        code = sync(left,"Invite",Peer=right.upper(),Mode="Merge",Rules=rules)["Code"]
+        plan = sync(right,"Preview",Peer=left.upper(),Mode="Merge",Rules=rules,Code=code)
+        sync(right,"Confirm",Id=plan["Id"])
+    sync("a","Now")
+    routes = status("a")["Services"]["Routes"]
+    assert {r["Provider"] for r in routes}=={2,4}
+    for r in routes:post("a","Use",r["Provider"],Destination=r["Id"],Mask=4)
+    def set_item(item,played):
+        call("a","/UserItems/"+item+"/UserData","POST",dict(ItemId=item,PlaybackPositionTicks=0 if played else 18000000000,Played=played))
+    set_item(edition["a"],False)
+    set_item(episode["a"],False)
+    outcome=sync("c","Now")
+    assert outcome["Ambiguous"]==1 and outcome["Changes"]==1, outcome
+    assert call("c","/Items/"+edition["c"])["UserData"]["PlaybackPositionTicks"]==0
+    assert call("c","/Items/"+episode["c"])["UserData"]["PlaybackPositionTicks"]==18000000000
+    set_item(episode["a"],True)
+    for site in "cbacac":sync(site,"Now")
+    assert call("c","/Items/"+episode["c"])["UserData"]["Played"]
+    assert all(r["Confirmed"]==1 for r in status("a")["Services"]["Routes"]), status("c")["Services"]["Connections"]
+    for svc in ("ani","mal"):
+        assert Path("/tmp/"+svc+"-write").read_text().splitlines()==["1"]
+    for provider in [2,4]:post("c","Disconnect",provider)
+    for site in "ac":
+        sync(site,"Unlink",Id=status(site)["Links"][0]["Id"])
+    print("PASS - blocked wrong edition, episode pause and completion, one write each to shared AniList and MAL")
+
+
+def activation(step):
+    login()
+    folder = Path("/faults/a/AI/Sync/Peer")
+    assert Path("/mock/cert.pem").is_file()
+    folder.mkdir(parents=True,exist_ok=True)
+    if step == "activation":
+        reset()
+        plan = preview("a","b","Merge")
+        for op in ("Activate","Linked"):
+            (folder/op).touch()
+        sync("b","Confirm",(409,),Id=plan["Id"])
+        assert len(status("a")["Links"]) == 1 and not status("b")["Links"]
+        sync("a","Now",expect=(200,409))
+        assert len(status("a")["Links"]) == 1, "peer discarded committed link after a lost response"
+        assert status("b")["Activating"][0]["Id"] == plan["Id"]
+    else:
+        for op in ("Activate","Linked"):
+            (folder/op).unlink(missing_ok=True)
+        sync("b","Now")
+        assert len(status("a")["Links"]) == len(status("b")["Links"]) == 1
+        assert not status("b")["Activating"] and status("b")["Pending"] == 1
+        assert not status("b2")["Links"] and not status("b2")["Activating"]
+        reset()
+    print("PASS - lost activation reply",step,flush=True)
 
 
 def outage(step):
@@ -319,6 +503,31 @@ def outage(step):
             plan = preview(left, right, "Merge")
             sync(right, "Confirm", Id=plan["Id"])
         assert read("c")["PlaybackPositionTicks"] == 28520000000
+    elif step == "c_offline":
+        update("a",31500000000)
+        sync("b","Now")
+        assert status("b")["Offline"] == ["C"] and status("b")["Pending"] == 1
+        assert read("c")["PlaybackPositionTicks"] == 28520000000
+    elif step == "c_back":
+        sync("c","Now")
+        assert read("c")["PlaybackPositionTicks"] == 31500000000 and not status("c")["Offline"]
+        assert len(status("b")["Links"]) == 2 and not status("b2")["Links"]
+    elif step == "later":
+        assert not movies["b"] and status("b")["Pending"] == 1
+        use("b")
+        admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
+        query = urllib.parse.urlencode(dict(name="Late",collectionType="movies",refreshLibrary="false",paths="/later"))
+        api("/Library/VirtualFolders?"+query,"POST",{"LibraryOptions":{"EnableInternetProviders":False,
+            "EnableRealtimeMonitor":False,"TypeOptions":[{"Type":"Movie","MetadataFetchers":[],"ImageFetchers":[]}]}},admin)
+        api("/Library/Refresh","POST",token=admin)
+        for _ in range(60):
+            entries = api("/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds",token=tokens["b"])["Items"]
+            if any(row.get("ProviderIds",{}).get("Tmdb")=="67890" and row.get("RunTimeTicks") for row in entries): break
+            time.sleep(1)
+        login()
+        sync("b","Now")
+        assert read("b")["PlaybackPositionTicks"] == 31500000000 and status("b")["Pending"] == 0
+        assert read("b2")["PlaybackPositionTicks"] == 0 and not status("b2")["Links"]
     elif step == "offline":
         update("a", 30200000000)
         sync("c", "Now")
@@ -353,5 +562,11 @@ if __name__ == "__main__":
         run()
     elif sys.argv[1] == "services":
         service_lab()
+    elif sys.argv[1] == "plain":
+        plain_lab()
+    elif sys.argv[1] == "anime":
+        anime_lab()
+    elif sys.argv[1] in ("activation","recover"):
+        activation(sys.argv[1])
     else:
         outage(sys.argv[1])

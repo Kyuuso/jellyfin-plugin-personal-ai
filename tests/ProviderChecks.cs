@@ -7,6 +7,7 @@ internal static class ProviderChecks
 {
     internal static async Task Run(Action<bool,string> check)
     {
+        await MalChecks.Run(check);
         var owner = Guid.NewGuid();
         var key = RandomNumberGenerator.GetBytes(32);
         var vault = new ProviderVault(key);

@@ -1,0 +1,284 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Jellyfin.Plugin.PersonalAI.Sync;
+
+internal sealed record CompatState(long Value, ProgressPoint? Point);
+internal sealed class CompatAccount
+{
+    public Guid Node { get; set; } = Guid.NewGuid();
+    public string Server { get; set; } = "";
+    public string Url { get; set; } = "";
+    public Guid User { get; set; }
+    public string Name { get; set; } = "";
+    public string Encrypted { get; set; } = "";
+    public string Mode { get; set; } = "Future";
+    public LinkRules Rules { get; set; } = new(0, 0, false, false);
+    public DateTimeOffset Since { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? LastSync { get; set; }
+    public DateTimeOffset Next { get; set; }
+    public long Revision { get; set; }
+    public Dictionary<Guid, CompatState> Seen { get; set; } = [];
+    public Dictionary<Guid, ProgressPoint> InFlight { get; set; } = [];
+    public Dictionary<Guid, Guid> Delivered { get; set; } = [];
+    public int Sent { get; set; }
+    public int Conflicts { get; set; }
+    public string? Error { get; set; }
+
+    internal void Observe(IEnumerable<CompatItem> items, bool initial)
+    {
+        var next = new Dictionary<Guid, CompatState>();
+        foreach (var item in items)
+        {
+            if (item.Value == 0) continue;
+            if (InFlight.TryGetValue(item.Id, out var intent) && item.Media.Compatible(intent.Media) && item.Same(intent))
+            {
+                next[item.Id] = new(item.Value, intent);
+                Delivered[item.Id] = intent.Id;
+                Sent++;
+                continue;
+            }
+            var old = Seen.GetValueOrDefault(item.Id);
+            if (old?.Point is { } existing && !item.Media.Compatible(existing.Media)) old = null;
+            if (old?.Value == item.Value) { next[item.Id] = old; continue; }
+            var value = initial && Mode == "Future" ? null :
+                ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
+                    initial && item.At <= DateTimeOffset.UtcNow ? item.At : DateTimeOffset.UtcNow,
+                    old?.Point is { } prior ? [prior] : [], initial);
+            next[item.Id] = new(item.Value, value);
+        }
+        InFlight.Clear();
+        Seen = next;
+    }
+
+    internal IEnumerable<ProgressPoint> Points() => Seen.Values.Select(v => v.Point).OfType<ProgressPoint>()
+        .Where(p => p.Origin == Node && (p.Category & Rules.Receive) != 0)
+        .Select(p => p with { MayForward = Rules.Forward });
+}
+
+internal sealed class CompatHub(SyncStore store) : IDisposable
+{
+    private sealed record Ticket(string Url, string Secret, Guid Device, DateTimeOffset Expires, string Mode);
+    private readonly ConcurrentDictionary<(Guid, string), Ticket> _pending = new();
+    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 8 * 1024 * 1024 };
+    private readonly ProviderVault? _vault = ProviderHub.Vault();
+    private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1,1)).ToArray();
+    private SemaphoreSlim Gate(Guid owner) => _locks[owner.GetHashCode() & 63];
+    public void Dispose()
+    {
+        _http.Dispose();
+        foreach (var gate in _locks) gate.Dispose();
+    }
+
+    private CompatServer? Find(string name) => _vault == null ? null : store.Config.Jellyfin?.SingleOrDefault(s => s.Name == name);
+    private CompatApi Client(Guid owner, CompatAccount link)
+    {
+        if (Find(link.Server)?.Url != link.Url) throw new InvalidOperationException();
+        var token = _vault!.Unlock(owner, 8, link.Encrypted);
+        if (token.Refresh != Binding(link)) throw new CryptographicException();
+        return new(_http, link.Url, link.Node, token.Access);
+    }
+    private static string Binding(CompatAccount c) => $"{c.Node:N}/{c.User:N}/{c.Url}";
+    internal object Status(SyncAccount a) => new
+    {
+        Servers = _vault == null ? [] : (store.Config.Jellyfin ?? []).Select(s => s.Name).ToArray(),
+        Links = a.Jellyfin.Select(c => new { c.Server, c.Name, c.Mode, c.Rules, c.LastSync, c.Sent, c.Conflicts,
+            Received = c.Points().Count(), Error = Find(c.Server)?.Url == c.Url ? c.Error : "Disabled" }).ToArray()
+    };
+
+    internal async Task<object> Start(Guid owner, string server, string mode, CancellationToken ct)
+    {
+        var host = Find(server) ?? throw new InvalidOperationException();
+        if (store.Read(owner, a => a.Jellyfin.Any(c => c.Server == server))) throw new InvalidOperationException();
+        foreach (var pair in _pending)
+            if (pair.Value.Expires <= DateTimeOffset.UtcNow) _pending.TryRemove(pair);
+        var device = Guid.NewGuid();
+        var (code, secret) = await new CompatApi(_http, host.Url, device).Start(ct);
+        var expires = DateTimeOffset.UtcNow.AddMinutes(5);
+        _pending[(owner, server)] = new(host.Url, secret, device, expires, mode);
+        return new { Code = code, Expires = expires };
+    }
+
+    internal async Task<object> Poll(Guid owner, string server, CancellationToken ct)
+    {
+        await Gate(owner).WaitAsync(ct);
+        try
+        {
+            if (!_pending.TryGetValue((owner,server), out var t) || t.Expires <= DateTimeOffset.UtcNow ||
+                Find(server)?.Url != t.Url) throw new InvalidOperationException();
+            var result = await new CompatApi(_http, t.Url, t.Device).Poll(t.Secret, ct);
+            if (result == null) return new { Connected = false };
+            var (token, user, name) = result.Value;
+            var link = new CompatAccount { Node = t.Device, Server = server, Url = t.Url, Mode = t.Mode, User = user, Name = name };
+            try
+            {
+                if (!_pending.TryRemove(new((owner,server), t)) || user == Guid.Empty || string.IsNullOrWhiteSpace(name))
+                    throw new InvalidOperationException();
+                link.Encrypted = _vault!.Lock(owner, 8, new(token, Binding(link), DateTimeOffset.MaxValue));
+                store.Update(owner, a =>
+                {
+                    if (a.Jellyfin.Any(c => c.Server == server)) throw new InvalidOperationException();
+                    a.Jellyfin.Add(link);
+                    return ++a.PolicyRevision;
+                });
+            }
+            catch
+            {
+                await new CompatApi(_http, t.Url, t.Device, token).Logout(CancellationToken.None);
+                throw;
+            }
+            // Require explicit local confirmation of the authenticated remote identity before either direction opens.
+            return new { Connected = true, Name = name };
+        }
+        finally { Gate(owner).Release(); }
+    }
+
+    internal async Task<bool> Manage(Guid owner, string server, LinkRules? rules, CancellationToken ct)
+    {
+        await Gate(owner).WaitAsync(ct);
+        try
+        {
+            var link = store.Update(owner, a =>
+            {
+                var old = a.Jellyfin.Single(c => c.Server == server);
+                if (rules == null) a.Jellyfin.Remove(old);
+                else
+                {
+                    if (Find(server)?.Url != old.Url) throw new InvalidOperationException();
+                    old.Rules = rules;
+                    old.Next = default;
+                    if (old.LastSync == null) old.Since = DateTimeOffset.UtcNow;
+                }
+                a.Pending = []; a.Conflicts.Clear(); a.Drafts.Clear(); a.Invites.Clear();
+                a.PolicyRevision++;
+                return old;
+            });
+            if (rules != null) return false;
+            store.Cleanup(owner);
+            try { await Client(owner,link).Logout(ct); return true; }
+            catch (Exception) when (!ct.IsCancellationRequested) { return false; }
+        }
+        finally { Gate(owner).Release(); }
+    }
+
+    internal SyncFrame Export(SyncAccount a, bool metadata, Func<LinkRules,SyncFrame,SyncFrame> restrict)
+    {
+        var frames = new List<SyncFrame>();
+        foreach (var c in a.Jellyfin.Where(c => c.Rules.Receive != 0 && Find(c.Server)?.Url == c.Url))
+        {
+            if (c.Error != null) { frames.Add(new([], [], [c.Server])); continue; }
+            frames.Add(restrict(c.Rules, new([c.Node], metadata ? [] : c.Points().ToArray(), [], new() { [c.Node] = c.Revision })));
+        }
+        return SyncFrame.Join(frames);
+    }
+
+    private void Failed(Guid owner, Guid node, Exception error) => store.Update(owner, a =>
+    {
+        var c = a.Jellyfin.Single(s => s.Node == node);
+        c.Next = DateTimeOffset.UtcNow.AddMinutes(5);
+        return c.Error = error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden }
+            ? "Authorization" : "Offline";
+    });
+
+    internal async Task<SyncPreview> Refresh(Guid owner, bool manual, Func<Task<(SyncPreview Preview, SyncFrame Frame, long Policy)>> inspect,
+        Func<LinkRules, SyncFrame, SyncFrame> restrict, CancellationToken ct)
+    {
+        await Gate(owner).WaitAsync(ct);
+        try
+        {
+            var catalogs = new Dictionary<Guid, CompatItem[]>();
+            foreach (var c in store.Read(owner, a => a.Jellyfin.ToArray()))
+            {
+                if ((c.Rules.Receive | c.Rules.Send) == 0 || (!manual && c.Next > DateTimeOffset.UtcNow)) continue;
+                try
+                {
+                    var items = await Client(owner, c).Catalog(c.User, ct);
+                    store.Update(owner, a =>
+                    {
+                        var active = a.Jellyfin.Single(s => s.Node == c.Node);
+                        active.Observe(items, active.LastSync == null);
+                        active.LastSync = DateTimeOffset.UtcNow;
+                        active.Next = active.LastSync.Value.AddMinutes(5);
+                        active.Error = null;
+                        return active.Conflicts = 0;
+                    });
+                    if (c.Rules.Send != 0) catalogs.Add(c.Node, items);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested) { Failed(owner, c.Node, ex); }
+            }
+            var (preview, frame, policy) = await inspect();
+            foreach (var (node, items) in catalogs)
+            {
+                var account = store.Read(owner, a => a);
+                if (account.PolicyRevision != policy) break;
+                var c = account.Jellyfin.Single(l => l.Node == node);
+                try { await Push(owner, c, account, items, restrict(c.Rules, c.Rules.Outbound(frame, account.Node)), ct); }
+                catch (Exception ex) when (!ct.IsCancellationRequested) { Failed(owner, node, ex); }
+            }
+            return preview;
+        }
+        finally { Gate(owner).Release(); }
+    }
+
+    internal async Task<CompatItem[]> ReadCatalog(Guid owner, CompatAccount c, CancellationToken ct) =>
+        await Client(owner,c).Catalog(c.User,ct);
+
+    internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous) SelectWrites(
+        CompatAccount c, CompatItem[] items, SyncFrame frame)
+    {
+        var jobs = new List<(CompatItem,ProgressPoint)>();
+        var index = items.SelectMany(i => i.Media.Keys().Select(k => (k,i))).ToLookup(e => e.k, e => e.i);
+        var groups = new Dictionary<Guid, List<ProgressPoint>>();
+        var byId = items.ToDictionary(i => i.Id);
+        int conflicts = 0, missing = 0, ambiguous = 0;
+        foreach (var p in frame.Points.Where(p => p.Origin != c.Node && (c.Mode == "Merge" || p.AllowedAfter(c.Since))))
+        {
+            var candidates = p.Media.Keys().SelectMany(k => index[k]).DistinctBy(i => i.Id).ToArray();
+            var matches = candidates.Where(i => i.Media.Compatible(p.Media)).ToArray();
+            if (matches.Length != 1) { if (candidates.Length > 0) ambiguous++; else missing++; continue; }
+            if (!groups.TryGetValue(matches[0].Id, out var group)) groups[matches[0].Id] = group = [];
+            group.Add(p);
+        }
+        foreach (var (id, group) in groups)
+        {
+            var heads = ProgressPoint.Heads(group);
+            var item = byId[id];
+            if (heads.Length != 1) { conflicts++; continue; }
+            var p = heads[0];
+            if (item.Same(p) || c.Delivered.GetValueOrDefault(id) == p.Id) continue;
+            var previous = c.Seen.GetValueOrDefault(id)?.Point;
+            if (item.Played || (item.Value != 0 && (previous == null || p.Clock.GetValueOrDefault(previous.Origin) < previous.Sequence)))
+            { conflicts++; continue; }
+            jobs.Add((item,p));
+        }
+        return (jobs, conflicts, missing, ambiguous);
+    }
+
+    private async Task Push(Guid owner, CompatAccount c, SyncAccount account, CompatItem[] items, SyncFrame frame, CancellationToken ct)
+    {
+        var client = Client(owner,c);
+        var (jobs, conflicts, _, ambiguous) = SelectWrites(c,items,frame);
+        foreach (var (item,p) in jobs.Take(100))
+        {
+            var id = item.Id;
+            if (!store.Update(owner, a =>
+            {
+                if (a.PolicyRevision != account.PolicyRevision) return false;
+                a.Jellyfin.Single(s => s.Node == c.Node).InFlight[id] = p;
+                return true;
+            })) break;
+            if (!await client.Write(item,p,ct)) { conflicts++; continue; }
+            store.Update(owner, a =>
+            {
+                var active = a.Jellyfin.Single(s => s.Node == c.Node);
+                active.InFlight.Remove(id);
+                active.Delivered[id] = p.Id;
+                active.Seen[id] = new(p.Played ? -1 : p.Position, p);
+                return ++active.Sent;
+            });
+        }
+        store.Update(owner, a => a.Jellyfin.Single(s => s.Node == c.Node).Conflicts = conflicts + ambiguous);
+    }
+}

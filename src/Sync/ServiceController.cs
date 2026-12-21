@@ -19,11 +19,16 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
             AccessStore.Owner(User) is not { } id || engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
         var hub = engine.Providers;
         var provider = request.Provider;
-        if (provider is not (1 or 2)) return BadRequest();
+        if (provider is not (1 or 2 or 4)) return BadRequest();
         try
         {
             switch (operation)
             {
+                case "Start" when provider == 4:
+                    return Ok(hub.StartMal(id));
+                case "Connect" when provider == 4 && request.Token is { Length: >= 8 and <= 8192 } callback:
+                    await hub.ConnectMal(id, callback.Trim(), ct);
+                    return NoContent();
                 case "Start" when provider == 1:
                     return Ok(await hub.Start(id, ct));
                 case "Poll" when provider == 1:
@@ -53,7 +58,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                         if (imports.List(id).Count(b => b.Status is "Pending" or "Applying" or "Undoing") >= 10)
                             return StatusCode(429);
                         var (rows, skipped) = engine.Catalog.Review(active, entries, current.Exclude);
-                        var name = provider == 1 ? "Trakt" : "AniList";
+                        var name = provider switch { 1 => "Trakt", 2 => "AniList", _ => "MyAnimeList" };
                         Guid? batch = rows.Length > 0 ? Guid.NewGuid() : null;
                         if (batch.HasValue)
                             imports.Save(id, new(batch.Value, Guid.Empty, name, name + " · " + connection.Name,

@@ -19,6 +19,8 @@ async function run() {
     let issued;
     let approved = false;
     let linked = false;
+    let remote = false;
+    let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
     let options;
     let use;
@@ -42,16 +44,30 @@ async function run() {
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
+            Jellyfin:{Servers:['D'],Links:remote ? [{Server:'D',Name:'Other <img src=x>',Mode:'Future',
+                Rules:remoteRules,Sent:0,Received:0,Conflicts:0}] : []},
             Folders: [{Id:'folder',Name:'Movies <img src=x>'}],
-            Services:{Trakt:true,AniList:'123', Connections:[{Provider:1,Name:'Tester',Mask:0,Minutes:15,
+            Services:{Mal:true,Trakt:true,AniList:'123', Connections:[{Provider:1,Name:'Tester',Mask:0,Minutes:15,
                 Ready:true,Share:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}],
                 Routes:linked ? [{Id:'dest',Host:'B', Provider:2, Mask:4,Confirmed:0}] : [],Selected:[]},
             Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Conflicts: [], Offline: [], Pending: 0 };
+        else if (path === 'POST Sync/Jellyfin/Start') {
+            assert.deepEqual(JSON.parse(opts.body), {Server:'D',Mode:'Future'});
+            body = {Code:'456789'};
+        } else if (path === 'POST Sync/Jellyfin/Poll') { remote=true; body={Connected:true}; }
+        else if (path === 'POST Sync/Jellyfin/Settings') remoteRules=JSON.parse(opts.body).Rules;
+        else if (path === 'POST Sync/Jellyfin/Preview') body=[{Server:'D',Changes:0,Missing:0,Ambiguous:0,Conflicts:0}];
+        else if (path === 'POST Sync/Jellyfin/Disconnect') { remote=false; body={Revoked:true}; }
+        else if (path === 'POST Sync/Now') body = {};
         else if (path === 'POST Sync/Invite') {
             rules = JSON.parse(opts.body).Rules;
             body = { Code: 'x'.repeat(43) };
         }
         else if (path === 'POST Sync/Rules') rules = JSON.parse(opts.body).Rules;
+        else if (path === 'POST Sync/Services/Start') {
+            assert.equal(JSON.parse(opts.body).Provider, 4);
+            body = {Url:'https://myanimelist.net/v1/oauth2/authorize?state=fixture'};
+        } else if (path === 'POST Sync/Services/Connect') options = JSON.parse(opts.body);
         else if (path === 'POST Sync/Services/Settings') options = JSON.parse(opts.body);
         else if (path === 'POST Sync/Services/Use') use = JSON.parse(opts.body);
         else if (path === 'POST Letterboxd/Import') {
@@ -99,6 +115,27 @@ async function run() {
     await click('Deshacer cambios');
     assert.equal(status, 'Undone');
     assert.ok(panel.textContent.includes('Trakt') && panel.textContent.includes('AniList'));
+    await click('Conectar MyAnimeList');
+    const mal = panel.querySelector('a[href^="https://myanimelist.net/"]').parentNode.querySelector('input');
+    assert.equal(mal.type,'password');
+    mal.value = 'http://localhost/cb?state=fixture&code=ok';
+    await click('Validar MyAnimeList');
+    assert.equal(options.Provider, 4);
+    assert.equal(mal.value, '');
+    await click('Conectar con D');
+    assert.ok(panel.textContent.includes('456789'));
+    await click('Comprobar D');
+    const compatible = panel.querySelector('.sync-compat');
+    assert.ok(compatible.textContent.includes('Other <img src=x>') && !compatible.querySelector('img'));
+    assert.equal(compatible.querySelector('.sync-direction').value,'none');
+    compatible.querySelector('.sync-direction').value = 'in';
+    await click('Guardar permisos de D');
+    assert.equal(remoteRules.Receive,15);
+    assert.equal(remoteRules.Send,0);
+    assert.equal(remoteRules.Services,0);
+    assert.ok(!remoteRules.Relay && !remoteRules.Forward);
+    await click('Desconectar de D');
+    assert.ok(!remote);
     const picker = panel.querySelector('.letterboxd-file');
     const file = { name: 'ratings.csv', size: 130, text: async () =>
         '\ufeffDate,Name,Year,Letterboxd URI,Rating,Review\r\n2026-01-03,"A, ""B""",2005,test,4.5,"private\nreview"\r\n2026-01-04,Other,2009,test,2,' };

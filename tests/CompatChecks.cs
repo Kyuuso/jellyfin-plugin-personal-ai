@@ -1,0 +1,34 @@
+using Jellyfin.Plugin.PersonalAI.Sync;
+
+internal static class CompatChecks
+{
+    internal static void Run(Action<bool,string> check)
+    {
+        check(!new CompatServer("D", "http://example.test/").Valid(), "plain Jellyfin always requires https");
+        check(!new CompatServer("D", "https://foo@example.test/").Valid(), "no credentials in server url");
+        var key = new MediaKey("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, "");
+        var id = Guid.NewGuid();
+        var c = new CompatAccount { Mode = "Future", Rules = new(Receive: 15) };
+        var first = new CompatItem(id, key, 10000000000, false, DateTimeOffset.UtcNow);
+        c.Observe([first], true);
+        check(!c.Points().Any(), "future only baseline");
+        c.Observe([first with { Position = 20000000000 }], false);
+        var point = c.Points().Single();
+        check(point.Origin == c.Node && point.Position == 20000000000 && point.Valid(), "remote playback observation");
+        c.Observe([first with { Position = 20000000000 }], false);
+        check(c.Points().Single().Id == point.Id, "stable replay");
+        c.Rules = new(Receive: 1);
+        check(!c.Points().Any(), "watched-only compatibility");
+        c.Rules = new(Forward: false);
+        check(!c.Points().Single().MayForward, "no relay without consent");
+        c.Observe([], false);
+        check(!c.Points().Any(), "removed or inaccessible item suppressed");
+        var sent = ProgressPoint.New(Guid.NewGuid(),1,key,first.Position,false,DateTimeOffset.UtcNow,[]);
+        c.InFlight[id] = sent;
+        c.Observe([first],false);
+        check(c.Sent == 1 && c.Delivered[id] == sent.Id && !c.Points().Any(), "lost write acknowledgement reconciled without echo");
+        c.Observe([first with { Position = 0 }],false);
+        check(CompatHub.SelectWrites(c,[first with { Position = 0 }],new([sent.Origin],[sent],[],null)).Jobs.Count == 0,
+            "do not reapply a confirmed progress change after a remote reset");
+    }
+}

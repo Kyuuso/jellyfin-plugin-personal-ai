@@ -1,0 +1,66 @@
+using Jellyfin.Plugin.PersonalAI.Sync;
+
+internal static class MalChecks
+{
+    internal static async Task Run(Action<bool, string> check)
+    {
+        check(ProviderFlow.Supported(4) == 4, "MAL only supports watched episodes");
+        var owner = Guid.NewGuid();
+        var options = new ProviderOptions(MalId:"client", MalRedirectUri:"http://localhost:8765/callback");
+        check(options.Enabled(4) && !(options with { MalRedirectUri="http://public.test/callback" }).Enabled(4), "MAL callback restrictions");
+        var auth = new MalAuth();
+        var ticket = System.Text.Json.JsonSerializer.SerializeToElement(auth.Start(owner,options));
+        var url = new Uri(ticket.GetProperty("Url").GetString()!);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(url.Query);
+        var callback = options.MalRedirectUri + "?code=fixture&state=" + query["state"];
+        bool Reject(Guid id, string value)
+        {
+            try { auth.Complete(id,options,value); return false; }
+            catch (InvalidOperationException) { return true; }
+        }
+        check(Reject(Guid.NewGuid(),callback) && Reject(owner,callback.Replace("localhost","untrusted.test")) &&
+            Reject(owner,callback+"&code=other") && Reject(owner,callback+"x"), "MAL reject wrong account, redirect, repeated parameters, state");
+        var approved = auth.Complete(owner,options,callback);
+        check(approved.Code == "fixture" && approved.Verifier == query["code_challenge"] && Reject(owner,callback), "MAL single use PKCE");
+        var handler = new Mock();
+        using var http = new HttpClient(handler);
+        var api = new ProviderApi(http,options);
+        var token = await api.MalToken(null,null,"refresh",default);
+        check(token.Refresh=="rotated","MAL refresh");
+        var media = new MediaKey("Episode",new(),new() { ["Mal"]="77" },1,3,20000000,"");
+        var p = ProgressPoint.New(owner,1,media,0,true,DateTimeOffset.UtcNow,[]);
+        check(await api.Send(4,token,p,true,default)=="Uncertain" && handler.Writes==0,"MAL reconcile read only");
+        check(await api.Send(4,token,p with { Media=media with { Episode=5 } },false,default)=="Skipped","MAL no episode gaps");
+        check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL sequential PATCH");
+        check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL suppress duplicate");
+        var destination = Guid.NewGuid();
+        var frame = new SyncFrame([owner],[p with { Mal=destination }],[],Routes:[new(owner,destination,4,4,[])]);
+        var denied = new LinkRules(Services:3).Outbound(frame,owner,services:7);
+        var allowed = new LinkRules(Services:4).Outbound(frame,owner,services:4);
+        check(denied.Points.Single().Mal==null && denied.Routes!.Length==0 && allowed.Points.Single().Mal==destination &&
+            allowed.Routes!.Length==1, "MAL destination and receipts require both permissions");
+    }
+
+    private sealed class Mock : HttpMessageHandler
+    {
+        internal int Writes;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
+            if (req.Headers.Contains("trakt-api-key") || req.RequestUri!.Scheme!="https") throw new Exception("MAL credentials");
+            object result;
+            if (req.RequestUri.AbsoluteUri=="https://myanimelist.net/v1/oauth2/token" && body.Contains("refresh_token=refresh"))
+                result = new { access_token="mal-fixture", refresh_token="rotated", expires_in=3600 };
+            else if (req.Headers.Authorization?.Parameter!="mal-fixture") throw new Exception("MAL authorization");
+            else if (req.Method==HttpMethod.Get && req.RequestUri.AbsolutePath=="/v2/anime/77")
+                result = new { id=77, media_type="tv", num_episodes=12, my_list_status=new { status="watching", num_episodes_watched=2+Writes } };
+            else if (req.Method==HttpMethod.Patch && req.RequestUri.AbsolutePath=="/v2/anime/77/my_list_status" && body=="num_watched_episodes=3")
+            {
+                Writes++;
+                result = new { num_episodes_watched=3 };
+            }
+            else throw new Exception("Unexpected MAL request");
+            return new(System.Net.HttpStatusCode.OK) { Content=System.Net.Http.Json.JsonContent.Create(result) };
+        }
+    }
+}

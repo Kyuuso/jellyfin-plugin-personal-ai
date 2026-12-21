@@ -10,6 +10,8 @@ internal sealed class SyncStore
     private readonly string _folder;
     private readonly object _gate = new();
     private readonly Dictionary<Guid, SyncAccount> _accounts = [];
+    private readonly HashSet<Guid> _unavailable = [];
+    internal bool Unavailable(Guid owner) => _unavailable.Contains(owner);
 
     internal SyncStore(string folder)
     {
@@ -17,8 +19,25 @@ internal sealed class SyncStore
         Config = SyncConfig.Load(folder);
         if (!Config.Enabled || !Directory.Exists(_folder)) return;
         foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
-            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id))
-                _accounts[id] = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file)) ?? throw new InvalidDataException();
+        {
+            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
+            try
+            {
+                var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
+                if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
+                    Jellyfin: not null, Local: not null, Applied: not null, Using: not null, Conflicts: not null,
+                    Imported: not null, Available: not null, Baseline: not null, Pending: not null, Offline: not null }
+                    || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
+                    || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
+                    || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
+                _accounts[id] = account;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // Preserve the damaged file for restoration. Other users must still be able to start Jellyfin.
+                _unavailable.Add(id);
+            }
+        }
     }
 
     internal SyncConfig Config { get; }
@@ -29,7 +48,8 @@ internal sealed class SyncStore
 
     internal Guid[] Active()
     {
-        lock (_gate) return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Providers.Any(p => p.Mask != 0 && p.Minutes > 0))
+        lock (_gate) return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
+            || e.Value.Drafts.Any(d => d.Prepared != null) || e.Value.Providers.Any(p => p.Mask != 0 && p.Minutes > 0))
             .Select(e => e.Key).ToArray();
     }
 
@@ -61,7 +81,7 @@ internal sealed class SyncStore
     {
         lock (_gate)
         {
-            if (!_accounts.TryGetValue(owner, out var a) || a.Links.Count != 0 || a.Providers.Count != 0
+            if (!_accounts.TryGetValue(owner, out var a) || a.Links.Count != 0 || a.Jellyfin.Count != 0 || a.Providers.Count != 0
                 || a.Invites.Any(i => i.Expires > DateTimeOffset.UtcNow)
                 || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
             File.Delete(Path.Combine(_folder, owner.ToString("N") + ".json"));
@@ -93,6 +113,7 @@ internal sealed class SyncStore
     {
         lock (_gate)
         {
+            if (Unavailable(owner)) throw new InvalidOperationException("Account data unavailable");
             var before = _accounts.GetValueOrDefault(owner);
             var account = before == null ? new SyncAccount() :
                 JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.SerializeToUtf8Bytes(before))!;
@@ -108,6 +129,23 @@ internal sealed class SyncStore
         }
     }
 
+    internal (Guid Node, string Peer, string Token, string Operation)? Revoke(Guid owner, Guid id)
+    {
+        lock (_gate)
+        {
+            if (!_accounts.TryGetValue(owner, out var a)) return null;
+            if (a.Links.FirstOrDefault(l => l.Id == id) is { } link)
+            {
+                Unlink(owner,id);
+                return (a.Node,link.Peer,link.Token,"Remove");
+            }
+            if (a.Drafts.FirstOrDefault(d => d.Id == id) is not { } draft) return null;
+            Update(owner,current => current.Drafts.RemoveAll(d => d.Id == id));
+            Cleanup(owner);
+            return (a.Node,draft.Peer,draft.Token,draft.Prepared == null ? "Cancel" : "Remove");
+        }
+    }
+
     internal void Unlink(Guid owner, Guid link)
     {
         Update(owner, account =>
@@ -118,15 +156,15 @@ internal sealed class SyncStore
             account.Pending = [];
             account.Conflicts.Clear();
             account.Offline = [];
-            if (account.Links.Count == 0)
+            if (account.Links.Count == 0) account.Using.Clear();
+            if (account.Links.Count == 0 && account.Jellyfin.Count == 0)
             {
-                account.Using.Clear();
                 foreach (var (item, point) in account.Applied)
                     account.Baseline[item] = point.Played ? -1 : point.Position;
                 account.Applied.Clear();
                 account.LastSync = null;
             }
-            if (account.Links.Count == 0 && account.Providers.Count == 0)
+            if (account.Links.Count == 0 && account.Jellyfin.Count == 0 && account.Providers.Count == 0)
             {
                 account.Local.Clear();
                 account.Baseline.Clear();

@@ -35,6 +35,7 @@ public sealed class Services : IPluginServiceRegistrator
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai")));
         services.AddSingleton<SyncLibrary>();
         services.AddSingleton<ProviderHub>();
+        services.AddSingleton<CompatHub>();
         services.AddSingleton<SyncEngine>();
         services.AddHostedService(provider => provider.GetRequiredService<SyncEngine>());
         services.AddHostedService<ProfileLink>();

@@ -40,7 +40,8 @@ El receptor entrega un identificador de sesión público mediante HTTP 428 al em
 - Solo se aplican coincidencias visibles y únicas con identificadores compatibles. La tolerancia de duración es el menor valor entre el 0,5 % y 60 segundos. La identificación de ediciones es conservadora y limitada a etiquetas reconocidas. Los capítulos requieren identificador propio o identificación de serie y numeración coincidente.
 - Se preservan notas, favoritos y contadores de reproducción. La marca de visto no se borra al repetir un título. La sincronización no propaga desmarcados ni las escrituras de importaciones. Al aplicar un cambio no se emite otro evento de reproducción.
 - Se reintenta consultando el origen cuando vuelve a estar accesible. Un intermediario aislado del origen no entrega a ciegas una copia almacenada. Los conflictos aplazan la escritura y las revocaciones se detectan al reconectar. No hay un centro de sincronización.
-- Este prototipo requiere el plugin en todos los servidores y administradores de confianza. Está limitado a redes pequeñas. Quedan pendientes las pruebas de carga con catálogos grandes, los fallos durante la activación del enlace y las conexiones a servidores sin plugin.
+- La red de pares admite hasta ocho nodos al vincular y requiere administradores de confianza. Un Jellyfin sin plugin puede incorporarse como extremo mediante Conexión rápida. La sesión de ese extremo se guarda únicamente en el servidor donde se autorizó.
+- Si se pierde la confirmación, el perfil muestra el vínculo pendiente y permite reintentarlo o cancelarlo. El servidor comprueba la activación con el otro extremo tras reiniciar. La propuesta original caduca a los diez minutos. Una propuesta caducada requiere una nueva invitación. Si un archivo de cuenta está dañado, se bloquean sus escrituras hasta restaurarlo y reiniciar Jellyfin.
 
 ## Opciones de cada vínculo
 
@@ -49,7 +50,30 @@ En **Perfil → Jellyfin Personal Sync & AI**, abre **Permisos del nuevo víncul
 - Elige **Solo recibir**, **Solo enviar**, **Bidireccional** o **En pausa** desde la perspectiva del servidor actual. Los dos extremos deben permitir el flujo. Para cada sentido hay cuatro casillas independientes, películas vistas, progreso de películas, episodios vistos y progreso de episodios.
 - **Excluir bibliotecas** se aplica a la copia local. Si un servidor intermedio carece del título, no puede conocer la biblioteca de origen. Exclúyela en el servidor que la contiene.
 - **Reenviar actividad de otros Jellyfin** permite que B transmita a C lo recibido de A. Desactiva **Permitir que el otro servidor siga reenviando** en A para que la información se quede en B.
-- Los vínculos anteriores conservan el intercambio de progreso entre Jellyfin. Las dos casillas de proveedores empiezan desmarcadas.
+- Los vínculos anteriores conservan el intercambio de progreso entre Jellyfin. Las tres casillas de proveedores empiezan desmarcadas.
+
+## Conectar un Jellyfin sin plugin
+
+En el servidor con plugin, añade la lista opcional `Jellyfin` a `sync.json` y configura `JELLYFIN_PERSONAL_SYNC_KEY` como se indica más abajo. Cada nombre debe ser único. Si ya hay pares o proveedores configurados, conserva sus entradas. El administrador del otro Jellyfin debe permitir [Conexión rápida](https://jellyfin.org/docs/general/server/quick-connect/).
+
+```json
+{
+  "Enabled": true,
+  "Name": "B",
+  "Peers": [],
+  "Jellyfin": [
+    { "Name": "D", "Url": "https://d.example.test/jellyfin" }
+  ]
+}
+```
+
+1. En tu perfil de B abre **Jellyfin sin plugin**, elige D y selecciona el alcance. Pulsa **Conectar con D**. Introduce el código privado en tu perfil de D y vuelve a B para pulsar **Comprobar D**. El código caduca en cinco minutos.
+2. Comprueba el nombre de la cuenta. El intercambio empieza en pausa. Elige la dirección, las categorías y las exclusiones. Pulsa **Guardar permisos de D**, revisa la estimación y confirma. Si el historial cambia durante el proceso, se vuelve a leer antes de escribir.
+3. Para que el progreso viaje de D a A por B, permite recibir de D y activa **Reenviar lo recibido a mis otros Jellyfin**. El vínculo de B a A también debe permitir el reenvío. Para el camino inverso, permite enviar a D y activa **Reenviar actividad de otros Jellyfin** en ese enlace. B puede realizar ambos recorridos aunque carezca del título.
+4. B consulta D cada cinco minutos y al pulsar **Sincronizar ahora**. **Solo desde ahora** toma la primera lectura como referencia. Las ediciones incompatibles, los avances independientes y los vistos que se perderían quedan sin sobrescribir. Se revalida el estado antes de cada escritura, con un máximo de 100 envíos por recorrido. D puede participar como extremo de varios vínculos independientes, pero carece del protocolo de reenvío y confirmación de los pares con plugin.
+5. **Desconectar de D** elimina el vínculo local e intenta cerrar la sesión en D. Si falla, ciérrala también desde D. Lo ya aplicado se conserva.
+
+Conexión rápida crea una sesión de usuario convencional con sus permisos. Úsala solo en servidores de confianza. B guarda el token cifrado, asociado a la cuenta, al dispositivo y a la URL autorizada. El tráfico entre B y D usa HTTPS. La capa de cifrado adicional entre plugins y las conexiones compartidas de proveedores solo están disponibles entre pares compatibles. Para detectar cambios, B consulta el catálogo visible y los estados de esa cuenta, incluso en modo de solo envío. Procura que los proxies no registren parámetros de Conexión rápida.
 
 ## Servicios externos · compilación local
 
@@ -65,7 +89,9 @@ Añade `Providers` al mismo archivo `sync.json` solo en la instancia que va a gu
   "Providers": {
     "TraktId": "<client_id de Trakt>",
     "TraktSecret": "<client_secret de Trakt>",
-    "AniListId": "<client_id numérico de AniList>"
+    "AniListId": "<client_id numérico de AniList>",
+    "MalId": "<client_id de MyAnimeList>",
+    "MalRedirectUri": "http://localhost:8765/callback"
   }
 }
 ```
@@ -74,19 +100,21 @@ Define en el proceso de Jellyfin la variable `JELLYFIN_PERSONAL_SYNC_KEY` con 32
 
 Utiliza una aplicación registrada para [Trakt](https://developer.trakt.tv/docs/authentication-oauth) y configura en [AniList](https://docs.anilist.co/guide/auth/) el retorno `https://anilist.co/api/v2/oauth/pin`. El perfil utiliza HTTPS para las autorizaciones, salvo en el equipo local. No compartas códigos, secretos ni tokens con agentes o grupos.
 
+En [MyAnimeList](https://myanimelist.net/apiconfig/references/authorization), registra exactamente la misma URL de retorno que en `MalRedirectUri`. Usa un retorno HTTPS de confianza o una dirección de bucle local. Añade `MalSecret` únicamente si el tipo de aplicación requiere un secreto. La autorización usa PKCE y un valor de estado ligado a la cuenta local, de un solo uso y válido diez minutos.
+
 ### Conectar, importar y enviar
 
-1. Abre **Servicios externos** en tu perfil. En Trakt, solicita un código, autorízalo en la página indicada y pulsa **Comprobar autorización**. Para AniList, abre **Autorizar en AniList**, copia el token privado de la página del proveedor y pégalo solo en tu perfil de Jellyfin. La conexión nueva empieza sin envíos.
-2. En **Traer datos para revisar**, elige vistos o valoraciones y selecciona la página. Trakt consulta 100 entradas por página y AniList 50. La importación tiene un máximo de 200 cambios por lote. Abre **Importaciones e historial** para revisar, confirmar, rechazar o deshacer. Si una página de series supera el límite, confirma los cambios revisados y vuelve a pedir la página para obtener los restantes. Los lotes de un proveedor desconectado no se pueden confirmar.
+1. Abre **Servicios externos** en tu perfil. En Trakt, solicita un código, autorízalo en la página indicada y pulsa **Comprobar autorización**. Para AniList, abre **Autorizar en AniList**, copia el token privado de la página del proveedor y pégalo solo en tu perfil de Jellyfin. En MyAnimeList pulsa **Conectar MyAnimeList** y abre **Autorizar en MyAnimeList**. Tras autorizar, pega la URL completa de respuesta en el campo privado y pulsa **Validar MyAnimeList**. Con un retorno local puede aparecer un error de conexión en el navegador. Copia la dirección sin compartirla. Las conexiones nuevas empiezan sin envíos.
+2. En **Traer datos para revisar**, elige vistos o valoraciones y selecciona la página. Trakt consulta 100 entradas por página y AniList y MyAnimeList consultan 50 cada uno. La importación tiene un máximo de 200 cambios por lote. Abre **Importaciones e historial** para revisar, confirmar, rechazar o deshacer. Si una página de series supera el límite, confirma los cambios revisados y vuelve a pedir la página para obtener los restantes. Los lotes de un proveedor desconectado no se pueden confirmar.
 3. Para enviar, marca las categorías y guarda el servicio. Elige sincronización manual, cada minuto, cada 15 minutos, cada hora o diaria. **Sincronizar ahora** anticipa la consulta. Cambiar el alcance inicia un periodo nuevo. Solo se transmite actividad posterior a la autorización. El envío automático toma el último estado de cada título, hasta cinco operaciones por ciclo y cuenta externa.
-4. Trakt recibe vistos y posiciones de películas y episodios con identificadores compatibles. AniList recibe episodios vistos de la primera temporada con ID AniList de serie y numeración consecutiva. Se omiten saltos y series pausadas o abandonadas. No se convierte el porcentaje de reproducción en episodios vistos. Los proveedores no reciben notas automáticamente.
-5. **Desconectar** elimina la autorización guardada y deja de ofrecerla. El plugin solicita la revocación en Trakt. Si falla o usas AniList, revoca también en el proveedor.
+4. Trakt recibe vistos y posiciones de películas y episodios con identificadores compatibles. AniList y MyAnimeList reciben episodios vistos de la primera temporada con el identificador de serie del servicio y numeración consecutiva. Se omiten saltos y series pausadas o abandonadas. No se convierte el porcentaje de reproducción en episodios vistos. Los proveedores no reciben notas automáticamente.
+5. **Desconectar** elimina la autorización guardada y deja de ofrecerla. El plugin solicita la revocación en Trakt. Si falla o usas AniList o MyAnimeList, revoca también en el proveedor.
 
 ### Usar desde A una cuenta configurada en C
 
 1. En C autoriza el servicio, marca lo que se puede enviar y **Ofrecer esta conexión a mis Jellyfin autorizados**. Guarda la configuración.
 2. En cada extremo de A ↔ B y B ↔ C habilita el proveedor en **Permisos del vínculo**. Revisa las direcciones y el reenvío. Los datos deben poder viajar de A a C y las confirmaciones volver a A.
-3. En A pulsa **Sincronizar ahora**, abre el proveedor, selecciona las categorías y pulsa **Usar Trakt de C** o **Usar AniList de C**. Cada perfil elige un único destino por proveedor. La autorización y el token permanecen en C. B puede retransmitir aunque no tenga la película. En A se puede dejar de usar la conexión en cualquier momento.
+3. En A pulsa **Sincronizar ahora**, abre el proveedor, selecciona las categorías y pulsa **Usar Trakt de C**, **Usar AniList de C** o **Usar MyAnimeList de C**. Cada perfil elige un único destino por proveedor. La autorización y el token permanecen en C. B puede retransmitir aunque no tenga la película. En A se puede dejar de usar la conexión en cualquier momento.
 4. El emisor registra el identificador de cada cambio antes de llamar al proveedor. Si la respuesta se pierde, comprueba el estado hasta tres veces con un intervalo mínimo de diez minutos mientras el cambio siga disponible. Una operación incierta no se reenvía a ciegas. El emisor comunica hasta 128 identificadores de entregas confirmadas por conexión. Un proveedor sin idempotencia no permite garantizar exactamente una entrega ante cualquier fallo. Si una instancia no está disponible, los demás Jellyfin pueden seguir usando sus vínculos activos.
 
 ### Letterboxd
@@ -97,31 +125,29 @@ En **Letterboxd → Importar o exportar CSV**, elige `ratings.csv` para notas o 
 
 ## Pruebas
 
-El laboratorio reproducible usa imágenes locales de Jellyfin 12.4, Nginx Alpine y Python 3.12 Slim, OpenSSL, FFmpeg y una compilación Release del plugin. Ejecuta los comandos en la raíz del proyecto. La configuración se crea una sola vez en `.work/cluster`. Todas las redes son internas. La autoridad de certificación temporal solo se monta dentro del laboratorio. El simulador de Trakt y AniList acepta exclusivamente los valores ficticios de las pruebas.
+El laboratorio reproducible usa imágenes locales de Jellyfin 12.4, Nginx Alpine y Python 3.12 Slim, OpenSSL, FFmpeg y una compilación Release del plugin. Ejecuta los comandos en la raíz del proyecto. La configuración se crea una sola vez en `.work/cluster`. Todas las redes son internas. La autoridad de certificación temporal solo se monta dentro del laboratorio. El simulador de Trakt, AniList y MyAnimeList acepta exclusivamente los valores ficticios de las pruebas.
 
 ```powershell
 dotnet build src/Jellyfin.Plugin.PersonalAI.csproj -c Release -v q /clp:ErrorsOnly
+dotnet build tests/Tests.csproj -c Release -v q /clp:ErrorsOnly
+dotnet tests/bin/Release/net10.0/Tests.dll
 python -I tests/lab_setup.py
+python -I tests/lab_load.py prepare 1000
 docker compose -f .work/cluster/compose.json up -d --pull never
-docker compose -f .work/cluster/compose.json exec -T tester python -I tests/lab_services.py setup
-docker compose -f .work/cluster/compose.json exec -T tester python -I tests/lab_services.py run
-docker compose -f .work/cluster/compose.json exec -T tester python -I tests/lab_services.py prepare
-docker compose -f .work/cluster/compose.json exec -T tester python -I tests/lab_services.py services
+& .\tests\verify_lab.ps1
 docker compose -f .work/cluster/compose.json down --volumes
 ```
 
 La suite `services` utiliza la implementación del plugin en las tres instancias. Verifica los sentidos de transferencia, las bibliotecas excluidas, la prohibición de reenvío en origen, la separación de cuentas, la confirmación y reversión de notas y el bloqueo de un lote cuando cambian los permisos. También prueba que importar un visto y editar después su nota no produce una reproducción nueva. A elige el destino que ofrece C a través de B y el proveedor simulado registra una única pausa al 50 %. Revocar la conexión corta los envíos externos. Las pruebas no acreditan el funcionamiento con cuentas reales ni la conectividad por Internet.
 
-Para repetir los cortes con este montaje, usa `tests/lab_services.py` en el contenedor tester con los pasos descritos abajo. Desconecta únicamente la pasarela `jpsync-local-check-gw-b-1` de `jpsync-local-check_wan` y conecta de nuevo con el alias `gw-b`. El cliente de pruebas dispone de una red de control independiente. Tras terminar, retira los contenedores y elimina los certificados, datos y contraseñas temporales de la carpeta de laboratorio creada para la prueba.
+El script comprueba que las siete redes sean internas y que estén los nueve contenedores previstos. Cada Jellyfin solo tiene acceso a su red local. El tráfico entre sedes pasa por sus pasarelas. B y C disponen de redes de control separadas para las pruebas de desconexión. D ejecuta Jellyfin sin el plugin. No se publican puertos en el equipo. Tras ejecutar `down`, retira el directorio desechable `.work/cluster`, que contiene certificados y credenciales ficticias.
 
-`tests/SyncChecks.cs` comprueba causalidad, reloj adelantado, selección de capítulos, ediciones y filtros por enlace. `tests/profile.cjs` prueba el perfil con un servidor simulado. `tests/isolated_sync.py` requiere tres instancias de laboratorio denominadas LocalSync-a, LocalSync-b y LocalSync-c en los puertos de bucle local 19547 a 19549, usuarios Testa, Testb, Testc y Otherb, y una contraseña aleatoria temporal en `.work/cluster/fake-password`. Solo A y C contienen la misma película ficticia de 100 minutos con TMDb 67890.
+Para probar la interfaz con jsdom disponible en Node.js, ejecuta `node --check src/Web/profile.js` y `node tests/profile.cjs`. Las pruebas de .NET comprueban además el cifrado y la deduplicación de 10.000 eventos, los permisos, la identificación de episodios y el aislamiento de un archivo de cuenta dañado.
 
-En la prueba de redes independientes cada Jellyfin se conectó exclusivamente a su propia red Docker interna, sin ruta directa hacia los otros dos. Tres proxies distintos se comunicaron por una red de tránsito simulada. Cada entrada usó su propio nombre, certificado TLS y prefijo de URL. Los puertos de bucle local solo los usó el cliente de prueba. No fue una prueba por Internet público.
+### Resultados del laboratorio local
 
-El recorrido básico se ejecuta con `python -I tests/isolated_sync.py`. Para probar cortes, utiliza el mismo comando con un argumento por paso. Ejecuta `prepare`, desconecta la pasarela de B de la red de tránsito, ejecuta `offline`, reinicia B y reconecta su pasarela. Ejecuta `catchup` y `automatic`. Desconecta de nuevo la pasarela de B, ejecuta `revoke`, reconéctala y termina con `check_revoked`.
-
-El 20/12/2026 se verificaron los seis bloqueos directos del puerto 8096 y las seis rutas TLS 1.3. C recibió 47 min 32 s de A sin copia local en B. La prueba cubrió avance en sentido inverso, retroceso voluntario, finalización, duplicados, un enlace directo adicional, conflictos, revocación durante el corte, recepción automática y recuperación de 50 min 20 s después de reiniciar B. Al añadir la película a B en una prueba posterior, solo la cuenta vinculada recibió el avance de 47 min 32 s.
-
-El 21/12/2026 se repitió la prueba con el cifrado por tramo, tres redes internas de Jellyfin, tres proxies TLS 1.3 y un cliente de pruebas aislado. Se comprobó el nombre y el GUID del plugin en cada instancia, el rechazo de cuerpos sin cifrar y de la cabecera anterior, el avance de 47 min 32 s sin copia en B, la recuperación a 50 min 20 s tras el corte y reinicio, la actualización automática y la revocación. En este laboratorio, el cliente accedía a cada proxy por la red de pruebas sin publicar puertos en el equipo. La interfaz se probó por separado con el perfil simulado.
-
-La última ejecución de la rama con servicios externos registró 272 peticiones entre servidores que terminaron correctamente con TLS 1.3 y contenido cifrado. El doble de Trakt registró una sola escritura al 50 %. Pasaron 169 comprobaciones .NET y la prueba del perfil web con jsdom. Quedan pendientes las cuentas reales de proveedor, la prueba por Internet público y la validación con catálogos grandes.
+- A envió a C una pausa en 47 min 32 s a través de B sin película. Se verificaron la vuelta de un visto, el retroceso voluntario, las dos modalidades de vínculo, los conflictos, las rutas circulares y la separación entre usuarios.
+- Al perder la respuesta de activación, el vínculo se recuperó al reiniciar B. Se verificó la revocación durante un corte y la recuperación con C aislado mientras B se reiniciaba. Tras añadir la película a B, la cuenta vinculada recibió los 52 min 30 s y la segunda cuenta permaneció a cero.
+- D permitió iniciar y cerrar una sesión con Conexión rápida, comprobar la cuenta antes de abrir el intercambio y sincronizar en ambas direcciones con A a través de B. El contador de reproducciones, los favoritos y la nota de D se conservaron.
+- Con 1.000 películas sintéticas en A y C se replicaron 266 cambios. El filtro de vistos retuvo ocho pausas hasta habilitarlas. Tres repeticiones posteriores produjeron cero cambios. Otra prueba separó dos montajes distintos de una película, transmitió la pausa y el final de un episodio y comprobó una sola escritura por simulador de AniList y MyAnimeList.
+- El laboratorio no acredita autorizaciones reales de proveedores ni conectividad por Internet público. Las pruebas no modifican el catálogo público ni el servidor de producción.
