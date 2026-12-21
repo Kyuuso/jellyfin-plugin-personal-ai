@@ -19,8 +19,8 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
 {
     internal static readonly Guid PluginId = Guid.Parse("a4198b25-662f-4296-871b-e40e1fb166a1");
     public override Guid Id => PluginId;
-    public override string Name => "Personal AI";
-    public override string Description => "Recomendaciones e importaciones con permisos por agente y confirmación personal.";
+    public override string Name => "Jellyfin Personal Sync & AI";
+    public override string Description => "Sincronización entre cuentas, claves por agente e importaciones con revisión personal.";
 }
 
 public sealed class Services : IPluginServiceRegistrator
@@ -53,7 +53,7 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
             var register = contract?.GetMethod("RegisterTransformation", BindingFlags.Public | BindingFlags.Static);
             if (register == null)
             {
-                logger.LogWarning("Personal AI requires File Transformation to add the profile button");
+                logger.LogWarning("Jellyfin Personal Sync & AI requires File Transformation to add the profile button");
                 return Task.CompletedTask;
             }
 
@@ -71,7 +71,7 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Personal AI could not add the web profile button");
+            logger.LogError(ex, "Jellyfin Personal Sync & AI could not add the web profile button");
         }
 
         return Task.CompletedTask;
@@ -87,7 +87,7 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
         var index = page.Contents.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
         return index < 0 || page.Contents.Contains("../AI/profile.js", StringComparison.Ordinal)
             ? page.Contents
-            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=local-sync\"></script>");
+            : page.Contents.Insert(index, "<script defer src=\"../AI/profile.js?v=local-sync-profile\"></script>");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

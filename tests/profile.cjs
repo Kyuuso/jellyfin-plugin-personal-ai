@@ -53,6 +53,7 @@ async function run() {
     const click = async text => { assert.ok(find(text), text); find(text).click(); await tick(); };
     await tick();
     const panel = doc.querySelector('.personal-ai');
+    assert.equal(panel.querySelector('summary').textContent, 'Jellyfin Personal Sync & AI');
     panel.open = true;
     await tick();
     const form = panel.querySelector('form');

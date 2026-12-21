@@ -12,9 +12,11 @@ internal sealed class SyncEngine(SyncStore store, SyncLibrary catalog, IUserData
 {
     internal SyncStore Store => store;
     internal SyncLibrary Catalog => catalog;
+    internal IReadOnlyDictionary<string, PeerChannel> Channels { get; } = (store.Config.Peers ?? [])
+        .ToDictionary(p => p.Name, p => new PeerChannel(store.Config.Name, p));
     private readonly HttpClient _client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
-        Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 16 * 1024 * 1024
+        Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = PeerChannel.MaxEnvelope
     };
 
     private void OnSave(object? sender, UserDataSaveEventArgs args)
@@ -56,20 +58,36 @@ internal sealed class SyncEngine(SyncStore store, SyncLibrary catalog, IUserData
     private async Task<SyncReply> Call(string name, string action, SyncWire wire, CancellationToken ct)
     {
         var peer = store.Peer(name);
-        if (peer == null) return new(Error: "Offline");
-        using var request = new HttpRequestMessage(HttpMethod.Post, peer.Url.TrimEnd('/') + "/AI/Sync/Peer/" + action);
-        request.Headers.Add("X-Sync-Peer", store.Config.Name);
-        request.Headers.Add("X-Sync-Key", peer.Secret);
-        request.Content = JsonContent.Create(wire, options: JsonSerializerOptions.Default);
+        if (peer == null || !Channels.TryGetValue(name, out var channel)) return new(Error: "Offline");
         try
         {
-            using var response = await _client.SendAsync(request, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return new(Error: "Offline");
-            var reply = await response.Content.ReadFromJsonAsync<SyncReply>(JsonSerializerOptions.Default, ct).ConfigureAwait(false);
-            if (reply == null || !Valid(reply.Frame) || !Valid(reply.Offer?.Frame)) return new(Error: "Invalid");
-            return reply;
+            var session = channel.Remote;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, peer.Url.TrimEnd('/') + "/AI/Sync/Peer/" + action);
+                request.Headers.Add("X-Sync-Peer", store.Config.Name);
+                request.Headers.Add("X-Sync-Session", session.ToString("N"));
+                var packet = session == Guid.Empty ? null : channel.Request(action, session, wire);
+                request.Content = packet == null ? JsonContent.Create(new { }) :
+                    JsonContent.Create(packet, options: JsonSerializerOptions.Default);
+                using var response = await _client.SendAsync(request, ct).ConfigureAwait(false);
+                // A stale session is rejected before any account operation runs.
+                if (response.StatusCode == System.Net.HttpStatusCode.PreconditionRequired && attempt == 0 &&
+                    response.Headers.TryGetValues("X-Sync-Session", out var values) &&
+                    Guid.TryParseExact(values.FirstOrDefault(), "N", out var next) && next != Guid.Empty && next != session)
+                {
+                    channel.Remote = session = next;
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode || packet == null) return new(Error: "Offline");
+                var encrypted = await response.Content.ReadFromJsonAsync<PeerPacket>(JsonSerializerOptions.Default, ct).ConfigureAwait(false);
+                var reply = encrypted == null ? null : channel.ReadReply(action, session, packet, encrypted);
+                if (reply == null || !Valid(reply.Frame) || !Valid(reply.Offer?.Frame)) return new(Error: "Invalid");
+                return reply;
+            }
+            return new(Error: "Offline");
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException or InvalidOperationException)
         {
             ct.ThrowIfCancellationRequested();
             return new(Error: "Offline");

@@ -6,8 +6,18 @@ namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 internal sealed record SyncPeer(string Name, string Url, string Secret)
 {
-    internal bool Valid() => !string.IsNullOrWhiteSpace(Name) && Name.Length <= 64 && Secret is { Length: >= 32 and <= 256 }
-        && !Secret.Any(char.IsControl) && Uri.TryCreate(Url, UriKind.Absolute, out var uri)
+    internal byte[] Key()
+    {
+        if (Secret is not { Length: >= 43 and <= 256 } || Secret.Any(char.IsWhiteSpace)) return [];
+        var text = Secret.Replace('-', '+').Replace('_', '/');
+        try { return Convert.FromBase64String(text.PadRight((text.Length + 3) / 4 * 4, '=')); }
+        catch (FormatException) { return []; }
+    }
+
+    internal static bool ValidName(string name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 64
+        && name.All(c => c >= ' ' && c <= '~' && c != ',') && name.Trim() == name;
+
+    internal bool Valid() => ValidName(Name) && Key().Length >= 32 && Uri.TryCreate(Url, UriKind.Absolute, out var uri)
         && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
 }
 
@@ -18,10 +28,10 @@ internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPe
         var path = Path.Combine(folder, "sync.json");
         if (!File.Exists(path)) return new();
         var config = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(path));
-        if (config is not { Enabled: true, Peers.Length: > 0 and <= 16 } || string.IsNullOrWhiteSpace(config.Name)
+        if (config is not { Enabled: true, Peers.Length: > 0 and <= 16 } || !SyncPeer.ValidName(config.Name)
             || config.Peers.Any(p => p == null || !p.Valid() || p.Name == config.Name)
             || config.Peers.DistinctBy(p => p.Name).Count() != config.Peers.Length
-            || config.Peers.DistinctBy(p => p.Secret).Count() != config.Peers.Length) return new();
+            || config.Peers.DistinctBy(p => Convert.ToBase64String(p.Key())).Count() != config.Peers.Length) return new();
         return config;
     }
 }

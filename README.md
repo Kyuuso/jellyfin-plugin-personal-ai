@@ -1,4 +1,6 @@
-# Personal AI para Jellyfin
+# Jellyfin Personal Sync & AI
+
+En esta [rama de desarrollo](docs/LOCAL-SYNC.md), el apartado del perfil se llama **Jellyfin Personal Sync & AI**. El catálogo y las instrucciones de instalación de la versión pública 1.5.0.0 mantienen los nombres **Personal AI** e **Integraciones de IA**. Las rutas `/AI` y el directorio de datos se conservan.
 
 **Jellyfin 12.4 · .NET 10 · [Descargas](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases) · [English](README.en.md)**
 

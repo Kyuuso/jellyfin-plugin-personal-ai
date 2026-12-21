@@ -1,0 +1,100 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Jellyfin.Plugin.PersonalAI.Sync;
+
+internal sealed record PeerPacket(byte[] Nonce, byte[] Data, byte[] Tag);
+
+// One channel per configured peer. HTTPS is still mandatory. The reverse proxy
+// sees routing metadata, never the shared key, the link credentials or the JSON.
+internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clock = null)
+{
+    internal const int MaxBody = 16 * 1024 * 1024;
+    internal const int MaxEnvelope = 4 * ((MaxBody + 2) / 3) + 1024;
+    private readonly byte[] _key = peer.Key();
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly HashSet<string> _accepted = new(StringComparer.Ordinal);
+    private Guid _session;
+    private long _started;
+    private readonly object _gate = new();
+    private Guid _remote;
+
+    internal Guid Remote { get { lock (_gate) return _remote; } set { lock (_gate) _remote = value; } }
+
+    // Rotate before dropping replay state, including on restart. The two
+    // servers don't need synchronized clocks.
+    internal Guid Session
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_session == Guid.Empty || _accepted.Count >= 8192 ||
+                    _clock.GetElapsedTime(_started) >= TimeSpan.FromMinutes(5))
+                {
+                    _session = Guid.NewGuid();
+                    _started = _clock.GetTimestamp();
+                    _accepted.Clear();
+                }
+                return _session;
+            }
+        }
+    }
+
+    internal PeerPacket Request(string operation, Guid session, SyncWire wire) =>
+        Seal(operation, session, null, wire);
+
+    internal SyncWire? Accept(string operation, Guid session, PeerPacket packet)
+    {
+        if (session != Session) return null;
+        var wire = Open<SyncWire>(operation, session, null, packet);
+        if (wire == null) return null;
+        lock (_gate)
+            return session == Session && _accepted.Add(Convert.ToHexString(packet.Nonce)) ? wire : null;
+    }
+
+    internal PeerPacket Reply(string operation, Guid session, PeerPacket request, SyncReply result) =>
+        Seal(operation, session, request.Nonce, result);
+
+    internal SyncReply? ReadReply(string operation, Guid session, PeerPacket request, PeerPacket packet) =>
+        Open<SyncReply>(operation, session, request.Nonce, packet);
+
+    private AesGcm Cipher(Guid session, string operation, bool sending, bool response)
+    {
+        var context = JsonSerializer.SerializeToUtf8Bytes(new[] { "personal-sync/1", sending ? local : peer.Name,
+            sending ? peer.Name : local, operation, response ? "reply" : "request" });
+        Span<byte> key = stackalloc byte[32];
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, _key, key, session.ToByteArray(), context);
+        try { return new AesGcm(key, 16); }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    private PeerPacket Seal<T>(string operation, Guid session, byte[]? request, T value)
+    {
+        var clear = JsonSerializer.SerializeToUtf8Bytes(value);
+        try
+        {
+            if (clear.Length > MaxBody) throw new InvalidOperationException("Sync message too large.");
+            var packet = new PeerPacket(RandomNumberGenerator.GetBytes(12), new byte[clear.Length], new byte[16]);
+            using var cipher = Cipher(session, operation, true, request != null);
+            cipher.Encrypt(packet.Nonce, clear, packet.Data, packet.Tag, request);
+            return packet;
+        }
+        finally { CryptographicOperations.ZeroMemory(clear); }
+    }
+
+    private T? Open<T>(string operation, Guid session, byte[]? request, PeerPacket packet) where T : class
+    {
+        if (packet is not { Nonce.Length: 12, Tag.Length: 16, Data.Length: > 0 and <= MaxBody }) return null;
+        var clear = new byte[packet.Data.Length];
+        try
+        {
+            using var cipher = Cipher(session, operation, false, request != null);
+            cipher.Decrypt(packet.Nonce, packet.Data, packet.Tag, clear, request);
+            return JsonSerializer.Deserialize<T>(clear);
+        }
+        catch (AuthenticationTagMismatchException) { return null; }
+        catch (JsonException) { return null; }
+        finally { CryptographicOperations.ZeroMemory(clear); }
+    }
+}

@@ -1,4 +1,6 @@
-# Personal AI for Jellyfin
+# Jellyfin Personal Sync & AI
+
+The [development build](docs/LOCAL-SYNC.md) uses **Jellyfin Personal Sync & AI** in the profile. The public 1.5.0.0 release and its setup instructions below still use **Personal AI** and **Integraciones de IA**. The `/AI` routes and data directory are unchanged.
 
 [Español](README.md) · [Releases](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases)
 

@@ -2,6 +2,8 @@
 import runpy
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 fixture = runpy.run_path("tests/isolated_server.py")
@@ -69,8 +71,32 @@ def reset():
     update("c", 0)
 
 
+def verify_transport():
+    # Only the disposable lab. Check that the ordinary login API, agent keys
+    # and the previous shared-secret header cannot create a cleartext channel.
+    use("a")
+    endpoint = api.__globals__["BASE"] + "/AI/Sync/Peer/Read"
+
+    def request(session, legacy=False):
+        headers = {"Content-Type": "application/json", "X-Sync-Peer": "B", "X-Sync-Session": session}
+        if legacy:
+            headers["X-Sync-Key"] = "unused-test-placeholder"
+        try:
+            urllib.request.urlopen(urllib.request.Request(endpoint, data=b'{"Token":"test"}', headers=headers), timeout=5)
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.headers.get("X-Sync-Session")
+        raise AssertionError("Unexpected acceptance of an unencrypted payload")
+
+    code, current = request("0" * 32)
+    assert code == 428 and current and len(current) == 32
+    assert request(current)[0] == 401 and request(current, legacy=True)[0] == 401
+    print("PASS - cleartext and legacy transport rejected", flush=True)
+
+
 def run():
     login()
+    verify_transport()
     reset()
     assert not status("b2")["Links"] and all(m.get("ProviderIds", {}).get("Tmdb") != "67890" for m in movies["b"])
     key = call("a", "/AI/Keys", "POST", {"Name":"Sync isolation", "Permissions":{"Library":True,"WritePlayed":True}})

@@ -2,6 +2,13 @@ using Jellyfin.Plugin.PersonalAI.Sync;
 
 internal static class SyncChecks
 {
+    private sealed class TestClock : TimeProvider
+    {
+        internal long Now { get; set; }
+        public override long GetTimestamp() => Now;
+        public override long TimestampFrequency => 1;
+    }
+
     internal static void Run(Action<bool, string> check)
     {
         var a = Guid.NewGuid();
@@ -34,8 +41,69 @@ internal static class SyncChecks
         check(ep.SameTitle(ep with { Ids = new() { ["Tmdb"] = "4" } }) && !ep.SameTitle(ep with { Episode = 4 }),
             "episode fallback needs same show and numbering");
         check(!ep.SameTitle(ep with { Series = null }) && !movie.SameTitle(ep), "orphan and media kinds");
-        check(!new SyncConfig().Enabled && !new SyncPeer("A", "http://localhost/", new string('a', 43)).Valid(),
+        var secret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        check(!new SyncConfig().Enabled && !new SyncPeer("A", "http://localhost/", secret).Valid(),
             "network opt-in and HTTPS only");
-        check(!new SyncPeer("A", "https://x@y/", new string('a', 43)).Valid(), "no credentials in peer URLs");
+        check(!new SyncPeer("A", "https://x@y/", secret).Valid(), "no credentials in peer URLs");
+        var ab = new SyncPeer("B", "https://b.test/", secret);
+        var ba = new SyncPeer("A", "https://a.test/", secret);
+        var bc = new SyncPeer("C", "https://c.test/", Convert.ToBase64String(
+            System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
+        check(ab.Valid() && !(ab with { Secret = new string('a', 32) }).Valid(), "require 32 decoded key bytes");
+        var sender = new PeerChannel("A", ab);
+        var clock = new TestClock();
+        var middle = new PeerChannel("B", ba, clock);
+        var session = middle.Session;
+        var wire = new SyncWire(Guid.NewGuid(), new string('x', 43), a, Code: "only-for-B", Incoming: frame);
+        var packet = sender.Request("Plan", session, wire);
+        var json = System.Text.Json.JsonSerializer.Serialize(packet);
+        check(!json.Contains(wire.Token) && !json.Contains("only-for-B") && !json.Contains(secret) &&
+            !json.Contains("Position") && !json.Contains(first.Id.ToString()), "proxy sees no link or progress");
+        var received = System.Text.Json.JsonSerializer.Deserialize<PeerPacket>(json)!;
+        check(middle.Accept("Read", session, received) == null, "operation binding");
+        check(middle.Accept("Plan", session, received with { Tag = new byte[16] }) == null, "invalid tag");
+        check(middle.Accept("Plan", session, received with { Nonce = [] }) == null, "invalid nonce");
+        check(middle.Accept("Plan", session, received with { Data = null! }) == null, "missing ciphertext");
+        check(middle.Accept("Plan", session, received with { Data = [1, 2, 3] }) == null, "modified ciphertext");
+        var wrong = new PeerChannel("A", ab with { Secret = bc.Secret });
+        check(middle.Accept("Plan", session, wrong.Request("Plan", session, wire)) == null, "different pair key");
+        check(middle.Accept("Plan", session, new PeerChannel("C", ab).Request("Plan", session, wire)) == null,
+            "sender binding");
+        var clear = middle.Accept("Plan", session, received);
+        check(clear?.Token == wire.Token && clear.Incoming?.Points.Last().Id == first.Id, "B can process A's activity");
+        check(middle.Accept("Plan", session, received) == null, "duplicate cannot execute twice");
+        var reply = middle.Reply("Plan", session, received, new SyncReply(Frame: clear!.Incoming));
+        check(sender.ReadReply("Plan", session, packet, reply)?.Frame?.Points.Last().Id == first.Id, "protected response");
+        check(sender.ReadReply("Plan", session, sender.Request("Plan", session, wire), reply) == null,
+            "response cannot be attached to a different request");
+        check(sender.ReadReply("Plan", session, packet, packet) == null, "reflection rejected");
+        var onward = new PeerChannel("B", bc);
+        var last = new PeerChannel("C", bc with { Name = "B" });
+        var next = onward.Request("Plan", last.Session, wire with { Incoming = clear.Incoming, Token = new string('y', 43) });
+        check(last.Accept("Plan", last.Session, packet) == null &&
+            last.Accept("Plan", last.Session, next)?.Incoming?.Points.Last().Id == first.Id, "independent protection B to C");
+        var restart = new PeerChannel("B", ba);
+        check(restart.Session != session && restart.Accept("Plan", session, packet) == null, "restart closes old session");
+        var concurrent = sender.Request("Plan", session, wire);
+        check(Enumerable.Range(0, 8).AsParallel().Count(_ => middle.Accept("Plan", session, concurrent) != null) == 1,
+            "only one concurrent delivery");
+        clock.Now += 300;
+        var fresh = middle.Session;
+        check(fresh != session && middle.Accept("Plan", session, packet) == null &&
+            middle.Accept("Plan", fresh, packet) == null, "expiry rejects a previous packet under either session");
+        check(middle.Accept("Plan", fresh, sender.Request("Plan", fresh, wire))?.Code == wire.Code,
+            "new session recovers without changing the user link");
+        var directory = Directory.CreateTempSubdirectory("sync-config-");
+        try
+        {
+            var file = Path.Combine(directory.FullName, "sync.json");
+            void Save(SyncPeer other) => File.WriteAllText(file,
+                System.Text.Json.JsonSerializer.Serialize(new SyncConfig(true, "A", [ab, other])));
+            Save(bc);
+            check(SyncConfig.Load(directory.FullName).Enabled, "separate configured pair keys");
+            Save(bc with { Secret = ab.Secret.TrimEnd('=').Replace('/', '_').Replace('+', '-') });
+            check(!SyncConfig.Load(directory.FullName).Enabled, "base64 aliases must not allow shared pair keys");
+        }
+        finally { directory.Delete(recursive: true); }
     }
 }

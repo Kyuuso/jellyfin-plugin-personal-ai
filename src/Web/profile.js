@@ -62,7 +62,7 @@
           .personal-ai .ai-saved small{display:block;opacity:.8}
           .personal-ai [role=alert]:not(:empty){padding:.55em 0;font-weight:600}
         </style>
-        <summary>Integraciones de IA</summary>
+        <summary>Jellyfin Personal Sync &amp; AI</summary>
         <div class="ai-card">
           <div class="sync-panel" hidden></div>
           <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí. Ninguna clave permite reproducir contenido.</p>

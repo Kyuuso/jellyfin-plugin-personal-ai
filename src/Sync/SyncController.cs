@@ -63,18 +63,25 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
         finally { if (actionName == "Preview") Engine.Store.Cleanup(id); }
     }
 
-    [AllowAnonymous, HttpPost("Peer/{operation}"), RequestSizeLimit(16777216)]
+    [AllowAnonymous, HttpPost("Peer/{operation}"), RequestSizeLimit(PeerChannel.MaxEnvelope)]
     public async Task<IActionResult> Bridge(string operation, [FromBody] JsonElement body, CancellationToken ct)
     {
-        var peer = Engine.Store.Peer(Request.Headers["X-Sync-Peer"].ToString());
-        if (!Engine.Store.Config.Enabled || peer == null || Request.Query.Count != 0 || Request.Headers.ContainsKey("X-AI-Key")
-            || !SyncStore.Equal(peer.Secret, Request.Headers["X-Sync-Key"].ToString())) return Unauthorized();
+        var peer = Request.Headers["X-Sync-Peer"].ToString();
+        if (!Engine.Store.Config.Enabled || Request.Query.Count != 0 || Request.Headers.ContainsKey("X-AI-Key")
+            || Request.Headers.ContainsKey("X-Sync-Key") || !Engine.Channels.TryGetValue(peer, out var channel)
+            || !Guid.TryParseExact(Request.Headers["X-Sync-Session"].ToString(), "N", out var session)) return Unauthorized();
+        var current = channel.Session;
+        if (session != current)
+        {
+            Response.Headers["X-Sync-Session"] = current.ToString("N");
+            return StatusCode(428);
+        }
         try
         {
-            var wire = body.Deserialize<SyncWire>();
-            if (wire == null) return BadRequest();
-            var response = await Engine.Receive(peer.Name, operation, wire, ct);
-            return Content(JsonSerializer.Serialize(response), "application/json");
+            var packet = body.Deserialize<PeerPacket>();
+            if (packet == null || channel.Accept(operation, session, packet) is not { } wire) return Unauthorized();
+            var response = await Engine.Receive(peer, operation, wire, ct);
+            return Content(JsonSerializer.Serialize(channel.Reply(operation, session, packet, response)), "application/json");
         }
         catch (JsonException) { return BadRequest(); }
         catch (InvalidOperationException) { return Conflict(); }
