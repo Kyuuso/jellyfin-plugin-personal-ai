@@ -33,6 +33,22 @@ internal sealed class SyncStore
             .Select(e => e.Key).ToArray();
     }
 
+    internal void RecordImport(Guid owner, Guid item, Taste state)
+    {
+        lock (_gate)
+        {
+            if (!_accounts.ContainsKey(owner)) return;
+            Update(owner, a =>
+            {
+                var previous = a.Applied.GetValueOrDefault(item) ?? a.Local.GetValueOrDefault(item);
+                var value = state.Played ? -1 : state.Position;
+                if (previous != null && (previous.Played ? -1 : previous.Position) == value) a.Imported.Remove(item);
+                else a.Imported[item] = value;
+                return true;
+            });
+        }
+    }
+
     internal Guid? Find(Func<SyncAccount, bool> predicate)
     {
         lock (_gate)
@@ -102,16 +118,22 @@ internal sealed class SyncStore
             account.Pending = [];
             account.Conflicts.Clear();
             account.Offline = [];
-            if (account.Links.Count == 0) account.Using.Clear();
+            if (account.Links.Count == 0)
+            {
+                account.Using.Clear();
+                foreach (var (item, point) in account.Applied)
+                    account.Baseline[item] = point.Played ? -1 : point.Position;
+                account.Applied.Clear();
+                account.LastSync = null;
+            }
             if (account.Links.Count == 0 && account.Providers.Count == 0)
             {
-                account.Applied.Clear();
                 account.Local.Clear();
                 account.Baseline.Clear();
+                account.Imported.Clear();
                 account.Drafts.Clear();
                 account.Invites.Clear();
                 account.Node = Guid.NewGuid();
-                account.LastSync = null;
             }
             return true;
         });

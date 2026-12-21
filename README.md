@@ -2,6 +2,8 @@
 
 En esta [rama de desarrollo](docs/LOCAL-SYNC.md), el apartado del perfil se llama **Jellyfin Personal Sync & AI**. El catálogo y las instrucciones de instalación de la versión pública 1.5.0.0 mantienen los nombres **Personal AI** e **Integraciones de IA**. Las rutas `/AI` y el directorio de datos se conservan.
 
+La compilación local incluye permisos por vínculo, conexiones opcionales a Trakt y AniList y archivos CSV de Letterboxd. Los proveedores se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de usarla en un entorno de prueba.
+
 **Jellyfin 12.4 · .NET 10 · [Descargas](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases) · [English](README.en.md)**
 
 Desde su perfil web, cada usuario crea claves independientes para agentes y puede revocarlas. No se comparte nada antes de crear una clave. La clave personal se muestra una sola vez. No se admite una clave de administrador de Jellyfin para gestionar las autorizaciones.

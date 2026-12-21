@@ -35,7 +35,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     var excluded = request.Exclude ?? [];
                     if (excluded.Length > 64 || excluded.Except(engine.Catalog.Folders(user).Keys).Any()) return BadRequest();
                     if (request.Mask != 0) engine.Catalog.Prepare(user, false);
-                    hub.Configure(id, provider, request.Mask, request.Share, request.Minutes, excluded);
+                    lock (imports.Gate(id)) hub.Configure(id, provider, request.Mask, request.Share, request.Minutes, excluded);
                     return NoContent();
                 case "Use":
                     hub.Choose(id, provider, request.Destination, request.Mask);
@@ -47,12 +47,12 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     var entries = await hub.Read(id, provider, request.Kind, request.Page, ct);
                     lock (imports.Gate(id))
                     {
-                        if (engine.Catalog.Owner(id) is not { } active ||
-                            !engine.Store.Read(id, a => a.Providers.Any(p => p.Authorization == connection.Authorization)))
+                        var current = engine.Store.Read(id, a => a.Providers.SingleOrDefault(p => p.Authorization == connection.Authorization));
+                        if (engine.Catalog.Owner(id) is not { } active || current == null)
                             return StatusCode(403);
                         if (imports.List(id).Count(b => b.Status is "Pending" or "Applying" or "Undoing") >= 10)
                             return StatusCode(429);
-                        var (rows, skipped) = engine.Catalog.Review(active, entries, connection.Exclude);
+                        var (rows, skipped) = engine.Catalog.Review(active, entries, current.Exclude);
                         var name = provider == 1 ? "Trakt" : "AniList";
                         Guid? batch = rows.Length > 0 ? Guid.NewGuid() : null;
                         if (batch.HasValue)

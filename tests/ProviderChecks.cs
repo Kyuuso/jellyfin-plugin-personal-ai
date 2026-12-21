@@ -37,6 +37,8 @@ internal static class ProviderChecks
         check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Confirmed", "AniList progress");
         check(await api.Send(2, tok, played with { Media = ep with { Season = 2 } }, false, ct) == "Skipped", "ambiguous season");
         check(await api.Send(2, tok, played with { Media = ep with { Episode = 7 } }, false, ct) == "Skipped", "no gap filling");
+        fake.RejectNext = true;
+        check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Retry", "AniList read failure before writing");
         var writes = fake.Writes;
         check(await api.Send(1, tok, played, true, ct) == "Uncertain" && writes == fake.Writes, "unknown outcome never resent");
         check((await api.Read(1, tok, "42", "Watched", 1, ct)).Single().Ids["Tmdb"] == "900", "Trakt imports");
@@ -59,6 +61,16 @@ internal static class ProviderChecks
         check(pass.Outbound(prepared, local.Node).Points[0].Trakt == null, "no service data in previews");
         check(binding.Allowed(owner, forwarded.Points[0]) && !binding.Allowed(owner, activity), "only addressable destination");
         check(!binding.Allowed(owner, played with { Historical = true }), "no automatic backlog");
+        var privatePoint = activity with { MayForward = false };
+        var decision = ProgressPoint.Decide(owner, 2, privatePoint, [privatePoint, played]);
+        check(!binding.Allowed(owner, decision) && pass.Outbound(frame with { Points = [decision] }, owner).Points.Length == 0,
+            "conflict resolution cannot turn restricted remote data into local activity");
+        check(!binding.Allowed(owner, ProgressPoint.Decide(owner, 3, played, [played])),
+            "selecting existing local progress cannot replay the provider write");
+        var rejected = Guid.NewGuid();
+        binding.Finish(rejected, "Retry", played.At);
+        check(binding.Claim(rejected, played.At.AddSeconds(1)) == null &&
+            binding.Claim(rejected, played.At.AddMinutes(16)) == "Send", "known rejection retries after cooldown");
         check(binding.Claim(played.Id, played.At) == "Send" && binding.Claim(played.Id, played.At) == null, "single sender");
         var restarted = JsonSerializer.Deserialize<ProviderAccount>(JsonSerializer.Serialize(binding))!;
         check(restarted.Claim(played.Id, played.At.AddMinutes(20)) == "Check", "unconfirmed write only reconciled after restart");
@@ -99,6 +111,32 @@ internal static class ProviderChecks
             resumed.Configure(owner, 1, 1, false, 15, []);
             await resumed.Dispatch(owner, work with { Points = [delegated with { Id = Guid.NewGuid() }] }, account.PolicyRevision, true, (_, f) => f, ct);
             check(fake.Writes == writes + 2, "revocation invalidates stale frames");
+            var busy = current with { Id = Guid.NewGuid(), At = DateTimeOffset.UtcNow.AddSeconds(1) };
+            fake.RejectNext = true;
+            var latest = reloaded.Read(owner, a => a.PolicyRevision);
+            await resumed.Dispatch(owner, work with { Points = [busy] }, latest, true, (_, f) => f, ct);
+            check(reloaded.Read(owner, a => a.Providers.Single().Deliveries[busy.Id].State == "Retry"),
+                "HTTP 429 records a retry instead of an unknown mutation");
+            reloaded.Update(owner, a =>
+            {
+                var connection = a.Providers.Single();
+                connection.RetryAfter = default;
+                connection.Finish(busy.Id, "Retry", DateTimeOffset.UtcNow.AddMinutes(-16));
+                return true;
+            });
+            await resumed.Dispatch(owner, work with { Points = [busy] }, latest, true, (_, f) => f, ct);
+            check(fake.Writes == writes + 3 && reloaded.Read(owner, a =>
+                a.Providers.Single().Deliveries[busy.Id].State == "Confirmed"), "approved retry executes once");
+            var linkId = Guid.NewGuid();
+            reloaded.Update(owner, a =>
+            {
+                a.Links.Add(new(linkId, "B", "test", other, DateTimeOffset.UtcNow, []));
+                a.Applied[other] = delegated;
+                return true;
+            });
+            reloaded.Unlink(owner, linkId);
+            check(reloaded.Read(owner, a => a.Applied.Count == 0 && a.Providers.Count == 1 &&
+                a.Baseline.GetValueOrDefault(other) == -1), "last peer disconnect clears remote state but preserves independent connection");
         }
         finally { root.Delete(recursive: true); }
     }
@@ -107,9 +145,11 @@ internal static class ProviderChecks
     {
         public int Writes;
         public bool NoLeaks = true;
+        public bool RejectNext;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var uri = req.RequestUri!;
+            if (RejectNext) { RejectNext = false; return new HttpResponseMessage(HttpStatusCode.TooManyRequests); }
             var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
             if (uri.Scheme != "https") throw new Exception("non-TLS provider");
             if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;

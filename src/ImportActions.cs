@@ -90,10 +90,10 @@ public sealed partial class PersonalAIController
             if (imports.Get(owner.Id, id) is not { } batch || batch.Expired) return NotFound();
             var undo = action == "Undo";
             var recovering = batch.Status is "Applying" or "Undoing";
-            if (action == "Confirm" && (batch.Status != "Pending" || !(batch.ServiceAuthorization is { } auth
-                ? HttpContext.RequestServices.GetRequiredService<Sync.SyncStore>().Read(owner.Id, a => a.Providers.Any(p => p.Authorization == auth))
-                : (batch.OwnerFile && batch.KeyId == Guid.Empty) || store.List(owner.Id).Any(k => k.Id == batch.KeyId))))
-                return Conflict();
+            var sync = HttpContext.RequestServices.GetRequiredService<Sync.SyncStore>();
+            if (action == "Confirm" && (batch.Status != "Pending" ||
+                (batch.ServiceAuthorization == null && !(batch.OwnerFile && batch.KeyId == Guid.Empty)
+                    && !store.List(owner.Id).Any(k => k.Id == batch.KeyId)))) return Conflict();
             if (undo && batch.Status != "Applied" && !recovering) return Conflict();
 
             var rows = batch.Affected;
@@ -101,6 +101,12 @@ public sealed partial class PersonalAIController
             var items = catalog.Visible(rows.Select(r => r.Id).ToArray());
             if (rows.Any(r => !items.TryGetValue(r.Id, out var item) || !ImportCatalog.SameItem(r, item)))
                 return Conflict("Library access or title changed.");
+            if (action == "Confirm" && batch.ServiceAuthorization is { } auth)
+            {
+                var provider = sync.Read(owner.Id, a => a.Providers.SingleOrDefault(p => p.Authorization == auth));
+                if (provider == null || items.Values.Any(i =>
+                    library.GetCollectionFolders(i).Any(folder => provider.Exclude.Contains(folder.Id)))) return Conflict();
+            }
             if (action == "Preview")
                 return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped,
                     Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Before.ChangesFrom(r.After),
@@ -129,6 +135,8 @@ public sealed partial class PersonalAIController
                     if (!undo) imports.Save(owner.Id, batch.FailedAt(index));
                     return Conflict("Data changed during import.");
                 }
+                if (row.Before.Played != row.After.Played)
+                    sync.RecordImport(owner.Id, row.Id, undo ? row.Before : row.After);
             }
             imports.Save(owner.Id, batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
             return NoContent();

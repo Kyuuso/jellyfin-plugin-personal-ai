@@ -26,13 +26,13 @@ internal sealed class ProviderAccount
             .OrderByDescending(d => d.Value.At).Take(128).Select(d => d.Key).ToArray(), Host: host);
 
     internal bool Allowed(Guid node, ProgressPoint point) =>
-        (Mask & point.Category) != 0 && !point.Historical && point.At > Since &&
+        (Mask & point.Category) != 0 && !point.Historical && point.DecisionOrigin == null && point.At > Since &&
         (point.Origin == node || (Share && (Provider == 1 ? point.Trakt : point.AniList) == Id));
 
     // Save this claim in the same atomic account update BEFORE performing I/O.
     internal string? Claim(Guid id, DateTimeOffset now)
     {
-        if (!Deliveries.TryGetValue(id, out var previous))
+        if (!Deliveries.TryGetValue(id, out var previous) || (previous.State == "Retry" && previous.At.AddMinutes(15) <= now))
         {
             Deliveries[id] = new("Uncertain", now);
             return "Send";
@@ -50,7 +50,7 @@ internal static class ProviderFlow
 {
     internal static SyncFrame Publish(SyncAccount account, SyncFrame local, string host)
     {
-        Guid? Destination(ProgressPoint p, int provider) => p.Historical || p.Origin != account.Node ? null :
+        Guid? Destination(ProgressPoint p, int provider) => p.Historical || p.DecisionOrigin != null || p.Origin != account.Node ? null :
             account.Using.FirstOrDefault(c => c.Provider == provider && (c.Mask & p.Category) != 0 && p.At > c.Since)?.Id;
         return local with
         {

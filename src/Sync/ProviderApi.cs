@@ -218,8 +218,18 @@ internal sealed class ProviderApi(HttpClient http, ProviderOptions options)
         var m = point.Media;
         if (!point.Played || m.Kind != "Episode" || m.Season != 1 || m.Episode is not > 0 ||
             !int.TryParse(m.Series?.GetValueOrDefault("AniList"), out var id)) return "Skipped";
-        var state = await Call(Ani, token, new {
-            query = "query($id:Int!){Media(id:$id,type:ANIME){episodes mediaListEntry{progress status}}}", variables = new { id } }, ct);
+        JsonElement state;
+        try
+        {
+            state = await Call(Ani, token, new {
+                query = "query($id:Int!){Media(id:$id,type:ANIME){episodes mediaListEntry{progress status}}}", variables = new { id } }, ct);
+        }
+        catch (Exception ex) when (!reconcile && !ct.IsCancellationRequested &&
+            ex is HttpRequestException or TaskCanceledException or InvalidDataException or JsonException)
+        {
+            // Only a read was attempted. Retrying cannot duplicate a mutation.
+            return "Retry";
+        }
         var media = state.GetProperty("Media");
         var entry = media.GetProperty("mediaListEntry");
         int progress = entry.ValueKind == JsonValueKind.Null ? 0 : entry.GetProperty("progress").GetInt32();

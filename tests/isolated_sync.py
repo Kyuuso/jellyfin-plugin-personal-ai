@@ -65,6 +65,9 @@ def preview(left, right, mode):
 
 def reset():
     for site in ("a", "b", "c"):
+        for item in status(site)["Services"]["Connections"]:
+            assert Path("/mock/cert.pem").exists() and item["Name"] in ("TestTrakt", "TestAniList")
+            sync(site, "Services/Disconnect", Provider=item["Provider"])
         for link in status(site)["Links"]:
             sync(site, "Unlink", Id=link["Id"])
     update("a", 28520000000)
@@ -256,10 +259,16 @@ def service_lab():
     assert len(status("c")["Services"]["Connections"]) == 2
     assert "fixture-access" not in str(status("c")) and "lab-ani-token" not in str(status("c"))
     assert not status("b2")["Services"]["Connections"]
+    cid = movies["c"][0]["Id"]
+    call("c", "/UserItems/" + cid + "/UserData", "POST", {"ItemId":cid,"Rating":4})
     before = read("c").get("Rating")
     proposal = service("c","Import",Kind="Ratings",Page=1)
     assert proposal["Matched"] == 1 and read("c").get("Rating") == before
     batch = "/AI/Imports/"+proposal["Id"]
+    service("c","Settings",Mask=0,Exclude=[status("c")["Folders"][0]["Id"]])
+    call("c",batch+"/Confirm","POST",{},expect=(409,))
+    assert read("c").get("Rating") == before
+    service("c","Settings",Mask=0,Exclude=[])
     call("c",batch+"/Confirm","POST",{})
     assert read("c")["Rating"] == 9
     call("c",batch+"/Undo","POST",{})
@@ -276,6 +285,14 @@ def service_lab():
     assert route["Host"]=="C" and route["Provider"]==1 and not status("b2")["Services"]["Routes"]
     service("a","Use",Destination=route["Id"],Mask=2)
     count = len(writes())
+    watched = call("a","/AI/Letterboxd/Import","POST",{"Items":[{"Title":"Synthetic","Year":2026}],"Watched":True})
+    watched_path = "/AI/Imports/"+watched["Id"]
+    call("a",watched_path+"/Confirm","POST",{})
+    aid = movies["a"][0]["Id"]
+    call("a", "/UserItems/" + aid + "/UserData", "POST", {"ItemId":aid,"Rating":6})
+    sync("c","Now")
+    assert not read("c")["Played"], "rating-only update must not relay an import"
+    call("a",watched_path+"/Undo","POST",{})
     update("a", 30000000000)
     for site in ("c","b","a","c","a"):
         sync(site,"Now")

@@ -160,7 +160,7 @@ internal sealed class ProviderHub : IDisposable
         var token = _vault!.Unlock(owner, p.Provider, p.Encrypted);
         if (p.Provider != 1 || token.Expires > DateTimeOffset.UtcNow.AddMinutes(5)) return token;
         var next = await _api.Refresh(token, ct);
-        _store.Update(owner, a => a.Providers.Single(c => c.Id == p.Id).Encrypted = _vault.Lock(owner, p.Provider, next));
+        _store.Update(owner, a => a.Providers.Single(c => c.Authorization == p.Authorization).Encrypted = _vault.Lock(owner, p.Provider, next));
         return next;
     }
 
@@ -192,6 +192,7 @@ internal sealed class ProviderHub : IDisposable
                 var filtered = restrict(new(Exclude: p.Exclude), frame);
                 var jobs = filtered.Points.Where(q => p.Allowed(snapshot.Node, q) &&
                     (!p.Deliveries.TryGetValue(q.Id, out var state) ||
+                    (state.State == "Retry" && state.At.AddMinutes(15) <= now) ||
                     (state.State == "Uncertain" && state.Checks < 3 && state.At.AddMinutes(10) <= now)))
                     .DistinctBy(q => q.Id).OrderBy(q => q.At).Take(5).ToArray();
                 if (jobs.Length == 0) continue;
@@ -208,15 +209,23 @@ internal sealed class ProviderHub : IDisposable
                             return current.Claim(point.Id, now);
                         });
                         if (claim == null) continue;
-                        var result = await _api.Send(p.Provider, token, point, claim == "Check", ct);
+                        string result;
+                        try { result = await _api.Send(p.Provider, token, point, claim == "Check", ct); }
+                        catch (HttpRequestException ex) when (claim == "Send" &&
+                            ex.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Unauthorized)
+                        {
+                            result = "Retry";
+                        }
                         _store.Update(owner, a =>
                         {
                             var current = a.Providers.SingleOrDefault(x => x.Provider == p.Provider);
                             if (current == null) return false;
                             current.Finish(point.Id, result, DateTimeOffset.UtcNow);
-                            current.Error = null;
+                            current.Error = result == "Retry" ? "Envío aplazado. Se reintentará en 15 minutos." : null;
+                            if (result == "Retry") current.RetryAfter = now.AddMinutes(15);
                             return true;
                         });
+                        if (result == "Retry") break;
                     }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)

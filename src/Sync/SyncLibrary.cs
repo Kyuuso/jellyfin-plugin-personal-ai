@@ -49,6 +49,8 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
         if (media == null || (!state.Played && (state.PlaybackPositionTicks <= 0 || state.PlaybackPositionTicks >= media.Duration)))
             return false;
         var previous = account.Applied.GetValueOrDefault(item.Id) ?? account.Local.GetValueOrDefault(item.Id);
+        if (account.Imported.TryGetValue(item.Id, out var fromImport)
+            && fromImport == (state.Played ? -1 : state.PlaybackPositionTicks)) return false;
         // UpdateUserData also fires on a rating-only edit. Keep a local baseline for
         // future-only pairings so an old resume position cannot become a new event.
         if (!seed && previous == null && account.Baseline.TryGetValue(item.Id, out var saved)
@@ -57,6 +59,7 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
         var point = ProgressPoint.New(account.Node, ++account.Revision, media, state.PlaybackPositionTicks, state.Played,
             seed ? state.LastPlayedDate ?? DateTime.UnixEpoch : DateTimeOffset.UtcNow, previous == null ? [] : [previous], seed);
         account.Local[item.Id] = point;
+        account.Imported.Remove(item.Id);
         account.Baseline.Remove(item.Id);
         account.Applied.Remove(item.Id);
         account.Conflicts.RemoveAll(c => c.Item == item.Id);
@@ -156,7 +159,7 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
         var revisions = new Dictionary<Guid, long> { [account.Node] = account.Revision };
         if (metadataOnly || account.Local.Count == 0) return new([account.Node], [], [], revisions);
         var visible = Catalog(user).Visible(account.Local.Keys.ToArray());
-        var points = account.Local.Where(pair => visible.TryGetValue(pair.Key, out var item)
+        var points = account.Local.Where(pair => !account.Imported.ContainsKey(pair.Key) && visible.TryGetValue(pair.Key, out var item)
             && Describe(item) is { } key && key.Compatible(pair.Value.Media)).Select(pair => pair.Value).ToArray();
         return new([account.Node], points, [], revisions);
     }
@@ -271,8 +274,8 @@ internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, I
         var conflict = current.FirstOrDefault(c => c.Item == item && c.Version == version);
         var chosen = conflict?.Options.FirstOrDefault(p => p.Id == choice);
         if (conflict == null || chosen == null || !Write(user, item, chosen)) return false;
-        account.Local[item] = ProgressPoint.New(account.Node, ++account.Revision, chosen.Media, chosen.Position, chosen.Played,
-            DateTimeOffset.UtcNow, conflict.Options);
+        account.Local[item] = ProgressPoint.Decide(account.Node, ++account.Revision, chosen, conflict.Options);
+        account.Imported.Remove(item);
         account.Applied.Remove(item);
         account.Conflicts.Remove(conflict);
         return true;

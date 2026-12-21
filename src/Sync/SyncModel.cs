@@ -69,9 +69,13 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
 
 internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaKey Media, long Position,
     bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false,
-    bool MayForward = true, Guid? Trakt = null, Guid? AniList = null)
+    bool MayForward = true, Guid? Trakt = null, Guid? AniList = null, Guid? DecisionOrigin = null)
 {
     internal int Category => (Media.Kind == "Movie" ? 1 : 4) * (Played ? 1 : 2);
+
+    internal static ProgressPoint Decide(Guid node, long revision, ProgressPoint selected, ProgressPoint[] choices) =>
+        New(node, revision, selected.Media, selected.Position, selected.Played, DateTimeOffset.UtcNow, choices,
+            selected.Historical) with { DecisionOrigin = selected.DecisionOrigin ?? selected.Origin, MayForward = selected.MayForward };
     internal static ProgressPoint New(Guid origin, long sequence, MediaKey media, long position, bool played,
         DateTimeOffset at, IEnumerable<ProgressPoint> parents, bool historical = false)
     {
@@ -113,11 +117,11 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
         bool Pass(Guid origin, bool forward) => local == null || origin == local || (Relay && forward);
         return frame with
         {
-            Points = frame.Points.Where(p => (p.Category & mask) != 0 && Pass(p.Origin, p.MayForward))
-                .Select(p => p with { MayForward = p.MayForward && Forward,
+            Points = frame.Points.Where(p => (p.Category & mask) != 0 && Pass(p.DecisionOrigin ?? p.Origin, p.MayForward))
+                .Select(p => p with { MayForward = p.MayForward && (local == null || Forward),
                     Trakt = (services & 1) != 0 ? p.Trakt : null, AniList = (services & 2) != 0 ? p.AniList : null }).ToArray(),
             Routes = (frame.Routes ?? []).Where(r => (services & r.Provider) != 0 && Pass(r.Node, r.MayForward))
-                .Select(r => r with { MayForward = r.MayForward && Forward }).ToArray()
+                .Select(r => r with { MayForward = r.MayForward && (local == null || Forward) }).ToArray()
         };
     }
 }
@@ -150,6 +154,7 @@ internal sealed class SyncAccount
     public List<SyncDraft> Drafts { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> Local { get; set; } = [];
     public Dictionary<Guid, long> Baseline { get; set; } = [];
+    public Dictionary<Guid, long> Imported { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> Applied { get; set; } = [];
     public List<SyncConflict> Conflicts { get; set; } = [];
     public ProgressPoint[] Pending { get; set; } = [];

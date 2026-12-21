@@ -2,6 +2,8 @@
 
 The [development build](docs/LOCAL-SYNC.md) uses **Jellyfin Personal Sync & AI** in the profile. The public 1.5.0.0 release and its setup instructions below still use **Personal AI** and **Integraciones de IA**. The `/AI` routes and data directory are unchanged.
 
+The local build includes per-link permissions, optional Trakt and AniList connections, and Letterboxd CSV files. Provider tests use simulated responses. See the [lab setup and limitations](docs/LOCAL-SYNC.md) before testing.
+
 [Español](README.md) · [Releases](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases)
 
 Give a recommendation agent a personal key for your own Jellyfin profile. Each agent can read only the categories you select. Optionally authorize proposals for changes you review and confirm in Jellyfin Web. No server API key or account password is required. The plugin does not contact an AI provider.
