@@ -15,6 +15,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     internal ProviderHub Providers => providers;
     internal CompatHub Compat => compat;
     internal ManualSyncLimit Manual { get; } = new();
+    internal void WarnPeerFailure(string kind) => logger.LogWarning("Personal Sync peer operation failed ({Kind})", kind);
     internal IReadOnlyDictionary<string, PeerChannel> Channels { get; } = (store.Config.Peers ?? [])
         .ToDictionary(p => p.Name, p => new PeerChannel(store.Config.Name, p));
     private readonly HttpClient _client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
@@ -142,6 +143,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(Error: "Offline"); }
     }
 
+    internal async Task<Dictionary<Guid, long>?> ProviderBaseline(User user, CancellationToken ct) =>
+        (await Gather(user, [], true, ct)).Revisions;
+
     private async Task<SyncFrame> Gather(User user, Guid[] visited, bool metadataOnly, CancellationToken ct,
         int budget = SyncWalk.Budget)
     {
@@ -238,6 +242,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             if (!account.Links.Select(l => l.Id).SequenceEqual(snapshot.Links.Select(l => l.Id))
                 || account.Node != snapshot.Node || account.PolicyRevision != snapshot.PolicyRevision || catalog.Owner(user.Id) == null)
                 throw new InvalidOperationException("Changed");
+            ProviderFlow.Observe(account, frame.Revisions);
             return catalog.Inspect(user, account, frame, true);
         });
         if (snapshot.Providers.Count > 0)
@@ -377,6 +382,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var active = a.Drafts.SingleOrDefault(d => d.Id == draft.Id && d.Prepared != null);
         if (active == null || a.Links.Any(l => l.Peer == draft.Peer)) return false;
         a.Links.Add(active.Prepared!);
+        ProviderFlow.Observe(a, active.Prepared!.Floors);
         a.Drafts.Remove(active);
         return true;
     });
@@ -467,6 +473,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 if (a.Invites.RemoveAll(i => Pending(i)) != 1 || a.Links.Any(l => l.Peer == peer))
                     throw new InvalidOperationException("Changed");
                 var all = SyncFrame.Join([current, wire.Incoming]);
+                ProviderFlow.Observe(a, all.Revisions);
                 a.Links.Add(new(wire.Link, peer, wire.Token, wire.Node, wire.Start.Value,
                     all.Points.Select(p => p.Id).ToArray(), invite.Mode == "Merge" ? all.Nodes : null, all.Revisions, rules));
                 return true;

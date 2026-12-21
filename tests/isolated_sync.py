@@ -369,7 +369,7 @@ def run():
     print("PASS - conflicting activity, explicit resolution, direct route, cycle and unlink", flush=True)
 
 
-def service_lab():
+def service_lab(resume=False):
     login()
     def permissions(site, peer, **changes):
         link = next(l for l in status(site)["Links"] if l["Peer"] == peer.upper())
@@ -384,6 +384,20 @@ def service_lab():
     def writes():
         file = Path("/tmp/writes")
         return file.read_text().splitlines() if file.exists() else []
+
+    if resume:
+        expected = int(Path("/tmp/skew-start").read_text()) + 1
+        for site in "abaca": sync(site,"Now")
+        assert len(writes()) == expected and float(writes()[-1]) == 45
+        assert read("a")["PlaybackPositionTicks"] == 27000000000
+        assert not status("b")["Services"]["Connections"]
+        assert service("a","Disconnect")["Revoked"]
+        print("PASS - C event dated 13 minutes behind crosses empty B to A and reaches Trakt once", flush=True)
+        service("c","Disconnect",2)
+        service("c","Disconnect",4)
+        assert not status("c")["Services"]["Connections"]
+        print("PASS - A via B to C, one provider write, receipt, revocation and no credential transfer", flush=True)
+        return
 
     assert Path("/mock/cert.pem").exists() and status("c")["Services"]["Trakt"]
     local = {site:next(f["Id"] for f in status(site)["Folders"] if f["Name"]=="Local") for site in "ac"}
@@ -495,17 +509,10 @@ def service_lab():
     assert service("c","Disconnect")["Revoked"]
     sync("a","Now")
     assert len(writes()) == count+2, "disconnecting C must not cause a second send from A"
+    Path("/tmp/skew-start").write_text(str(len(writes())))
     update("c", 27000000000)
-    for site in "abaca": sync(site,"Now")
-    assert len(writes()) == count+3 and float(writes()[-1]) == 45
-    assert read("a")["PlaybackPositionTicks"] == 27000000000
-    assert not status("b")["Services"]["Connections"]
-    assert service("a","Disconnect")["Revoked"]
-    print("PASS - C via B to A, only A connected, plus C and A suppressing duplicate Trakt sends", flush=True)
-    service("c","Disconnect",2)
-    service("c","Disconnect",4)
-    assert not status("c")["Services"]["Connections"]
-    print("PASS - A via B to C, one provider write, receipt, revocation and no credential transfer", flush=True)
+    sync("c","Now")
+    print("PASS - origin and destination suppress duplicate Trakt sends", flush=True)
 
 
 def plain_lab():
@@ -779,6 +786,14 @@ def outage(step):
                 assert error.code == expected, error.code
                 if expected == 428: peer["X-Sync-Session"] = error.headers["X-Sync-Session"]
         print("PASS - manual rate limit and small peer control body limit", flush=True)
+        for operation, expected in (("Plan",401), ("Compare",401), ("Activate",401), ("Plan",401), ("Compare",429)):
+            try:
+                urllib.request.urlopen(urllib.request.Request(endpoint+"Peer/"+operation,data=b'{}',headers=peer),timeout=5)
+                raise AssertionError("invalid peer packet accepted")
+            except urllib.error.HTTPError as error:
+                assert error.code == expected, (operation, error.code)
+                if expected == 429: assert error.headers.get("Retry-After") == "3"
+        print("PASS - shared large operation budget rejects unauthenticated messages before parsing", flush=True)
         use("b")
         admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
         query = urllib.parse.urlencode(dict(name="Late",collectionType="movies",refreshLibrary="false",paths="/later"))
@@ -827,8 +842,8 @@ if __name__ == "__main__":
         run()
     elif sys.argv[1] == "seerr":
         seerr_lab()
-    elif sys.argv[1] == "services":
-        service_lab()
+    elif sys.argv[1] in ("services", "services_skew"):
+        service_lab(sys.argv[1] == "services_skew")
     elif sys.argv[1] == "plain":
         plain_lab()
     elif sys.argv[1] == "anime":

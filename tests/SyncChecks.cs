@@ -162,6 +162,7 @@ internal static class SyncChecks
         var clock = new TestClock();
         var middle = new PeerChannel("B", ba, clock);
         var session = middle.Session;
+        BridgeChecks(sender, ba, check).GetAwaiter().GetResult();
         var wire = new SyncWire(Guid.NewGuid(), new string('x', 43), a, Code: "only-for-B", Incoming: frame);
         var packet = sender.Request("Plan", session, wire);
         var json = System.Text.Json.JsonSerializer.Serialize(packet);
@@ -238,5 +239,63 @@ internal static class SyncChecks
             check(new SyncStore(directory.FullName).Read(b, acc => acc.Revision) == 51, "flush persists latest playback tick");
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    private static async Task BridgeChecks(PeerChannel sender, SyncPeer peer, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        var target = new PeerChannel("B", peer, clock);
+        var session = target.Session;
+        var wire = new SyncWire(Guid.NewGuid(), "test", Guid.NewGuid());
+        static MemoryStream Body(PeerPacket packet) => new(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(packet));
+        static Task<SyncReply> Ok(SyncWire _) => Task.FromResult(new SyncReply());
+        var warnings = new List<string>();
+        foreach (var ex in new Exception[] { new HttpRequestException("private URL"), new KeyNotFoundException("secret"),
+            new InvalidOperationException(), new OperationCanceledException(), new System.Text.Json.JsonException() })
+        {
+            var request = sender.Request("Plan", session, wire);
+            var result = await target.Handle("Plan", session, Body(request), _ => throw ex, warnings.Add, default);
+            var reply = result.Packet == null ? null : sender.ReadReply("Plan", session, request, result.Packet);
+            check(result.Status == 200 && reply == new SyncReply(Error: "Unavailable") && warnings.Last() == ex.GetType().Name,
+                "authenticated handler failure is sealed and sanitized: " + ex.GetType().Name);
+        }
+        using var cancel = new CancellationTokenSource();
+        try
+        {
+            await target.Handle("Plan", session, Body(sender.Request("Plan", session, wire)),
+                _ => { cancel.Cancel(); throw new OperationCanceledException(cancel.Token); }, warnings.Add, cancel.Token);
+            throw new Exception("client cancellation swallowed");
+        }
+        catch (OperationCanceledException) { check(warnings.Count == 5, "a disconnected caller is not an internal error"); }
+        foreach (var operation in new[] { "Plan", "Compare", "Activate", "Plan" })
+        {
+            var invalid = await target.Handle(operation, session, new MemoryStream("{}"u8.ToArray()), Ok, warnings.Add, default);
+            check(invalid.Status == 401 && invalid.Packet == null, "unauthenticated packets never reach the handler");
+        }
+        using var unread = new MemoryStream("{"u8.ToArray());
+        check((await target.Handle("Activate", session, unread, Ok, warnings.Add, default)).Status == 429 && unread.Position == 0,
+            "shared peer budget blocks before reading JSON");
+        check((await target.Handle("Read", session, Body(sender.Request("Read", session, wire)), Ok, warnings.Add, default)).Status == 200,
+            "small operations keep working when the large message budget is spent");
+        clock.Now += 3;
+        for (var n = 0; n < 8; n++)
+            check((await target.Handle("Compare", session, Body(sender.Request("Compare", session, wire)), Ok, warnings.Add, default)).Status == 200,
+                "valid peer traffic returns its slot immediately");
+        check((await target.Handle("Plan", session, unread, Ok, warnings.Add, default)).Status == 400 && unread.Position > 0,
+            "budget replenishes from elapsed time, malformed bodies consume it");
+        var independent = new PeerChannel("B", peer with { Name = "C" }, clock);
+        var pipe1 = new System.IO.Pipelines.Pipe();
+        var pipe2 = new System.IO.Pipelines.Pipe();
+        var active1 = independent.Handle("Plan", independent.Session, pipe1.Reader.AsStream(), Ok, warnings.Add, default);
+        var active2 = independent.Handle("Activate", independent.Session, pipe2.Reader.AsStream(), Ok, warnings.Add, default);
+        using var waiting = new MemoryStream("{}"u8.ToArray());
+        check(!active1.IsCompleted && !active2.IsCompleted &&
+            (await independent.Handle("Compare", independent.Session, waiting, Ok, warnings.Add, default)).Status == 429
+            && waiting.Position == 0, "another peer has its own budget and at most two concurrent large reads");
+        await pipe1.Writer.CompleteAsync();
+        await pipe2.Writer.CompleteAsync();
+        await Task.WhenAll(active1, active2);
+        check((await independent.Handle("Plan", independent.Session, waiting, Ok, warnings.Add, default)).Status == 401,
+            "partial bodies release the large message slots");
     }
 }

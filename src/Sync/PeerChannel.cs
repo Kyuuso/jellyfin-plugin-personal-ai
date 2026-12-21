@@ -18,6 +18,8 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
     private long _started;
     private readonly object _gate = new();
     private Guid _remote;
+    private readonly SemaphoreSlim _reading = new(2, 2);
+    private readonly ManualSyncLimit _large = new(clock);
 
     internal Guid Remote { get { lock (_gate) return _remote; } set { lock (_gate) _remote = value; } }
 
@@ -38,6 +40,40 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
                 }
                 return _session;
             }
+        }
+    }
+
+    internal static bool Large(string operation) => operation is "Compare" or "Plan" or "Activate";
+
+    // The session is public. Bound in-flight reads and charge failures to this configured
+    // peer across operations and session rotations, before allocating a large JSON body.
+    internal async Task<(int Status, PeerPacket? Packet)> Handle(string operation, Guid session, Stream body,
+        Func<SyncWire, Task<SyncReply>> receive, Action<string> warn, CancellationToken ct)
+    {
+        var large = Large(operation);
+        if (large && !_reading.Wait(0)) return (429, null);
+        PeerPacket? packet;
+        SyncWire? wire;
+        try
+        {
+            if (large && !_large.TryStart(Guid.Empty)) return (429, null);
+            packet = await JsonSerializer.DeserializeAsync<PeerPacket>(body, cancellationToken: ct);
+            if (packet == null || (wire = Accept(operation, session, packet)) == null) return (401, null);
+            if (large) _large.Refund(Guid.Empty);
+        }
+        catch (JsonException) { return (400, null); }
+        catch (InvalidOperationException) { return (400, null); }
+        finally { if (large) _reading.Release(); }
+
+        try
+        {
+            var response = await receive(wire);
+            return (200, Reply(operation, session, packet, response));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
+        {
+            warn(ex.GetType().Name);
+            return (200, Reply(operation, session, packet, new(Error: "Unavailable")));
         }
     }
 

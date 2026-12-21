@@ -46,9 +46,29 @@ internal static class ProviderChecks
         check((await api.Read(2, tok, "123", "Ratings", 1, ct)).Single().Score == 8.5, "AniList rating scale");
         check(fake.NoLeaks, "Trakt credentials never sent to AniList");
         var sender = new SyncAccount { Node = owner };
-        var binding = new ProviderAccount { Provider = 1, Mask = 5, IncludeLinked = true, Since = played.At.AddMinutes(-1) };
+        var binding = new ProviderAccount { Provider = 1, Mask = 5, IncludeLinked = true };
         sender.Providers.Add(binding);
         var local = new SyncAccount();
+        var offline = Guid.NewGuid();
+        var offlinePoint = ProgressPoint.New(offline, 12, movie, 0, true, played.At.AddHours(-1), []);
+        check(!binding.Allowed(owner, offlinePoint), "disconnected origin waits for its first snapshot");
+        ProviderFlow.Observe(sender, new() { [offline] = 12 });
+        ProviderFlow.Observe(sender, new() { [offline] = 13 });
+        check(!binding.Allowed(owner, offlinePoint) &&
+            binding.Allowed(owner, ProgressPoint.New(offline, 13, movie, 0, true, played.At.AddHours(-1), [])),
+            "first observed revision is durable and never advances on routine polls");
+        binding.Starts[owner] = binding.Starts[local.Node] = 0;
+        foreach (var bit in new[] { 1, 2, 4 })
+        {
+            var service = new ProviderAccount { Provider = bit, Mask = 4, IncludeLinked = true };
+            service.Starts[local.Node] = 10;
+            var late = ProgressPoint.New(local.Node, 11, ep, 0, true, played.At.AddHours(-2), []);
+            var early = ProgressPoint.New(local.Node, 10, ep, 0, true, played.At.AddMinutes(6), []);
+            check(service.Allowed(owner, late) && !service.Allowed(owner, early),
+                $"provider {bit} uses revisions even with a slow or fast remote clock");
+            check(!service.Allowed(owner, late with { Historical = true }) && !service.Allowed(owner, played with { Media = ep }),
+                $"provider {bit} cannot export initial history or unknown origins");
+        }
         var activity = played with { Origin = local.Node };
         var frame = new SyncFrame([local.Node], [activity], []);
         var pass = new LinkRules(Services: 1);
@@ -71,15 +91,15 @@ internal static class ProviderChecks
             "conflict resolution cannot turn restricted remote data into local activity");
         check(!binding.Allowed(owner, ProgressPoint.Decide(owner, 3, played, [played])),
             "selecting existing local progress cannot replay the provider write");
-        var rejected = Guid.NewGuid();
-        binding.Finish(rejected, "Retry", played.At);
+        var rejected = played with { Id = Guid.NewGuid() };
+        binding.Finish(rejected.Id, "Retry", played.At);
         check(binding.Claim(rejected, played.At.AddSeconds(1)) == null &&
             binding.Claim(rejected, played.At.AddMinutes(16)) == "Send", "known rejection retries after cooldown");
-        check(binding.Claim(played.Id, played.At) == "Send" && binding.Claim(played.Id, played.At) == null, "single sender");
+        check(binding.Claim(played, played.At) == "Send" && binding.Claim(played, played.At) == null, "single sender");
         var restarted = JsonSerializer.Deserialize<ProviderAccount>(JsonSerializer.Serialize(binding))!;
-        check(restarted.Claim(played.Id, played.At.AddMinutes(20)) == "Check", "unconfirmed write only reconciled after restart");
+        check(restarted.Claim(played, played.At.AddMinutes(20)) == "Check", "unconfirmed write only reconciled after restart");
         restarted.Finish(played.Id, "Confirmed", played.At);
-        check(restarted.Claim(played.Id, played.At.AddDays(1)) == null &&
+        check(restarted.Claim(played, played.At.AddDays(1)) == null &&
             restarted.Deliveries[played.Id].State == "Confirmed", "receipt suppresses repeated delivery");
         binding.Finish(activity.Id, "Confirmed", played.At);
         var receipt = ProviderFlow.Mark(sender, forwarded, (_, f) => f, _ => true);
@@ -89,16 +109,29 @@ internal static class ProviderChecks
             "a second route cannot lose a known receipt");
         restarted.IncludeLinked = false;
         check(!restarted.Allowed(owner, forwarded.Points[0]), "linked imports are opt-in");
-        var archive = new ProviderAccount { Provider = 1, Mask = 1, Since = played.At.AddMinutes(-1) };
+        var archive = new ProviderAccount { Provider = 1, Mask = 1, IncludeLinked = true, Starts = new() { [owner] = 0, [local.Node] = 0 } };
         for (var i = 0; i < 4200; i++)
         {
             var id = i == 0 ? played.Id : Guid.NewGuid();
-            archive.Claim(id, played.At.AddSeconds(i));
+            archive.Claim(played with { Id = id, Sequence = i + 1 }, played.At.AddSeconds(i));
             archive.Finish(id, "Confirmed", played.At.AddSeconds(i));
         }
         check(archive.Deliveries.Count <= 4096 && !archive.Deliveries.ContainsKey(played.Id)
-            && !archive.Allowed(owner, played) && archive.Allowed(owner, played with { At = played.At.AddDays(1) }),
+            && !archive.Allowed(owner, played with { At = played.At.AddDays(1) }) && archive.Claim(played, played.At.AddDays(2)) == null,
             "bounded provider history must not replay evicted receipts");
+        var fresh = ProgressPoint.New(owner, 4201, movie, 0, true, played.At.AddDays(-1), []);
+        var slowPeer = ProgressPoint.New(local.Node, 1, movie, 0, true, played.At.AddHours(-2), []);
+        var past = new DeliveryLog();
+        past.Remember(archive);
+        check(archive.Allowed(owner, fresh) && archive.Allowed(owner, slowPeer) && past.Covers(played)
+            && !past.Covers(slowPeer) && !past.Covers(fresh), "compaction follows the origin, not its timestamp or a different peer");
+        var afterRestart = JsonSerializer.Deserialize<DeliveryLog>(JsonSerializer.Serialize(past))!;
+        var archivedSite = new SyncAccount { Node = owner, PastDeliveries = new() { [1] = afterRestart } };
+        var relayed = ProviderFlow.Mark(archivedSite, new([owner, local.Node], [played, slowPeer, fresh], []),
+            (_, f) => f, _ => false);
+        check(relayed.Points.Select(p => p.Handled).SequenceEqual([1, 0, 0]) && relayed.Points.All(p => p.Confirmed == 0),
+            "a compacted receipt still suppresses only that origin after restart without inventing confirmations");
+        check(archive.Claim(slowPeer, played.At.AddDays(2)) == "Send", "late new receipt can be claimed after compaction");
         var root = Directory.CreateTempSubdirectory("sync-provider-");
         try
         {
@@ -115,8 +148,11 @@ internal static class ProviderChecks
             try { await hub.Remove(owner,1,stale,ct); } catch (InvalidOperationException) { blocked++; }
             try { await hub.Read(owner,1,stale,"Ratings",1,ct); } catch (InvalidOperationException) { blocked++; }
             check(blocked==3 && store.Read(owner,a => !a.Providers.Single().IncludeLinked), "stale tabs cannot manage a replacement connection");
-            hub.Configure(owner, 1, saved.Authorization, 1, true, 15, []);
+            var other = Guid.NewGuid();
+            hub.Configure(owner, 1, saved.Authorization, 1, true, 15, [], new() { [other] = 10 });
+            hub.Configure(owner, 1, saved.Authorization, 1, true, 60, [], new() { [other] = 11 });
             var account = store.Read(owner, a => a);
+            check(account.Providers.Single().Starts[other] == 10, "changing only the interval preserves queued activity");
             var current = played with { At = DateTimeOffset.UtcNow.AddSeconds(1), Origin = account.Node };
             var work = new SyncFrame([account.Node], [current], []);
             writes = fake.Writes;
@@ -126,11 +162,14 @@ internal static class ProviderChecks
             using var resumed = new ProviderHub(reloaded, client, vault);
             await resumed.Dispatch(owner, work, account.PolicyRevision, true, (_, f) => f, ct);
             check(fake.Writes == writes + 1, "durable delivery after restart");
-            var other = Guid.NewGuid();
             check(reloaded.Read(other, a => a.Providers.Count) == 0, "another account has no connector");
-            var delegated = current with { Origin = other, Id = Guid.NewGuid(), Services = 1 };
+            var delegated = ProgressPoint.New(other, 11, movie, 0, true, DateTimeOffset.UtcNow.AddMinutes(-13), [])
+                with { Services = 1 };
+            var old = ProgressPoint.New(other, 10, movie, 0, true, DateTimeOffset.UtcNow.AddMinutes(8), []);
+            await resumed.Dispatch(owner, work with { Points = [old] }, account.PolicyRevision, true, (_, f) => f, ct);
+            check(fake.Writes == writes + 1, "fast clock does not export pre-authorization watches after restart");
             await resumed.Dispatch(owner, work with { Points = [delegated] }, account.PolicyRevision, true, (_, f) => f, ct);
-            check(fake.Writes == writes + 2, "explicit delegated event");
+            check(fake.Writes == writes + 2, "a new linked watch reaches Trakt with the source clock thirteen minutes slow");
             resumed.Configure(owner, 1, saved.Authorization, 1, false, 15, []);
             await resumed.Dispatch(owner, work with { Points = [delegated with { Id = Guid.NewGuid() }] }, account.PolicyRevision, true, (_, f) => f, ct);
             check(fake.Writes == writes + 2, "revocation invalidates stale frames");
@@ -160,6 +199,23 @@ internal static class ProviderChecks
             await resumed.Dispatch(owner, work with { Points = [changed] }, latest, true, (_, f) => f, ct);
             check(reloaded.Read(owner, a => a.Providers.Single().Deliveries.Count == 0),
                 "late receipt must not attach to a replacement connection");
+            var replacement = Guid.NewGuid();
+            fake.OnWrite = () =>
+            {
+                reloaded.Update(owner, a =>
+                {
+                    a.Providers.Single().Authorization = replacement;
+                    a.Providers.Single().Deliveries.Clear();
+                    return true;
+                });
+                throw new HttpRequestException("previous session");
+            };
+            await resumed.Dispatch(owner, work with { Points = [changed with { Id = Guid.NewGuid() }] }, latest, true, (_, f) => f, ct);
+            var afterFailure = reloaded.Read(owner, a => a.Providers.Single());
+            check(afterFailure.Authorization == replacement && afterFailure.Deliveries.Count == 0 &&
+                afterFailure.Error == null && afterFailure.RetryAfter == default,
+                "late failure cannot suspend a replacement authorization even if the connection ID matches");
+            fake.OnWrite = null;
             var linkId = Guid.NewGuid();
             reloaded.Update(owner, a =>
             {
@@ -176,7 +232,7 @@ internal static class ProviderChecks
                 a.Providers.Single().Finish(current.Id, "Confirmed", current.At);
                 return true;
             });
-            await resumed.Remove(owner, 1, saved.Authorization, ct);
+            await resumed.Remove(owner, 1, replacement, ct);
             var detached = new SyncStore(root.FullName).Read(owner, a => a);
             var seen = ProviderFlow.Mark(detached, work, (_, f) => f, _ => false);
             check(detached.Providers.Count == 0 && !JsonSerializer.Serialize(detached).Contains(saved.Encrypted) &&

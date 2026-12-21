@@ -106,7 +106,8 @@ internal sealed class ProviderHub : IDisposable
         });
     }
 
-    internal void Configure(Guid owner, int provider, Guid? session, int mask, bool includeLinked, int minutes, Guid[] excluded)
+    internal void Configure(Guid owner, int provider, Guid? session, int mask, bool includeLinked, int minutes, Guid[] excluded,
+        Dictionary<Guid, long>? revisions = null)
     {
         if (!Ready(provider) || (mask & ~ProviderFlow.Supported(provider)) != 0 ||
             minutes is not (0 or 1 or 15 or 60 or 1440)) throw new InvalidOperationException();
@@ -115,7 +116,10 @@ internal sealed class ProviderHub : IDisposable
             var connection = a.Providers.Single(p => p.Provider == provider && p.Authorization == session);
             if (connection.IncludeLinked && !includeLinked) connection.Id = Guid.NewGuid();
             if (connection.Mask != mask || connection.IncludeLinked != includeLinked || !connection.Exclude.SequenceEqual(excluded))
-                connection.Since = DateTimeOffset.UtcNow;
+            {
+                connection.Starts = includeLinked && mask != 0 && revisions != null ? new(revisions) : [];
+                connection.Starts[a.Node] = a.Revision;
+            }
             connection.Mask = mask;
             connection.IncludeLinked = includeLinked;
             connection.Minutes = minutes;
@@ -189,7 +193,7 @@ internal sealed class ProviderHub : IDisposable
                     (!p.Deliveries.TryGetValue(q.Id, out var state) ||
                     (state.State == "Retry" && state.At.AddMinutes(15) <= now) ||
                     (state.State == "Uncertain" && state.Checks < 3 && state.At.AddMinutes(10) <= now)))
-                    .DistinctBy(q => q.Id).OrderBy(q => q.At).Take(5).ToArray();
+                    .DistinctBy(q => q.Id).OrderBy(q => q.Sequence).ThenBy(q => q.Origin).Take(5).ToArray();
                 if (jobs.Length == 0) continue;
                 try
                 {
@@ -201,7 +205,7 @@ internal sealed class ProviderHub : IDisposable
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id);
                             if (a.PolicyRevision != revision || current == null || !current.Allowed(a.Node, point)) return null;
                             current.Next = now.AddMinutes(current.Minutes);
-                            return current.Claim(point.Id, now, point.At);
+                            return current.Claim(point, now);
                         });
                         if (claim == null) continue;
                         string result;

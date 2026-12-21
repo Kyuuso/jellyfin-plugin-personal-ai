@@ -1,15 +1,16 @@
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed record DeliveryState(string State, DateTimeOffset At, int Checks = 0, DateTimeOffset? EventAt = null);
+internal sealed record DeliveryState(string State, DateTimeOffset At, int Checks = 0, Guid Origin = default, long Sequence = 0);
 
 internal class DeliveryLog
 {
     public Dictionary<Guid, DeliveryState> Deliveries { get; set; } = [];
-    public DateTimeOffset RetiredThrough { get; set; }
+    public Dictionary<Guid, long> Retired { get; set; } = [];
 
     internal void Remember(ProviderAccount old)
     {
-        if (old.RetiredThrough > RetiredThrough) RetiredThrough = old.RetiredThrough;
+        foreach (var (node, floor) in old.Retired)
+            Retired[node] = Math.Max(Retired.GetValueOrDefault(node), floor);
         foreach (var (id, receipt) in old.Deliveries)
             if (receipt.State is "Confirmed" or "Uncertain") Deliveries[id] = receipt;
         Compact(Guid.Empty);
@@ -20,15 +21,16 @@ internal class DeliveryLog
         if (Deliveries.Count <= 4096) return;
         // Forgetting a receipt must never authorize a replay.
         foreach (var old in Deliveries.Where(d => d.Key != keep)
-            .OrderBy(d => d.Value.EventAt ?? d.Value.At).Take(Deliveries.Count - 3840).ToArray())
+            .OrderBy(d => d.Value.At).ThenBy(d => d.Value.Sequence).Take(Deliveries.Count - 3840).ToArray())
         {
-            var through = old.Value.EventAt ?? old.Value.At.AddMinutes(10);
-            if (through > RetiredThrough) RetiredThrough = through;
+            var row = old.Value;
+            if (row.Origin != Guid.Empty)
+                Retired[row.Origin] = Math.Max(Retired.GetValueOrDefault(row.Origin), row.Sequence);
             Deliveries.Remove(old.Key);
         }
     }
 
-    internal bool Covers(ProgressPoint p) => p.At <= RetiredThrough || Deliveries.ContainsKey(p.Id);
+    internal bool Covers(ProgressPoint p) => p.Sequence <= Retired.GetValueOrDefault(p.Origin) || Deliveries.ContainsKey(p.Id);
 }
 
 internal sealed class ProviderAccount : DeliveryLog
@@ -43,23 +45,25 @@ internal sealed class ProviderAccount : DeliveryLog
     public bool IncludeLinked { get; set; }
     public int Minutes { get; set; } = 15;
     public Guid[] Exclude { get; set; } = [];
-    public DateTimeOffset Since { get; set; } = DateTimeOffset.UtcNow;
+    public Dictionary<Guid, long> Starts { get; set; } = [];
     public DateTimeOffset Next { get; set; }
     public DateTimeOffset RetryAfter { get; set; }
     public string? Error { get; set; }
 
     internal bool Allowed(Guid node, ProgressPoint point) =>
-        (Mask & point.Category) != 0 && point.ClearedCategory == 0 && !point.Historical && point.DecisionOrigin == null && point.At > Since &&
-        (point.At > RetiredThrough || Deliveries.ContainsKey(point.Id)) &&
+        (Mask & point.Category) != 0 && point.ClearedCategory == 0 && !point.Historical && point.DecisionOrigin == null &&
+        Starts.TryGetValue(point.Origin, out var start) && point.Sequence > start &&
+        (point.Sequence > Retired.GetValueOrDefault(point.Origin) || Deliveries.ContainsKey(point.Id)) &&
         (point.Handled & Provider) == 0 && (point.Origin == node || (IncludeLinked && (point.Services & Provider) != 0));
 
     // Save this claim in the same atomic account update BEFORE performing I/O.
-    internal string? Claim(Guid id, DateTimeOffset now, DateTimeOffset? eventAt = null)
+    internal string? Claim(ProgressPoint point, DateTimeOffset now)
     {
+        var id = point.Id;
         if (!Deliveries.TryGetValue(id, out var previous) || (previous.State == "Retry" && previous.At.AddMinutes(15) <= now))
         {
-            if (previous == null && (eventAt ?? now) <= RetiredThrough) return null;
-            Deliveries[id] = new("Uncertain", now, EventAt: eventAt ?? previous?.EventAt ?? now);
+            if (previous == null && Covers(point)) return null;
+            Deliveries[id] = new("Uncertain", now, Origin: point.Origin, Sequence: point.Sequence);
             Compact(id);
             return "Send";
         }
@@ -71,12 +75,22 @@ internal sealed class ProviderAccount : DeliveryLog
     internal void Finish(Guid id, string state, DateTimeOffset now)
     {
         var claim = Deliveries.GetValueOrDefault(id);
-        Deliveries[id] = new(state, now, claim?.Checks ?? 0, claim?.EventAt);
+        Deliveries[id] = new(state, now, claim?.Checks ?? 0, claim?.Origin ?? default, claim?.Sequence ?? 0);
     }
 }
 
 internal static class ProviderFlow
 {
+    // An origin missing at authorization (or from a pre-revision account file) needs a
+    // baseline before we can distinguish new activity from its existing history.
+    internal static void Observe(SyncAccount account, Dictionary<Guid, long>? revisions)
+    {
+        if (revisions == null) return;
+        foreach (var service in account.Providers.Where(p => p.Mask != 0))
+            foreach (var (node, revision) in revisions)
+                if (node == account.Node || service.IncludeLinked) service.Starts.TryAdd(node, revision);
+    }
+
     // Only the server holding the authorization dispatches. A receipt can suppress a
     // duplicate downstream, but never names or grants access to a connector.
     internal static SyncFrame Mark(SyncAccount account, SyncFrame frame,
@@ -99,7 +113,7 @@ internal static class ProviderFlow
             {
                 if ((p.Services & bit) == 0) return p;
                 var state = provider.Deliveries.GetValueOrDefault(p.Id)?.State;
-                if (state == "Skipped" || (state == null && !eligible.Contains(p.Id) && p.At > provider.RetiredThrough)) return p;
+                if (state == "Skipped" || (state == null && !eligible.Contains(p.Id) && !provider.Covers(p))) return p;
                 return p with { Handled = p.Handled | bit, Confirmed = state == "Confirmed" ? p.Confirmed | bit : p.Confirmed };
             }).ToArray() };
         }

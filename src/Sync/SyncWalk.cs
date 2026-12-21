@@ -45,6 +45,13 @@ internal sealed class ManualSyncLimit(TimeProvider? time = null, int capacity = 
     private readonly TimeProvider _clock = time ?? TimeProvider.System;
     private readonly Dictionary<Guid, (long At, double Tokens)> _limits = [];
 
+    internal void Refund(Guid owner)
+    {
+        lock (_limits)
+            if (_limits.TryGetValue(owner, out var state))
+                _limits[owner] = (state.At, Math.Min(capacity, state.Tokens + 1));
+    }
+
     internal bool TryStart(Guid owner)
     {
         lock (_limits)

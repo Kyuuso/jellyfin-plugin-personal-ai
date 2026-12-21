@@ -38,6 +38,16 @@ Invoke-LabPhase run
 Invoke-LabPhase prepare
 Invoke-LabPhase availability
 Invoke-LabPhase services
+docker compose -f $compose stop jf-c
+if ($LASTEXITCODE -ne 0) { throw 'Could not stop lab Jellyfin C' }
+try {
+    python -I tests/lab_skew.py
+    if ($LASTEXITCODE -ne 0) { throw 'Could not date the lab event' }
+} finally {
+    docker compose -f $compose start jf-c
+    if ($LASTEXITCODE -ne 0) { throw 'Could not restart lab Jellyfin C' }
+}
+Invoke-LabPhase services_skew
 Invoke-LabPhase plain
 Invoke-LabPhase activation
 Restart-LabB

@@ -100,20 +100,15 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
             Response.Headers["X-Sync-Session"] = current.ToString("N");
             return StatusCode(428);
         }
-        try
-        {
-            var large = operation is "Compare" or "Plan" or "Activate";
-            if (!large && operation is not ("Read" or "Availability" or "Claim" or "Offer" or "Linked" or "Cancel" or "Remove")) return BadRequest();
-            var limit = large ? PeerChannel.MaxEnvelope : 8192;
-            if (Request.ContentLength > limit) return StatusCode(413);
-            var feature = HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
-            if (feature is { IsReadOnly: false }) feature.MaxRequestBodySize = limit;
-            var packet = await JsonSerializer.DeserializeAsync<PeerPacket>(Request.Body, cancellationToken: ct);
-            if (packet == null || channel.Accept(operation, session, packet) is not { } wire) return Unauthorized();
-            var response = await Engine.Receive(peer, operation, wire, ct);
-            return Content(JsonSerializer.Serialize(channel.Reply(operation, session, packet, response)), "application/json");
-        }
-        catch (JsonException) { return BadRequest(); }
-        catch (InvalidOperationException) { return Conflict(); }
+        var large = PeerChannel.Large(operation);
+        if (!large && operation is not ("Read" or "Availability" or "Claim" or "Offer" or "Linked" or "Cancel" or "Remove")) return BadRequest();
+        var limit = large ? PeerChannel.MaxEnvelope : 8192;
+        if (Request.ContentLength > limit) return StatusCode(413);
+        var feature = HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+        if (feature is { IsReadOnly: false }) feature.MaxRequestBodySize = limit;
+        var result = await channel.Handle(operation, session, Request.Body,
+            wire => Engine.Receive(peer, operation, wire, ct), Engine.WarnPeerFailure, ct);
+        if (result.Status == 429) Response.Headers.RetryAfter = "3";
+        return result.Packet == null ? StatusCode(result.Status) : Content(JsonSerializer.Serialize(result.Packet), "application/json");
     }
 }

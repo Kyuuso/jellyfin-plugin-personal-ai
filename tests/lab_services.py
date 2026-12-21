@@ -210,6 +210,9 @@ elif sys.argv[1] == 'load':
     runpy.run_path('tests/lab_load.py',run_name='__main__')
 elif sys.argv[1] == 'wait':
     setup('b')
+elif sys.argv[1] == 'services_skew':
+    setup('c')
+    runpy.run_path('tests/isolated_sync.py',run_name='__main__')
 else:
     if sys.argv[1]=='run': sys.argv=['isolated_sync.py']
     runpy.run_path('tests/isolated_sync.py',run_name='__main__')
