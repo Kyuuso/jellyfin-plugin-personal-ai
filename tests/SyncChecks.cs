@@ -38,6 +38,12 @@ internal static class SyncChecks
         check(terminal.Points.Length == 2 && defaults.Outbound(terminal, b).Points.Length == 0, "recipient only");
         check(!new LinkRules(Send: 16).Valid() && !new LinkRules(Receive: -1).Valid(), "unknown permission bits");
         check(new LinkRules(Send: 2).Outbound(frame, a, 1).Points.Length == 0, "peer declines resume");
+        check(defaults.ForPreview(frame,a,new(Wanted:0)).Points.Length == 0, "preview honors paused neighbor before sending");
+        check(defaults.ForPreview(frame,a,new(Wanted:1)).Points.Length == 0, "preview honors remote watched-only rules");
+        check(defaults.ForPreview(frame,a,new(Wanted:15)).Points.Length == 2, "preview honors approved categories");
+        var noConsent = false;
+        try { defaults.ForPreview(frame,a,new()); } catch (InvalidOperationException) { noConsent=true; }
+        check(noConsent,"missing policy fails closed during preview");
         check(frame.Filter(edge).Points.Single().Origin == c, "old merge link relays newly reviewed third-account history");
         check(frame.Filter(edge with { MergeNodes = null }).Points.Length == 0, "future-only still excludes new historical origins");
         var ahead = first with { At = t.AddSeconds(20) };

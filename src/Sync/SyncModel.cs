@@ -116,6 +116,11 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
 
     internal SyncFrame Inbound(SyncFrame frame) => Limit(frame, Receive, Services, null);
 
+    internal SyncFrame ForPreview(SyncFrame frame, Guid node, SyncReply permission) =>
+        permission is { Error: null, Wanted: >= 0 and <= 15 }
+            ? Outbound(frame, node, permission.Wanted.Value)
+            : throw new InvalidOperationException("Preview permission unavailable");
+
     private SyncFrame Limit(SyncFrame frame, int mask, int services, Guid? local)
     {
         bool Pass(Guid origin, bool forward) => local == null || origin == local || (Relay && forward);
@@ -201,4 +206,4 @@ internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visi
     string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false,
     int Wanted = 15, int Services = 0);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
-    string? Error = null);
+    string? Error = null, int? Wanted = null);

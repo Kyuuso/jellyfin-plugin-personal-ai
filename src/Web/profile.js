@@ -351,7 +351,8 @@
                 const enabled = t(data, provider === 4 ? 'Mal' : name);
                 if (!p && !choice && !available.length && !enabled) continue;
                 const panel = fold(root, name + (p ? ' · ' + t(p, 'Name') : choice ? ' · Conexión compartida' : ' · Sin conectar'), 'sync-service');
-                const post = (action, params = {}) => servicePost(action, { Provider: provider, ...params });
+                const post = (action, params = {}) => servicePost(action, { Provider: provider,
+                    Session: p ? t(p,'Session') : undefined, ...params });
                 if (choice) {
                     const dest = available.find(r => t(r, 'Id') === t(choice, 'Id'));
                     line(panel, 'p', dest ? 'Mediante ' + t(dest, 'Host') + ' · ' + t(dest, 'Confirmed') + ' confirmaciones recientes'
@@ -459,7 +460,7 @@
                 const c = links.find(c => t(c,'Server') === server);
                 const label = c ? server + ' · ' + t(c,'Name') : server;
                 const row = fold(section,label,'sync-compat-server');
-                const post = (op, data = {}) => syncPost('Jellyfin/' + op,{ Server:server, ...data });
+                const post = (op, data = {}) => syncPost('Jellyfin/' + op,{ Server:server, Session:c ? t(c,'Session') : undefined, ...data });
                 if (!c) {
                     if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
                         line(row,'small','Entra en Jellyfin por HTTPS para conectar tu cuenta.');

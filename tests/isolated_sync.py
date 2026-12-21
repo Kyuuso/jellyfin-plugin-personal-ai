@@ -67,12 +67,12 @@ def preview(left, right, mode):
 def reset():
     for site in ("a", "b", "c"):
         for item in status(site).get("Jellyfin",{}).get("Links",[]):
-            sync(site,"Jellyfin/Disconnect",Server=item["Server"])
+            sync(site,"Jellyfin/Disconnect",Server=item["Server"],Session=item["Session"])
         for draft in status(site).get("Activating",[]):
             sync(site,"Unlink",Id=draft["Id"])
         for item in status(site)["Services"]["Connections"]:
             assert Path("/mock/cert.pem").exists() and item["Name"] in ("TestTrakt", "TestAniList", "TestMAL")
-            sync(site, "Services/Disconnect", Provider=item["Provider"])
+            sync(site, "Services/Disconnect", Provider=item["Provider"], Session=item["Session"])
         for link in status(site)["Links"]:
             sync(site, "Unlink", Id=link["Id"])
     update("a", 28520000000)
@@ -213,6 +213,8 @@ def service_lab():
         sync(site, "Rules", Id=link["Id"], Rules={**rules, **changes})
 
     def service(site, action, provider=1, **values):
+        if action in ("Settings","Disconnect","Import"):
+            values["Session"] = next(c["Session"] for c in status(site)["Services"]["Connections"] if c["Provider"]==provider)
         return sync(site, "Services/" + action, Provider=provider, **values)
 
     def writes():
@@ -270,6 +272,8 @@ def service_lab():
     time.sleep(ticket["Interval"] + 0.1)
     assert service("c","Poll")["Connected"]
     assert len(status("c")["Services"]["Connections"]) == 3
+    for action in ("Settings","Disconnect","Import"):
+        sync("c","Services/"+action,(409,),Provider=4,Session="00000000-0000-0000-0000-000000000001",Kind="Ratings")
     assert "fixture-access" not in str(status("c")) and "lab-ani-token" not in str(status("c"))
     assert not status("b2")["Services"]["Connections"]
     cid = movies["c"][0]["Id"]
@@ -351,16 +355,17 @@ def plain_lab():
         link = status("b")["Jellyfin"]["Links"][0]
         assert link["Rules"]["Send"] == link["Rules"]["Receive"] == 0
         assert not any(key in str(link) for key in ["Encrypted","AccessToken","Secret","Url"])
+        return link["Session"]
     def settings(send,receive,forward=True):
         rules = dict(Send=send,Receive=receive,Relay=True,Forward=forward)
         previous = read("d")
-        counts = sync("b","Jellyfin/Preview",Server="D",Rules=rules)
+        counts = sync("b","Jellyfin/Preview",Server="D",Rules=rules,Session=session)
         assert any(row["Server"]=="D" for row in counts)
         assert previous == read("d")
-        sync("b","Jellyfin/Settings",Server="D",Rules=rules)
+        sync("b","Jellyfin/Settings",Server="D",Rules=rules,Session=session)
         sync("b","Now")
         assert not status("b")["Jellyfin"]["Links"][0].get("Error"), status("b")["Jellyfin"]["Links"][0].get("Error")
-    connect("Merge")
+    session = connect("Merge")
     settings(0,15,False)
     ab = preview("a","b","Merge")
     sync("b","Confirm",Id=ab["Id"])
@@ -380,17 +385,21 @@ def plain_lab():
     assert all(after.get(k)==before.get(k) for k in ("Rating","PlayCount","IsFavorite"))
     sync("b","Now")
     assert status("b")["Jellyfin"]["Links"][0]["Sent"] == 1
-    assert sync("b","Jellyfin/Disconnect",Server="D")["Revoked"]
+    assert sync("b","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
     assert not status("b")["Jellyfin"]["Links"]
     update("d",23100000000)
-    connect("Future")
+    stale = session
+    session = connect("Future")
+    for action in ("Settings","Preview","Disconnect"):
+        sync("b","Jellyfin/"+action,(409,),Server="D",Rules=dict(Send=15,Receive=15),Session=stale)
+    assert status("b")["Jellyfin"]["Links"][0]["Rules"]["Send"] == 0
     settings(0,15)
     sync("a","Now")
     assert read("a")["PlaybackPositionTicks"] == 20000000000
     update("d",24300000000)
     sync("b","Now")
     assert status("b")["Jellyfin"]["Links"][0]["Received"] == 1
-    assert sync("b","Jellyfin/Disconnect",Server="D")["Revoked"]
+    assert sync("b","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
     reset()
     print("PASS - stock Jellyfin D, Quick Connect, opt-in, D ↔ empty B ↔ A, account isolation, permissions, logout and Future")
 
@@ -431,6 +440,8 @@ def anime_lab():
             api(series,"POST",profile,admin)
         assert api(series,token=admin)["ProviderIds"].get("Mal")=="52"
     def post(site,operation,provider,**options):
+        if operation in ("Settings","Disconnect","Import"):
+            options["Session"] = next(c["Session"] for c in status(site)["Services"]["Connections"] if c["Provider"]==provider)
         return sync(site,"Services/"+operation,Provider=provider,**options)
     for svc in ("ani","mal"):
         Path("/tmp/"+svc+"-write").unlink(missing_ok=True)

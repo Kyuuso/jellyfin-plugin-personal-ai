@@ -58,7 +58,7 @@ internal sealed class ProviderHub : IDisposable
         Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null,
         Connections = a.Providers.Select(p => new
         {
-            p.Provider, p.Name, p.Mask, p.Share, p.Minutes, p.Exclude, p.Error, Ready = Ready(p.Provider),
+            p.Provider, Session = p.Authorization, p.Name, p.Mask, p.Share, p.Minutes, p.Exclude, p.Error, Ready = Ready(p.Provider),
             Confirmed = p.Deliveries.Count(d => d.Value.State == "Confirmed"),
             Uncertain = p.Deliveries.Count(d => d.Value.State == "Uncertain"),
             Skipped = p.Deliveries.Count(d => d.Value.State == "Skipped")
@@ -109,13 +109,13 @@ internal sealed class ProviderHub : IDisposable
         });
     }
 
-    internal void Configure(Guid owner, int provider, int mask, bool share, int minutes, Guid[] excluded)
+    internal void Configure(Guid owner, int provider, Guid? session, int mask, bool share, int minutes, Guid[] excluded)
     {
         if (!Ready(provider) || (mask & ~ProviderFlow.Supported(provider)) != 0 ||
             minutes is not (0 or 1 or 15 or 60 or 1440)) throw new InvalidOperationException();
         _store.Update(owner, a =>
         {
-            var connection = a.Providers.Single(p => p.Provider == provider);
+            var connection = a.Providers.Single(p => p.Provider == provider && p.Authorization == session);
             if (connection.Share && !share) connection.Id = Guid.NewGuid();
             if (connection.Mask != mask || connection.Share != share || !connection.Exclude.SequenceEqual(excluded))
                 connection.Since = DateTimeOffset.UtcNow;
@@ -143,14 +143,14 @@ internal sealed class ProviderHub : IDisposable
         return true;
     });
 
-    internal async Task<bool> Remove(Guid owner, int provider, CancellationToken ct)
+    internal async Task<bool> Remove(Guid owner, int provider, Guid? session, CancellationToken ct)
     {
         await Gate(owner).WaitAsync(ct);
         try
         {
             var removed = _store.Update(owner, a =>
             {
-                var old = a.Providers.Single(p => p.Provider == provider);
+                var old = a.Providers.Single(p => p.Provider == provider && p.Authorization == session);
                 a.Providers.Remove(old);
                 a.PolicyRevision++;
                 return old;
@@ -173,12 +173,12 @@ internal sealed class ProviderHub : IDisposable
         return next;
     }
 
-    internal async Task<ProviderRow[]> Read(Guid owner, int provider, string kind, int page, CancellationToken ct)
+    internal async Task<ProviderRow[]> Read(Guid owner, int provider, Guid? session, string kind, int page, CancellationToken ct)
     {
         await Gate(owner).WaitAsync(ct);
         try
         {
-            var p = _store.Read(owner, a => a.Providers.Single(c => c.Provider == provider));
+            var p = _store.Read(owner, a => a.Providers.Single(c => c.Provider == provider && c.Authorization == session));
             if (p.RetryAfter > DateTimeOffset.UtcNow) throw new InvalidOperationException();
             return await _api.Read(provider, await Token(owner, p, ct), p.Account, kind, page, ct);
         }

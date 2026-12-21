@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 public sealed record ServiceRequest(int Provider, string? Token = null, int Mask = 0, bool Share = false,
-    int Minutes = 15, Guid[]? Exclude = null, Guid? Destination = null, string? Kind = null, int Page = 1);
+    int Minutes = 15, Guid[]? Exclude = null, Guid? Destination = null, string? Kind = null, int Page = 1, Guid? Session = null);
 
 [ApiController, Authorize, Route("AI/Sync/Services")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -40,16 +40,16 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     var excluded = request.Exclude ?? [];
                     if (excluded.Length > 64 || excluded.Except(engine.Catalog.Folders(user).Keys).Any()) return BadRequest();
                     if (request.Mask != 0) engine.Catalog.Prepare(user, false);
-                    lock (imports.Gate(id)) hub.Configure(id, provider, request.Mask, request.Share, request.Minutes, excluded);
+                    lock (imports.Gate(id)) hub.Configure(id, provider, request.Session, request.Mask, request.Share, request.Minutes, excluded);
                     return NoContent();
                 case "Use":
                     hub.Choose(id, provider, request.Destination, request.Mask);
                     return NoContent();
                 case "Disconnect":
-                    return Ok(new { Revoked = await hub.Remove(id, provider, ct) });
+                    return Ok(new { Revoked = await hub.Remove(id, provider, request.Session, ct) });
                 case "Import" when request.Kind is "Watched" or "Ratings" && request.Page is >= 1 and <= 10000:
-                    var connection = engine.Store.Read(id, a => a.Providers.Single(p => p.Provider == provider));
-                    var entries = await hub.Read(id, provider, request.Kind, request.Page, ct);
+                    var connection = engine.Store.Read(id, a => a.Providers.Single(p => p.Provider == provider && p.Authorization == request.Session));
+                    var entries = await hub.Read(id, provider, request.Session, request.Kind, request.Page, ct);
                     lock (imports.Gate(id))
                     {
                         var current = engine.Store.Read(id, a => a.Providers.SingleOrDefault(p => p.Authorization == connection.Authorization));

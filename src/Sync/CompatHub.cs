@@ -20,6 +20,7 @@ internal sealed class CompatAccount
     public DateTimeOffset Next { get; set; }
     public long Revision { get; set; }
     public Dictionary<Guid, CompatState> Seen { get; set; } = [];
+    public HashSet<Guid> Empty { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> InFlight { get; set; } = [];
     public Dictionary<Guid, Guid> Delivered { get; set; } = [];
     public int Sent { get; set; }
@@ -29,9 +30,10 @@ internal sealed class CompatAccount
     internal void Observe(IEnumerable<CompatItem> items, bool initial)
     {
         var next = new Dictionary<Guid, CompatState>();
+        var empty = new HashSet<Guid>();
         foreach (var item in items)
         {
-            if (item.Value == 0) continue;
+            if (item.Value == 0) { empty.Add(item.Id); continue; }
             if (InFlight.TryGetValue(item.Id, out var intent) && item.Media.Compatible(intent.Media) && item.Same(intent))
             {
                 next[item.Id] = new(item.Value, intent);
@@ -42,13 +44,18 @@ internal sealed class CompatAccount
             var old = Seen.GetValueOrDefault(item.Id);
             if (old?.Point is { } existing && !item.Media.Compatible(existing.Media)) old = null;
             if (old?.Value == item.Value) { next[item.Id] = old; continue; }
-            var value = initial && Mode == "Future" ? null :
+            var discovered = old == null && !Empty.Contains(item.Id);
+            var now = DateTimeOffset.UtcNow;
+            var dated = item.At > DateTimeOffset.UnixEpoch && item.At <= now;
+            var baseline = Mode == "Future" && (initial || (discovered && (!dated || item.At <= Since)));
+            var value = baseline ? null :
                 ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
-                    initial && item.At <= DateTimeOffset.UtcNow ? item.At : DateTimeOffset.UtcNow,
-                    old?.Point is { } prior ? [prior] : [], initial);
+                    discovered && dated ? item.At : now,
+                    old?.Point is { } prior ? [prior] : [], initial || (discovered && (!dated || item.At <= Since)));
             next[item.Id] = new(item.Value, value);
         }
         InFlight.Clear();
+        Empty = empty;
         Seen = next;
     }
 
@@ -84,7 +91,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     internal object Status(SyncAccount a) => new
     {
         Servers = _vault == null ? [] : (store.Config.Jellyfin ?? []).Select(s => s.Name).ToArray(),
-        Links = a.Jellyfin.Select(c => new { c.Server, c.Name, c.Mode, c.Rules, c.LastSync, c.Sent, c.Conflicts,
+        Links = a.Jellyfin.Select(c => new { c.Server, Session = c.Node, c.Name, c.Mode, c.Rules, c.LastSync, c.Sent, c.Conflicts,
             Received = c.Points().Count(), Error = Find(c.Server)?.Url == c.Url ? c.Error : "Disabled" }).ToArray()
     };
 
@@ -135,14 +142,14 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         finally { Gate(owner).Release(); }
     }
 
-    internal async Task<bool> Manage(Guid owner, string server, LinkRules? rules, CancellationToken ct)
+    internal async Task<bool> Manage(Guid owner, string server, Guid? session, LinkRules? rules, CancellationToken ct)
     {
         await Gate(owner).WaitAsync(ct);
         try
         {
             var link = store.Update(owner, a =>
             {
-                var old = a.Jellyfin.Single(c => c.Server == server);
+                var old = a.Jellyfin.Single(c => c.Server == server && c.Node == session);
                 if (rules == null) a.Jellyfin.Remove(old);
                 else
                 {

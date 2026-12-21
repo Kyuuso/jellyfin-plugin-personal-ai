@@ -93,7 +93,13 @@ internal static class ProviderChecks
             var saved = store.Read(owner, a => a.Providers.Single());
             check(saved.Mask == 0 && !saved.Share && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
             check(!JsonSerializer.Serialize(hub.Status(store.Read(owner, a => a))).Contains(saved.Encrypted), "status never exposes tokens");
-            hub.Configure(owner, 1, 1, true, 15, []);
+            var stale = Guid.NewGuid();
+            int blocked = 0;
+            try { hub.Configure(owner,1,stale,1,true,15,[]); } catch (InvalidOperationException) { blocked++; }
+            try { await hub.Remove(owner,1,stale,ct); } catch (InvalidOperationException) { blocked++; }
+            try { await hub.Read(owner,1,stale,"Ratings",1,ct); } catch (InvalidOperationException) { blocked++; }
+            check(blocked==3 && store.Read(owner,a => !a.Providers.Single().Share), "stale tabs cannot manage a replacement connection");
+            hub.Configure(owner, 1, saved.Authorization, 1, true, 15, []);
             var account = store.Read(owner, a => a);
             var current = played with { At = DateTimeOffset.UtcNow.AddSeconds(1), Origin = account.Node };
             var work = new SyncFrame([account.Node], [current], []);
@@ -109,7 +115,7 @@ internal static class ProviderChecks
             var delegated = current with { Origin = other, Id = Guid.NewGuid(), Trakt = saved.Id };
             await resumed.Dispatch(owner, work with { Points = [delegated] }, account.PolicyRevision, true, (_, f) => f, ct);
             check(fake.Writes == writes + 2, "explicit delegated event");
-            resumed.Configure(owner, 1, 1, false, 15, []);
+            resumed.Configure(owner, 1, saved.Authorization, 1, false, 15, []);
             await resumed.Dispatch(owner, work with { Points = [delegated with { Id = Guid.NewGuid() }] }, account.PolicyRevision, true, (_, f) => f, ct);
             check(fake.Writes == writes + 2, "revocation invalidates stale frames");
             var busy = current with { Id = Guid.NewGuid(), At = DateTimeOffset.UtcNow.AddSeconds(1) };

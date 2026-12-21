@@ -44,10 +44,10 @@ async function run() {
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
-            Jellyfin:{Servers:['D'],Links:remote ? [{Server:'D',Name:'Other <img src=x>',Mode:'Future',
+            Jellyfin:{Servers:['D'],Links:remote ? [{Server:'D',Session:'session-1',Name:'Other <img src=x>',Mode:'Future',
                 Rules:remoteRules,Sent:0,Received:0,Conflicts:0}] : []},
             Folders: [{Id:'folder',Name:'Movies <img src=x>'}],
-            Services:{Mal:true,Trakt:true,AniList:'123', Connections:[{Provider:1,Name:'Tester',Mask:0,Minutes:15,
+            Services:{Mal:true,Trakt:true,AniList:'123', Connections:[{Provider:1,Session:'trakt-1',Name:'Tester',Mask:0,Minutes:15,
                 Ready:true,Share:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}],
                 Routes:linked ? [{Id:'dest',Host:'B', Provider:2, Mask:4,Confirmed:0}] : [],Selected:[]},
             Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Conflicts: [], Offline: [], Pending: 0 };
@@ -55,7 +55,10 @@ async function run() {
             assert.deepEqual(JSON.parse(opts.body), {Server:'D',Mode:'Future'});
             body = {Code:'456789'};
         } else if (path === 'POST Sync/Jellyfin/Poll') { remote=true; body={Connected:true}; }
-        else if (path === 'POST Sync/Jellyfin/Settings') remoteRules=JSON.parse(opts.body).Rules;
+        else if (path === 'POST Sync/Jellyfin/Settings') {
+            assert.equal(JSON.parse(opts.body).Session,'session-1');
+            remoteRules=JSON.parse(opts.body).Rules;
+        }
         else if (path === 'POST Sync/Jellyfin/Preview') body=[{Server:'D',Changes:0,Missing:0,Ambiguous:0,Conflicts:0}];
         else if (path === 'POST Sync/Jellyfin/Disconnect') { remote=false; body={Revoked:true}; }
         else if (path === 'POST Sync/Now') body = {};
@@ -163,6 +166,7 @@ async function run() {
     assert.equal(rules.Receive, 0);
     assert.deepEqual(rules.Exclude, ['folder']);
     await click('Guardar Trakt');
+    assert.equal(options.Session,'trakt-1');
     assert.equal(options.Mask, 0);
     assert.equal(options.Share, false);
     await click('Usar AniList de B');

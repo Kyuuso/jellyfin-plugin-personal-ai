@@ -159,19 +159,23 @@ internal sealed class SyncEngine(SyncStore store, SyncLibrary catalog, IUserData
         foreach (var link in account.Links.Where(l => !path.Contains(l.Other)))
         {
             if (path.Length >= 8) throw new InvalidOperationException("NetworkLimit");
+            var permission = await Call(link.Peer, "Linked", new(link.Id, link.Token, account.Node), ct);
+            if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Links.Any(l => l.Id == link.Id)))
+                throw new InvalidOperationException("Rules changed");
+            var filtered = link.Policy.ForPreview(incoming.Filter(link), account.Node, permission);
             var reply = await Call(link.Peer, "Compare", new(link.Id, link.Token, account.Node, path,
-                Incoming: Out(user, link.Policy, account.Node, incoming.Filter(link))), ct);
+                Incoming: catalog.Restrict(user, link.Policy, filtered)), ct);
             if (reply.Counts == null) throw new InvalidOperationException("Offline");
             counts.AddRange(reply.Counts);
         }
         return counts.Distinct().ToArray();
     }
 
-    internal async Task<SyncPreview[]> PreviewCompat(User user, string server, LinkRules rules, CancellationToken ct)
+    internal async Task<SyncPreview[]> PreviewCompat(User user, string server, Guid? session, LinkRules rules, CancellationToken ct)
     {
         // Simulate the first scan on a private copy. Preview never opens a direction or writes user data.
         var account = store.Read(user.Id, a => JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.SerializeToUtf8Bytes(a))!);
-        var c = account.Jellyfin.Single(l => l.Server == server);
+        var c = account.Jellyfin.Single(l => l.Server == server && l.Node == session);
         c.Rules = rules;
         if (c.LastSync == null && c.Mode == "Future")
             return [new(server,0,0,0,0), new(store.Config.Name,0,0,0,0)];
@@ -415,7 +419,7 @@ internal sealed class SyncEngine(SyncStore store, SyncLibrary catalog, IUserData
         if (catalog.Owner(target.Value) is not { } local) return new(Error: "Offline");
         var edge = store.Read(target.Value, a => a.Links.FirstOrDefault(Matches));
         if (edge == null) return new(Error: "Removed");
-        if (action == "Linked") return new();
+        if (action == "Linked") return new(Wanted: edge.Policy.Receive);
         var path = wire.Visited ?? [];
         if (action == "Compare" && wire.Incoming != null)
             return new(Counts: await Compare(local, In(local, edge.Policy, wire.Incoming.Filter(edge)), path, ct));

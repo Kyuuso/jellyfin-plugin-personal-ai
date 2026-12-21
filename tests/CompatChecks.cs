@@ -23,6 +23,18 @@ internal static class CompatChecks
         check(!c.Points().Single().MayForward, "no relay without consent");
         c.Observe([], false);
         check(!c.Points().Any(), "removed or inaccessible item suppressed");
+        var old = first with { At=c.Since.AddDays(-1) };
+        c.Observe([old],false);
+        check(!c.Points().Any(), "future hides old progress when access is restored");
+        c.Observe([],false);
+        c.Observe([old with { At=DateTimeOffset.UnixEpoch }],false);
+        check(!c.Points().Any(), "future hides undated progress on a newly visible title");
+        c.Observe([old with { Position=0 }],false);
+        c.Observe([old],false);
+        check(c.Points().Count()==1,"detect real changes on visible zero-position items without relying on timestamps");
+        c.Observe([],false);
+        c.Observe([first with { At=DateTimeOffset.UtcNow }],false);
+        check(c.Points().Count()==1,"dated activity after the cutoff on an added item");
         var sent = ProgressPoint.New(Guid.NewGuid(),1,key,first.Position,false,DateTimeOffset.UtcNow,[]);
         c.InFlight[id] = sent;
         c.Observe([first],false);

@@ -4,7 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-public sealed record CompatRequest(string Server, string? Mode = null, LinkRules? Rules = null);
+public sealed record CompatRequest(string Server, string? Mode = null, LinkRules? Rules = null, Guid? Session = null);
 
 [ApiController, Authorize, Route("AI/Sync/Jellyfin")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -29,15 +29,15 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
                     if ((rules.Exclude ?? []).Except(engine.Catalog.Folders(user).Keys).Any()) return BadRequest();
                     if (operation == "Preview")
                     {
-                        var counts = await engine.PreviewCompat(user,request.Server,rules,ct);
+                        var counts = await engine.PreviewCompat(user,request.Server,request.Session,rules,ct);
                         return Ok(counts.Select(c => new { c.Server, c.Changes, c.Conflicts, c.Missing, c.Ambiguous }));
                     }
-                    var mode = engine.Store.Read(id, a => a.Jellyfin.Single(c => c.Server == request.Server).Mode);
+                    var mode = engine.Store.Read(id, a => a.Jellyfin.Single(c => c.Server == request.Server && c.Node == request.Session).Mode);
                     if (rules.Send != 0) engine.Catalog.Prepare(user, mode == "Merge");
-                    await hub.Manage(id, request.Server, rules, ct);
+                    await hub.Manage(id, request.Server, request.Session, rules, ct);
                     return NoContent();
                 case "Disconnect":
-                    return Ok(new { Revoked = await hub.Manage(id, request.Server, null, ct) });
+                    return Ok(new { Revoked = await hub.Manage(id, request.Server, request.Session, null, ct) });
                 default: return BadRequest();
             }
         }
