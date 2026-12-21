@@ -89,6 +89,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         return new(_http, link.Url, link.Node, token.Access);
     }
     private static string Binding(CompatAccount c) => $"{c.Node:N}/{c.User:N}/{c.Url}";
+    internal Task<AvailableSite> Lookup(Guid owner, CompatAccount link, AvailabilityQuery query, CancellationToken ct) =>
+        Client(owner, link).Lookup(link.User, link.Server, query, ct);
     internal object Status(SyncAccount a) => new
     {
         Servers = _vault == null ? [] : (store.Config.Jellyfin ?? []).Select(s => s.Name).ToArray(),

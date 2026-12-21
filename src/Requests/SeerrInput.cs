@@ -82,6 +82,14 @@ internal sealed record SeerrQuery(SeerrInput Input, Dictionary<string, string> I
 
 internal sealed record SeerrMatch(string Type, int Tmdb, string Title, int? Year, string? Imdb, int? Tvdb, int[] Seasons)
 {
+    internal SeerrInput AsInput()
+    {
+        var ids = new Dictionary<string, string> { ["Tmdb"] = Tmdb.ToString() };
+        if (Imdb != null) ids.Add("Imdb", Imdb);
+        if (Tvdb > 0) ids.Add("Tvdb", Tvdb.Value.ToString());
+        return new(Type, Title, Year, ProviderIds: ids, Seasons: Type == "Series" ? Seasons : null);
+    }
+
     public string Url => $"https://www.themoviedb.org/{(Type == "Movie" ? "movie" : "tv")}/{Tmdb}";
 }
 
@@ -103,4 +111,5 @@ internal sealed record SeerrQuota(SeerrLimit Movie, SeerrLimit Tv)
 }
 
 internal sealed record SeerrResult(string Status, SeerrMatch? Match = null, SeerrMatch[]? Candidates = null,
-    SeerrItem? Item = null, SeerrQuota? Quota = null, int? Required = null);
+    SeerrItem? Item = null, SeerrQuota? Quota = null, int? Required = null, AvailabilityReport? Availability = null,
+    string? Review = null);

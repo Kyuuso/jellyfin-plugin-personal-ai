@@ -4,6 +4,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 fixture = runpy.run_path("tests/isolated_server.py")
@@ -38,6 +39,88 @@ def login():
 
 def status(site):
     return call(site, "/AI/Sync")
+
+
+@contextmanager
+def agent(site, **permissions):
+    issued = call(site,"/AI/Keys","POST",{"Name":"Lookup lab","Permissions":permissions})
+    def lookup(path, data, expect=(200,)):
+        use(site)
+        return api("/AI/"+path,"POST",data,key=issued["Key"],expect=expect)
+    try:
+        yield lookup
+    finally:
+        call(site, "/AI/Keys/"+issued["Id"], "DELETE", expect=(204,404))
+
+
+def sites(result):
+    return {entry["Server"]:entry for entry in result["Servers"]}
+
+
+def availability_lab():
+    pending = Path("/tmp/availability-posts")
+    def posts():
+        return pending.read_text().splitlines() if pending.exists() else []
+    def rules(site, peer, enabled=True, **extra):
+        link = next(l for l in status(site)["Links"] if l["Peer"] == peer.upper())
+        sync(site,"Rules",Id=link["Id"],Rules=dict(Availability=enabled, **extra))
+    movie = dict(Type="Movie", ProviderIds={"Tmdb":"86753"})
+    before = posts()
+    with agent("a",Library=True) as limited:
+        limited("Availability", movie, (403,))
+    with agent("a",Availability=True,SendRequests=True,ProposeRequests=True) as lookup:
+        lookup("Availability",dict(movie,userId="ignored"),(400,))
+        lookup("Availability",dict(Type="Movie",Title="Remote Only"),(400,))
+        lookup("Availability?UserId=1",movie,(400,))
+        lookup("Requests/Send",dict(movie,Force=True),(400,))
+        assert set(sites(lookup("Availability",movie))) == {"A"}
+        rules("a","b")
+        assert set(sites(lookup("Availability",movie))) == {"A"}
+        for src, dst in (("b","a"),("b","c"),("c","b")): rules(src,dst)
+        result = lookup("Availability",dict(Type="Movie",Url="https://www.themoviedb.org/movie/86753"))
+        rows = sites(result)
+        assert result["Status"] == "AvailableElsewhere" and set(rows) == {"A","B","C"}, result
+        assert rows["C"]["Status"] == "Available" and rows["C"]["Qualities"] == ["SD"], result
+        assert rows["B"]["Status"] == rows["A"]["Status"] == "NotFound" and rows["A"]["Local"]
+        assert not any(term in str(result) for term in ("/media/", "UserId", "Token", "Playback", "Agent", "86753"))
+        with agent("b2",Availability=True) as other:
+            assert set(sites(other("Availability",movie))) == {"B"}
+        rules("b","a",Relay=False)
+        assert set(sites(lookup("Availability",movie))) == {"A","B"}
+        rules("b","a")
+        rules("c","b",Forward=False)
+        assert "C" not in sites(lookup("Availability",movie))
+        folder = next(f["Id"] for f in status("c")["Folders"] if f["Name"]=="Local")
+        rules("c","b",Exclude=[folder])
+        assert lookup("Availability",movie)["Status"] == "NotFound"
+        rules("c","b")
+        assert lookup("Requests/Search",movie)["Availability"]["Status"] == "AvailableElsewhere"
+        local = lookup("Requests/Send",dict(Type="Movie",ProviderIds={"Tmdb":"67890"}))
+        assert local["Status"] == "AvailableHere" and posts() == before
+        call("a","/AI/Requests/"+local["Item"]["Id"]+"/Reject","POST",{})
+        rules("c","b",False)
+        proposal = lookup("Requests/Propose",movie)
+        assert proposal["Status"] == "Pending"
+        rules("c","b")
+        proposed = "/AI/Requests/"+proposal["Item"]["Id"]
+        assert call("a",proposed+"/Confirm","POST",{})["Status"] == "AvailableElsewhere" and posts() == before
+        call("a",proposed+"/Reject","POST",{})
+        time.sleep(2)
+        blocked = lookup("Requests/Send",movie)
+        assert blocked["Status"] == "AvailableElsewhere" and blocked["Item"]["Status"] == "Pending" and not blocked.get("Review")
+        path = "Requests/"+blocked["Item"]["Id"]
+        review = call("a","/AI/"+path+"/Confirm","POST",{})
+        assert review["Status"] == "AvailableElsewhere" and posts() == before
+        override = dict(Review=review["Review"])
+        lookup(path+"/ConfirmAnyway",override,(401,403))
+        call("b","/AI/"+path+"/ConfirmAnyway","POST",override,expect=(404,))
+        assert posts() == before
+        sent = call("a","/AI/"+path+"/ConfirmAnyway","POST",override)
+        assert sent["Status"] == "Submitted" and len(posts()) == len(before)+1 and posts()[-1].endswith(" 86753")
+        call("a","/AI/"+path+"/ConfirmAnyway","POST",override,expect=(409,))
+        assert len(posts()) == len(before)+1
+    for src, dst in (("a","b"),("b","a"),("b","c"),("c","b")): rules(src,dst,False)
+    print("PASS - A -> empty B -> C, explicit scope, both ends, exclusions, relay, quality, owner exception and one Seerr POST",flush=True)
 
 
 def sync(site, action, expect=(200, 204), **params):
@@ -122,8 +205,8 @@ def verify_transport():
 
 def seerr_lab():
     login()
-    assert not call("a", "/AI/Requests")["Enabled"]
-    call("a", "/AI/Keys", "POST", {"Name":"Disabled","Permissions":{"SendRequests":True}}, expect=(503,))
+    assert not call("c", "/AI/Requests")["Enabled"]
+    call("c", "/AI/Keys", "POST", {"Name":"Disabled","Permissions":{"SendRequests":True}}, expect=(503,))
     assert call("b", "/AI/Requests")["Enabled"]
     issued = []
     def issue(user, scope):
@@ -454,7 +537,7 @@ def plain_lab():
         assert not any(key in str(link) for key in ["Encrypted","AccessToken","Secret","Url"])
         return link["Session"]
     def settings(send,receive,forward=True):
-        rules = dict(Send=send,Receive=receive,Relay=True,Forward=forward)
+        rules = dict(Send=send,Receive=receive,Relay=True,Forward=forward,Availability=receive!=0)
         previous = read("d")
         counts = sync("b","Jellyfin/Preview",Server="D",Rules=rules,Session=session)
         assert any(row["Server"]=="D" for row in counts)
@@ -464,6 +547,10 @@ def plain_lab():
         assert not status("b")["Jellyfin"]["Links"][0].get("Error"), status("b")["Jellyfin"]["Links"][0].get("Error")
     session = connect("Merge")
     settings(0,15,False)
+    with agent("b", Availability=True) as lookup:
+        available = lookup("Availability", dict(Type="Movie", ProviderIds={"Tmdb":"67890"}))
+        assert available["Status"] == "AvailableElsewhere" and sites(available)["D"]["Status"] == "Available", available
+        print("PASS - stock Jellyfin D, opt-in availability with its own Quick Connect identity", flush=True)
     ab = preview("a","b","Merge")
     sync("b","Confirm",Id=ab["Id"])
     sync("a","Now")
@@ -547,12 +634,20 @@ def anime_lab():
     state = urllib.parse.parse_qs(urllib.parse.urlsplit(ticket["Url"]).query)["state"][0]
     post("c","Connect",4,Token="http://localhost:8765/callback?code=lab-code&state="+state)
     for provider in [2,4]:post("c","Settings",provider,Mask=4,IncludeLinked=True,Minutes=0)
-    rules=dict(Services=6)
+    rules=dict(Services=6,Availability=True)
     for left,right in [('a','b'),('b','c')]:
         plan = preview(left, right, "Merge", Rules=rules)
         sync(right,"Confirm",Id=plan["Id"])
     sync("a","Now")
     assert "Routes" not in status("a")["Services"]
+    with agent("b", Availability=True) as lookup:
+        show = dict(Type="Series",ProviderIds={"Tvdb":"77521"},Seasons=[1])
+        catalog = lookup("Availability", show)
+        assert catalog["Status"] == "AvailableElsewhere", catalog
+        for server in ("A","C"):
+            assert sites(catalog)[server]["Seasons"] == [{"Season":1,"Episodes":[1]}], catalog
+        assert lookup("Availability", dict(show,Seasons=[2]))["Status"] == "NotFound"
+        print("PASS - TVDB series lookup returns only the authorized seasons and actual episodes", flush=True)
     def set_item(item,played):
         call("a","/UserItems/"+item+"/UserData","POST",dict(ItemId=item,PlaybackPositionTicks=0 if played else 18000000000,Played=played))
     set_item(edition["a"],False)
@@ -625,6 +720,8 @@ def outage(step):
         update("a", 0, True)
         sync("c", "Now")
         assert read("c")["Played"]
+    elif step == "availability":
+        availability_lab()
     elif step == "clear_offline":
         update("a", 0)
         sync("c", "Now")
@@ -638,6 +735,18 @@ def outage(step):
         sync("a","Now")
         assert read("a")["PlaybackPositionTicks"] == 18500000000
     elif step == "c_offline":
+        for site in ("a","b","c"):
+            for link in status(site)["Links"]:
+                sync(site, "Rules", Id=link["Id"], Rules=dict(Availability=True))
+        with agent("a", Availability=True, SendRequests=True) as lookup:
+            absent = dict(Type="Movie",ProviderIds={"Tmdb":"86754"})
+            result = lookup("Availability", absent)
+            assert result["Status"] == "AvailabilityUnknown" and sites(result)["C"]["Status"] == "Unknown", result
+            held = lookup("Requests/Send", absent)
+            assert held["Status"] == "AvailabilityUnknown" and held["Item"]["Status"] == "Pending"
+            call("a","/AI/Requests/"+held["Item"]["Id"]+"/Reject","POST",{})
+            assert all("86754" not in row for row in Path("/tmp/availability-posts").read_text().splitlines())
+            print("PASS - offline C is unknown and cannot trigger an automatic Seerr submission", flush=True)
         update("a",31500000000)
         sync("b","Now")
         assert status("b")["Offline"] == ["C"] and status("b")["Pending"] == 1

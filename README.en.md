@@ -1,5 +1,7 @@
 # Jellyfin Personal Sync & AI
 
+The 2.0 branch adds [availability checks before Seerr requests](docs/SEERR.md#antes-de-pedir-una-copia). Agents with the separate availability permission can look up copies, video quality and individual episodes across authorized accounts. When a copy exists or a server cannot be checked, only the account owner can approve the request in Jellyfin.
+
 The [development build](docs/LOCAL-SYNC.md) uses **Jellyfin Personal Sync & AI** in the profile. The public 1.5.0.0 release and its setup instructions below still use **Personal AI** and **Integraciones de IA**. The `/AI` routes and data directory are unchanged.
 
 The local build includes per-link permissions, optional Trakt and AniList connections, and Letterboxd CSV files. Provider tests use simulated responses. See the [lab setup and limitations](docs/LOCAL-SYNC.md) before testing.

@@ -40,7 +40,7 @@ internal sealed class SyncWalk
     }
 }
 
-internal sealed class ManualSyncLimit(TimeProvider? time = null)
+internal sealed class ManualSyncLimit(TimeProvider? time = null, int capacity = 4, int refillSeconds = 3)
 {
     private readonly TimeProvider _clock = time ?? TimeProvider.System;
     private readonly Dictionary<Guid, (long At, double Tokens)> _limits = [];
@@ -51,7 +51,7 @@ internal sealed class ManualSyncLimit(TimeProvider? time = null)
         {
             var now = _clock.GetTimestamp();
             var tokens = _limits.TryGetValue(owner, out var state)
-                ? Math.Min(4, state.Tokens + _clock.GetElapsedTime(state.At, now).TotalSeconds / 3) : 4;
+                ? Math.Min(capacity, state.Tokens + _clock.GetElapsedTime(state.At, now).TotalSeconds / refillSeconds) : capacity;
             if (tokens < 1) return false;
             _limits[owner] = (now, tokens - 1);
             return true;

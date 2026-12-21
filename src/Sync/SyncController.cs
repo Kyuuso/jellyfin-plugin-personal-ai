@@ -103,7 +103,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
         try
         {
             var large = operation is "Compare" or "Plan" or "Activate";
-            if (!large && operation is not ("Read" or "Claim" or "Offer" or "Linked" or "Cancel" or "Remove")) return BadRequest();
+            if (!large && operation is not ("Read" or "Availability" or "Claim" or "Offer" or "Linked" or "Cancel" or "Remove")) return BadRequest();
             var limit = large ? PeerChannel.MaxEnvelope : 8192;
             if (Request.ContentLength > limit) return StatusCode(413);
             var feature = HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();

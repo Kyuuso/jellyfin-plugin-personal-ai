@@ -94,6 +94,11 @@ internal static class SyncChecks
         var historical = later with { Historical = true };
         var frame = new SyncFrame([b, c], [historical, first], []);
         var defaults = new LinkRules();
+        var permission = defaults with { Availability = true };
+        check(!defaults.CanAsk(3) && !defaults.CanAnswer(3, false) && permission.CanAsk(3) && permission.CanAnswer(12, true),
+            "availability requires opt-in on each account");
+        check(!(permission with { Receive = 12 }).CanAsk(3) && !(permission with { Send = 3 }).CanAnswer(12, false) &&
+            !(permission with { Forward = false }).CanAnswer(3, true), "availability respects direction, category and forwarding");
         var tombstone = ProgressPoint.New(a, 2, movie, 0, false, t.AddMinutes(-2), [first]) with { ClearedCategory = 2 };
         var deletion = new SyncFrame([a], [tombstone], []);
         var allowClear = new LinkRules(Clears: true);

@@ -14,7 +14,7 @@ using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed class SyncLibrary(IUserManager users, ILibraryManager library, IUserDataManager data,
+internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager library, IUserDataManager data,
     ISessionManager sessions, IDbContextFactory<JellyfinDbContext> database, SyncStore store)
 {
     internal User? Owner(Guid id)

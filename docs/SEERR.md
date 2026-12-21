@@ -20,14 +20,23 @@ El plugin busca la cuenta por el identificador de Jellyfin en [la API de Seerr](
 
 ## Para el usuario
 
-En Jellyfin Web, abre **Perfil → Jellyfin Personal Sync & AI** y crea una clave para cada agente. Las claves anteriores conservan sus permisos. Puedes elegir uno de estos permisos o los dos, independientemente del acceso a tu historial y catálogo.
+En Jellyfin Web, abre **Perfil → Jellyfin Personal Sync & AI** y crea una clave para cada agente. Las claves anteriores conservan sus permisos. Puedes combinar los siguientes permisos independientemente del acceso al historial y al catálogo completo.
 
 | Permiso | Qué autoriza |
 | --- | --- |
 | `ProposeRequests` | Buscar y dejar una propuesta en tu perfil. Solo tu sesión de Jellyfin puede confirmarla o rechazarla. |
 | `SendRequests` | Buscar y pedir directamente en tu nombre. Puede gastar cuota e iniciar una descarga si Seerr la aprueba automáticamente. |
+| `Availability` | Consultar un título por identificador y ver en qué servidores autorizados está disponible. Funciona incluso sin Seerr y por sí solo no permite pedir contenido. |
 
 Comparte solo la conexión generada con el agente por privado. Para probar, concede únicamente **Proponer peticiones**. En **Peticiones de películas y series**, comprueba el título, año, temporadas, agente y enlace a TMDB antes de pulsar **Enviar a Seerr**. Revocar una clave invalida sus propuestas pendientes. Las peticiones que ya llegaron a Seerr se gestionan allí.
+
+### Antes de pedir una copia
+
+Si tu agente opera en A y quieres consultar también B y C, abre **Permisos del vínculo** en A y B y activa **Permitir consultas de disponibilidad por este vínculo** en ambos. Repite en B y C. A debe poder recibir la categoría y C debe poder enviarla. En B permite reenviar actividad de otros Jellyfin hacia A y en C permite que B la siga reenviando. B puede consultar C aunque no tenga la película. En un Jellyfin sin plugin, autoriza la consulta en la conexión de Conexión rápida.
+
+Al proponer o enviar un título identificado, el plugin comprueba el catálogo local y las rutas autorizadas. Si hay una copia, episodios de alguna temporada pedida o un servidor que no responde, la petición queda pendiente en el perfil del servidor de origen. Esto incluye las claves con envío directo. Una clave sin `Availability` recibe un aviso genérico sin información sobre otras bibliotecas.
+
+En **Peticiones de películas y series**, pulsa **Enviar a Seerr** para revisar el aviso. Puedes rechazar la petición o pulsar **Pedir igualmente** y confirmarla. Solo tu sesión puede hacerlo. Si cambió lo que hay disponible, revisa el aviso actualizado. Se comprueban de nuevo la identidad y la cuota. Un título bloqueado por el propio Seerr sigue bloqueado. Ninguna consulta, propuesta o advertencia crea una solicitud en Seerr. Solo el Seerr del servidor donde iniciaste la petición puede recibir el envío.
 
 ### Cuotas por cuenta
 
@@ -46,7 +55,7 @@ curl -sS 'https://jellyfin.example.org/AI/Requests/Search' \
 ```
 
 - **Consultar cuota** con `GET /AI/Requests/Quota` y la misma cabecera. Devuelve `Movie` para películas y `Tv` para temporadas. Usa `Remaining` y `Restricted` para decidir si cabe la selección. `Limit` es el máximo y `Days` la duración del periodo. Si Seerr no indica un límite y `Restricted` es falso, no hay tope. No calcules una fecha exacta de renovación a partir de `Days`.
-- **Buscar** con `POST /AI/Requests/Search`. Devuelve `Status` y, según el caso, `Match` o `Candidates`. Contrasta el título, año, tipo e identificadores con lo que pidió la persona.
+- **Buscar** con `POST /AI/Requests/Search`. Devuelve `Status` y, según el caso, `Match` o `Candidates`. Contrasta el título, año, tipo e identificadores con lo que pidió la persona. Con el permiso adicional `Availability`, una coincidencia válida incluye la comprobación en `Availability`.
 - **Proponer** con `POST /AI/Requests/Propose`. Usa la ficha confirmada. `Pending` significa que falta la decisión en Jellyfin Web.
 - **Enviar directamente** con `POST /AI/Requests/Send` si la clave lo permite y el usuario quiere el envío. `Submitted` y `Item.SeerrId` indican que Seerr recibió la petición. La aprobación y la descarga dependen de Seerr.
 
@@ -73,17 +82,49 @@ Se interpretan localmente los enlaces oficiales a fichas de IMDb, TMDB y TVDB. L
 | `Ambiguous`, `ChooseMatch`, `Mismatch`, `NotFound` | Comprueba los candidatos con la persona. Solicita un enlace o un año si hay dudas. No elijas el primer resultado automáticamente. |
 | `ChooseSeasons`, `InvalidSeasons` | Revisa `Match.Seasons` y pide temporadas concretas. Se excluyen especiales y temporadas sin episodios. |
 | `Unavailable`, `Duplicate` | La selección ya está disponible, bloqueada, en trámite o coincide con otra petición. Revisa Seerr antes de cambiar la selección. |
+| `AvailableHere`, `AvailableElsewhere`, `AvailabilityUnknown` | Revisa `Availability.Servers` y explica al usuario qué copias se han encontrado o qué servidor no respondió. Si hay una petición pendiente, solo su perfil puede autorizarla. |
 | `Uncertain` | Se perdió la confirmación o la respuesta no acredita todas las temporadas. No repitas el envío. El usuario debe revisar Seerr y archivar el aviso en su perfil. |
 | `Disabled`, `NotLinked`, `IdentityMismatch` | Revisa la configuración y la vinculación de la cuenta en Seerr. |
 | `Forbidden`, `Revoked`, `SeerrDenied` | Revisa los permisos de la clave, los de Seerr y la cuota. |
 | `QuotaExceeded` | `Required` indica el coste de la selección y `Quota` contiene los límites actuales. Espera o consulta al usuario antes de reducir la selección. |
 | `Busy`, `RateLimited`, `ReviewRequired` | Espera o pide al usuario que revise las peticiones pendientes. |
 
-Los fallos de permisos, vinculación o conexión pueden devolver HTTP 4xx o 5xx. Comprueba también `Status` cuando recibas HTTP 200. La disponibilidad procede de la información de Seerr, que puede ir por detrás de la biblioteca de Jellyfin. Se solicitan versiones estándar. No se envían automáticamente todas las temporadas ni se recorta una selección con temporadas ya disponibles.
+Los fallos de permisos, vinculación o conexión pueden devolver HTTP 4xx o 5xx. Comprueba también `Status` cuando recibas HTTP 200. Seerr determina si la solicitud está permitida y puede ir por detrás del catálogo. La comprobación adicional lee los catálogos de Jellyfin autorizados en ese momento. Se solicitan versiones estándar. No se envían automáticamente todas las temporadas ni se recorta una selección con temporadas ya disponibles.
+
+### Consultar sin crear peticiones
+
+Usa `POST /AI/Availability` con `X-AI-Key`. Acepta una referencia inequívoca de IMDb, TMDB o TVDB en `ProviderIds` o una URL con identificador. Un nombre o un enlace sin identificador devuelve `ProviderIdRequired`. Si solo tienes un título, resuélvelo antes mediante la búsqueda de Seerr cuando tengas permiso.
+
+```json
+{"Type":"Movie","ProviderIds":{"Tmdb":"157336"}}
+```
+
+```json
+{"Type":"Series","ProviderIds":{"Tvdb":"121361"},"Seasons":[1,2]}
+```
+
+La respuesta tiene un estado general y una fila por servidor consultado. En este ejemplo solo C tiene una copia visible.
+
+```json
+{
+  "Status": "AvailableElsewhere",
+  "Servers": [
+    {"Server":"A","Local":true,"Status":"NotFound"},
+    {"Server":"B","Local":false,"Status":"NotFound"},
+    {"Server":"C","Local":false,"Status":"Available","Qualities":["4K HDR"]}
+  ]
+}
+```
+
+- `AvailableHere` indica una copia local. `AvailableElsewhere` indica una copia en otro servidor. Comunica las opciones antes de proponer otra descarga. Si se trata de una serie, `EpisodesAvailable` detalla los episodios reales en `Seasons`, por ejemplo `[{"Season":1,"Episodes":[1,2,4]}]`. No presupongas que una temporada está completa. Si omites `Seasons` en la consulta, se buscan todas las temporadas numeradas.
+- `AvailabilityUnknown` indica que no se ha encontrado una copia y hay respuestas desconocidas. Revisa las filas `Unknown` también cuando haya alguna copia. `NotFound` solo se refiere a los catálogos visibles que se han podido consultar. Los vínculos sin autorización se omiten.
+- `Qualities` incluye únicamente calidades deducibles de los metadatos de vídeo. Una lista vacía significa que la calidad no está identificada. La disponibilidad describe lo que figura en el catálogo, sin abrir el archivo ni iniciar una reproducción.
+- La consulta permite una ráfaga de doce comprobaciones por cuenta y recupera una por segundo. Ante HTTP 429, espera antes de consultar otra vez. Una comprobación de disponibilidad también puede formar parte de una búsqueda o una petición.
+- Si `Propose` o `Send` devuelve un aviso con `Item.Status = Pending`, indica al usuario que revise la petición en su perfil. Si recibes `ReviewRequired` sin detalles, remite al usuario al mismo apartado. No repitas el envío, no reduzcas las temporadas por tu cuenta y no interpretes una propuesta como una solicitud enviada.
 
 ## Revisión y conservación
 
-Solo la sesión del titular puede consultar `GET /AI/Requests` o usar `POST /AI/Requests/{id}/Confirm` y `POST /AI/Requests/{id}/Reject`. Se vuelven a comprobar la identidad, la ficha, la disponibilidad y la clave antes del envío. Confirmar no admite cambios de título ni de cuenta.
+Solo la sesión del titular puede consultar `GET /AI/Requests` o usar `POST /AI/Requests/{id}/Confirm`, `POST /AI/Requests/{id}/ConfirmAnyway` y `POST /AI/Requests/{id}/Reject`. Si al confirmar aparece un aviso, el perfil devuelve el valor `Review` de esa comprobación en la segunda confirmación. Se vuelven a comprobar la identidad, la ficha, la disponibilidad y la clave antes del envío. Confirmar no admite cambios de título ni de cuenta.
 
 Se guardan hasta diez propuestas o envíos sin confirmar y los últimos treinta resultados por usuario en `DataPath/personal-ai/requests`. Las propuestas caducan a los siete días. Un envío sin respuesta se conserva hasta que el usuario compruebe el resultado y lo archive. Para detectar coincidencias se usan el tipo, el identificador TMDB y las temporadas en común. La protección local frente a duplicados complementa el control de Seerr.
 

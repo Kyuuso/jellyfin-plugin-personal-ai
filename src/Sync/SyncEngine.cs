@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed class SyncEngine(SyncStore store, SyncLibrary catalog, IUserDataManager data, ProviderHub providers, CompatHub compat,
+internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, IUserDataManager data, ProviderHub providers, CompatHub compat,
     ILogger<SyncEngine> logger) : BackgroundService
 {
     internal SyncStore Store => store;
@@ -490,8 +490,15 @@ internal sealed class SyncEngine(SyncStore store, SyncLibrary catalog, IUserData
         if (catalog.Owner(target.Value) is not { } local) return new(Error: "Offline");
         var edge = store.Read(target.Value, a => a.Links.FirstOrDefault(Matches));
         if (edge == null) return new(Error: "Removed");
-        if (action == "Linked") return new(Wanted: edge.Policy.Receive, Clears: edge.Policy.Clears);
+        if (action == "Linked") return new(Wanted: edge.Policy.Receive, Clears: edge.Policy.Clears,
+            Availability: edge.Policy.CanAnswer(wire.Wanted, wire.Forwarded));
         var path = wire.Visited ?? [];
+        if (action == "Availability")
+        {
+            if (wire.Lookup is not { } query || !query.Valid() || !path.Contains(wire.Node) ||
+                !edge.Policy.CanAnswer(query.Mask, wire.Forwarded)) return new(Error: "Denied");
+            return await LookupSites(local, query, path, edge, wire.BudgetMs, ct);
+        }
         if (action == "Compare" && wire.Incoming != null)
         {
             var reached = new HashSet<Guid>();

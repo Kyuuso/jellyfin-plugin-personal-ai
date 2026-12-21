@@ -57,9 +57,12 @@ En **Perfil → Jellyfin Personal Sync & AI**, abre **Permisos del nuevo víncul
 - **Excluir bibliotecas** se aplica a la copia local. Si un servidor intermedio carece del título, no puede conocer la biblioteca de origen. Exclúyela en el servidor que la contiene.
 - **Reenviar actividad de otros Jellyfin** permite que B transmita a C lo recibido de A. Desactiva **Permitir que el otro servidor siga reenviando** en A para que la información se quede en B.
 - Los vínculos anteriores conservan el intercambio de progreso entre Jellyfin. Las tres casillas de proveedores empiezan desmarcadas.
+- **Permitir consultas de disponibilidad por este vínculo** empieza desactivado. Requiere permiso en ambos extremos, dirección y categoría compatibles. Cada servidor filtra sus copias según la biblioteca visible para el usuario vinculado y las exclusiones de salida. Se consulta primero el permiso y después se envían únicamente tipo, identificadores externos y temporadas. Se usa el canal cifrado, el límite de ocho nodos y el presupuesto de tiempo de la sincronización. Una consulta no transfiere archivos, rutas, sesiones, claves de IA ni historial. Consulta [disponibilidad y avisos previos a Seerr](SEERR.md#antes-de-pedir-una-copia).
 - Durante la vista previa cada intermediario consulta primero qué categorías admite su vecino. Si el vecino está en pausa, la comparación se hace sin enviarle reproducciones. Una pestaña que conserva una sesión anterior no puede cambiar permisos, importar datos ni desconectar la nueva cuenta. Actualiza el perfil si has vuelto a autorizar un servicio.
 
 ## Conectar un Jellyfin sin plugin
+
+La casilla de disponibilidad de Conexión rápida permite consultar películas y episodios con la sesión verificada de esa cuenta. El servidor sin plugin se usa solo como extremo. La consulta tiene un presupuesto de hasta cuatro segundos, con un máximo de 10.000 filas por consulta de metadatos. Si no puede completarse, la disponibilidad es desconocida. Desactiva esta casilla si no quieres consultar ese catálogo.
 
 En el servidor con plugin, añade la lista opcional `Jellyfin` a `sync.json` y configura `JELLYFIN_PERSONAL_SYNC_KEY` como se indica más abajo. Cada nombre debe ser único. Si ya hay pares o proveedores configurados, conserva sus entradas. El administrador del otro Jellyfin debe permitir [Conexión rápida](https://jellyfin.org/docs/general/server/quick-connect/).
 

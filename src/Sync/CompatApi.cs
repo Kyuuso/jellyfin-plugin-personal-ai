@@ -67,6 +67,60 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
     private static Dictionary<string,string> Ids(JsonElement row) => row.TryGetProperty("ProviderIds", out var ids)
         ? Recommendations.ExternalIds(ids.Deserialize<Dictionary<string,string>>()) ?? [] : [];
 
+    // Stock Jellyfin has no peer lookup operation. Limit this opt-in scan to metadata
+    // accessible to the verified user, and only request streams for matching titles.
+    internal async Task<AvailableSite> Lookup(Guid user, string server, AvailabilityQuery query, CancellationToken ct)
+    {
+        var me = await Call(HttpMethod.Get, "Users/Me", ct);
+        if (Guid.Parse(me.GetProperty("Id").GetString()!) != user) throw new InvalidDataException();
+        async Task<List<JsonElement>> Items(string type, string extra, bool streams)
+        {
+            var rows = new List<JsonElement>();
+            while (true)
+            {
+                var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=false&enableImages=false" +
+                    "&isVirtualItem=false&fields=ProviderIds" + (streams ? ",MediaStreams" : "") +
+                    $"&includeItemTypes={type}&sortBy=SortName&startIndex={rows.Count}&limit=250" + extra, ct);
+                var total = page.GetProperty("TotalRecordCount").GetInt32();
+                var batch = page.GetProperty("Items").EnumerateArray().ToArray();
+                if (total > 10000 || rows.Count + batch.Length > total || (batch.Length == 0 && rows.Count < total))
+                    throw new InvalidDataException();
+                rows.AddRange(batch);
+                if (rows.Count == total) return rows;
+            }
+        }
+        var matches = (await Items(query.Type, "", false)).Where(r => r.GetProperty("Type").GetString() == query.Type
+            && query.Matches(Ids(r))).Select(r => Guid.Parse(r.GetProperty("Id").GetString()!)).Distinct().ToArray();
+        if (matches.Length > 10) return new(server, "Unknown");
+        var videos = new List<AvailableVideo>();
+        static int? Number(JsonElement item, string key) =>
+            item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : null;
+        foreach (var id in matches)
+        {
+            var movie = query.Type == "Movie";
+            var rows = await Items(movie ? "Movie" : "Episode", (movie ? "&ids=" : "&parentId=") + id.ToString("N"), true);
+            foreach (var row in rows)
+            {
+                if (!row.TryGetProperty("RunTimeTicks", out var duration) || duration.GetInt64() <= 0 ||
+                    row.GetProperty("Type").GetString() != (movie ? "Movie" : "Episode") ||
+                    Guid.Parse(row.GetProperty(movie ? "Id" : "SeriesId").GetString()!) != id) continue;
+                var season = Number(row, "ParentIndexNumber");
+                if (movie ? !query.Matches(Ids(row)) : !query.Includes(season)) continue;
+                string? quality = null;
+                if (row.TryGetProperty("MediaStreams", out var streams) && streams.ValueKind == JsonValueKind.Array)
+                    foreach (var stream in streams.EnumerateArray())
+                    {
+                        if (stream.GetProperty("Type").GetString() != "Video") continue;
+                        quality = AvailableSite.Quality(Number(stream,"Width"), Number(stream,"Height"),
+                            stream.TryGetProperty("VideoRange",out var range) && range.GetString() == "HDR");
+                        break;
+                    }
+                videos.Add(new(quality, season, Number(row,"IndexNumber"), Number(row,"IndexNumberEnd")));
+            }
+        }
+        return AvailableSite.Describe(server, query.Type, videos);
+    }
+
     private async Task<List<JsonElement>> Pages(string types, CancellationToken ct)
     {
         var rows = new List<JsonElement>();

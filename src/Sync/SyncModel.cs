@@ -120,8 +120,10 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
 
 // Movie watched/resume = 1/2, episode watched/resume = 4/8. Services are independent and opt-in.
 public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = true, bool Forward = true,
-    Guid[]? Exclude = null, int Services = 0, bool Clears = false)
+    Guid[]? Exclude = null, int Services = 0, bool Clears = false, bool Availability = false)
 {
+    internal bool CanAsk(int mask) => Availability && (Receive & mask) != 0;
+    internal bool CanAnswer(int mask, bool forwarded) => Availability && (Send & mask) != 0 && (!forwarded || Forward);
     internal bool Valid() => Send is >= 0 and <= 15 && Receive is >= 0 and <= 15 && Services is >= 0 and <= 7
         && (Exclude == null || (Exclude.Length <= 64 && !Exclude.Contains(Guid.Empty)));
 
@@ -226,6 +228,8 @@ internal sealed record SyncPreview(string Server, int Changes, int Missing, int 
 internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTimeOffset Expires, int Wanted = 15);
 internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
     string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false,
-    int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false);
+    int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false,
+    AvailabilityQuery? Lookup = null, bool Forwarded = false);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
-    string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false);
+    string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
+    bool Availability = false, AvailableSite[]? Sites = null);

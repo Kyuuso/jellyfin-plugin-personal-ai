@@ -15,6 +15,9 @@ internal static class SeerrChecks
             var keys = new AccessStore(Path.Combine(root, "keys.json"));
             var old = JsonSerializer.Deserialize<Scopes>("""{"Library":true,"WritePlayed":true}""")!;
             check(!old.CanRequest && !old.SendRequests && !old.ProposeRequests, "old keys have no request rights");
+            check(!old.Availability && keys.TryIssue(other, "lookup", new(Availability: true), out _) &&
+                !new Scopes(Availability: true).CanRequest && !new Scopes(Availability: true).Allows("Context"),
+                "availability is an independent opt-in");
             check(keys.TryIssue(owner, "proposer", new(ProposeRequests: true), out var p), "proposal-only key");
             check(keys.TryIssue(owner, "sender", new(SendRequests: true), out var s), "send-only key");
             var propose = keys.Lookup(p!.Key)!;
@@ -44,6 +47,54 @@ internal static class SeerrChecks
             {
                 try { await op(); check(false, "expected " + reason); }
                 catch (SeerrFault f) { check(f.Code == reason, reason + " got " + f.Code); }
+            }
+
+            var lookup = AvailabilityQuery.From(film);
+            check(lookup.Ids.Single().Value == "tt1234567" && lookup.Matches(new() { ["Imdb"] = "tt1234567" }),
+                "canonical external IDs, not user supplied URLs, travel to peers");
+            check(!lookup.Matches(new() { ["Tmdb"] = "1234567" }) &&
+                !(lookup with { Ids = new() { ["Tmdb"] = "42", ["Imdb"] = "tt1234567" } })
+                    .Matches(new() { ["Tmdb"] = "42", ["Imdb"] = "tt9999999" }), "reject different namespaces and contradictory IDs");
+            await Fails(() => Task.FromResult(AvailabilityQuery.From(new SeerrInput("Movie",Title:"Dune"))), "ProviderIdRequired");
+            var otherCopy = new AvailabilityReport([new("A","NotFound",true),new("C","Available",Qualities:["4K HDR"])]);
+            var unknown = new AvailabilityReport([new("C","Unknown")]);
+            check(otherCopy.Status == "AvailableElsewhere" && unknown.Status == "AvailabilityUnknown" &&
+                new AvailabilityReport([new("A","Available",true)]).Status == "AvailableHere", "availability states");
+            var episodes = AvailableSite.Describe("C", "Series", [new("4K HDR", 2, 1, 3), new(null, 2, 3), new(null, 2, 5)]);
+            check(episodes.Valid(AvailabilityQuery.From(show)) && episodes.Seasons![0].Episodes.SequenceEqual([1,2,3,5]) &&
+                !episodes.Valid(AvailabilityQuery.From(show with { Seasons = [1] })), "exact episode numbers and season filters");
+            check(!episodes.Valid(lookup) && !(episodes with { Qualities = ["/private/movie.mkv"] }).Valid(AvailabilityQuery.From(show))
+                && !(episodes with { Local = true }).Valid(AvailabilityQuery.From(show)), "peer cannot forge local status or expose paths");
+            check(AvailableSite.Quality(3840, 1600, true) == "4K HDR" && AvailableSite.Quality(1920,1080,false) == "1080p"
+                && AvailableSite.Quality(null,null,false) == null, "resolution and HDR require metadata");
+            var answer = otherCopy;
+            var guardApi = new FakeSeerr(owner);
+            using (var guarded = new SeerrHub(Path.Combine(root,"guarded"), keys, "https://seerr.test/sub", "fixture", guardApi,
+                availability: (id, m, ct) => Task.FromResult(answer)))
+            {
+                keys.TryIssue(owner, "checked", new(SendRequests:true,Availability:true), out var issued);
+                var scoped = keys.Lookup(issued!.Key)!;
+                var warning = await guarded.Act(scoped, "Send", film, () => true, default);
+                check(warning.Status == "AvailableElsewhere" && warning.Availability == otherCopy &&
+                    warning.Item?.Status == "Pending" && warning.Review == null && guardApi.Posts == 0, "direct send stops before Seerr");
+                var blockedId = warning.Item!.Id;
+                check((await guarded.List(owner, default)).Single().Status == "Pending", "send-only key can leave an owner-reviewable ticket");
+                var prompt = await guarded.Review(owner, blockedId, true, () => true, default);
+                check(prompt.Review != null && guardApi.Posts == 0, "ordinary approval must display the warning first");
+                answer = unknown;
+                var changed = await guarded.Review(owner, blockedId, true, () => true, default, prompt.Review);
+                check(changed.Status == "AvailabilityUnknown" && changed.Review != prompt.Review && guardApi.Posts == 0,
+                    "stale availability confirmation must not authorize changed results");
+                guardApi.MoviesLeft = 0;
+                check((await guarded.Review(owner, blockedId, true, () => true, default, changed.Review)).Status == "QuotaExceeded"
+                    && guardApi.Posts == 0, "explicit exception never overrides quota");
+                guardApi.MoviesLeft = 1;
+                check((await guarded.Review(owner, blockedId, true, () => true, default, changed.Review)).Status == "Submitted"
+                    && guardApi.Posts == 1, "only an owner reviewing the current warning can submit");
+                await Fails(() => guarded.Review(owner, blockedId, true, () => true, default, changed.Review), "NotPending");
+                var hidden = await guarded.Act(send, "Send", show, () => true, default);
+                check(hidden.Status == "ReviewRequired" && hidden.Availability == null && hidden.Review == null &&
+                    guardApi.Posts == 1, "send permission cannot disclose linked catalogs");
             }
 
             await Fails(() => Act(propose, "Send", film), "Forbidden");

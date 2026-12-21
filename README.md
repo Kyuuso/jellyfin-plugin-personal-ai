@@ -1,5 +1,7 @@
 # Jellyfin Personal Sync & AI
 
+En la rama 2.0, [consulta la disponibilidad antes de pedir contenido](docs/SEERR.md#antes-de-pedir-una-copia). La IA puede localizar películas, calidades y episodios por identificador en tus cuentas autorizadas. Si ya hay una copia o algún servidor no responde, el perfil te permite decidir antes del envío a Seerr.
+
 En esta [rama de desarrollo](docs/LOCAL-SYNC.md), el apartado del perfil se llama **Jellyfin Personal Sync & AI**. El catálogo y las instrucciones de instalación de la versión pública 1.5.0.0 mantienen los nombres **Personal AI** e **Integraciones de IA**. Las rutas `/AI` y el directorio de datos se conservan.
 
 La rama de desarrollo de la 2.0 permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. Los proveedores externos se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de usarla en un entorno de prueba.

@@ -9,7 +9,7 @@ namespace Jellyfin.Plugin.PersonalAI;
 public sealed record Scopes(bool History = false, bool Favorites = false, bool Progress = false,
     bool Library = false, bool Stats = false, bool Ratings = false, bool AllRatings = false,
     bool WritePlayed = false, bool WriteFavorites = false, bool WriteRatings = false,
-    bool ProposeRequests = false, bool SendRequests = false)
+    bool ProposeRequests = false, bool SendRequests = false, bool Availability = false)
 {
     internal bool CanPropose => WritePlayed || WriteFavorites || WriteRatings;
     internal bool CanRequest => ProposeRequests || SendRequests;
@@ -68,7 +68,7 @@ public sealed class AccessStore
         issued = null;
         name = name?.Trim();
         if (owner == Guid.Empty || string.IsNullOrEmpty(name) || name.Length > 60 || name.Any(char.IsControl)
-            || permissions == null || (!permissions.Allows("Context") && !permissions.CanRequest)
+            || permissions == null || (!permissions.Allows("Context") && !permissions.CanRequest && !permissions.Availability)
             || (permissions.CanPropose && !permissions.Library)
             || (permissions.Ratings && !permissions.Allows("Profile"))) return false;
 

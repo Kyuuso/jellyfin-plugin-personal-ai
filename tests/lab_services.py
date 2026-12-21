@@ -38,10 +38,16 @@ class Mock(http.server.BaseHTTPRequestHandler):
                                   else [film, dict(film, id=43, releaseDate='1984-12-01')]))
         if path == 'movie/42':
             return self.send(dict(film, externalIds=dict(imdbId='tt1160419'), mediaInfo=None))
+        if path in ('movie/86753', 'movie/86754', 'movie/67890'):
+            return self.send(dict(id=int(path.split('/')[1]),mediaType='movie',title='Remote Only',releaseDate='2026-01-01'))
         if path == 'tv/73':
             return self.send(dict(id=73, name='Demo', seasons=[dict(seasonNumber=n,episodeCount=5) for n in (1,2)]))
         if path == 'request':
-            assert body in [dict(mediaType='movie',mediaId=42,is4k=False), dict(mediaType='tv',mediaId=73,seasons=[2],is4k=False)]
+            if body.get('mediaId') in (86753,86754,67890):
+                with Path('/tmp/availability-posts').open('a') as log:
+                    print(who, body['mediaId'], file=log)
+            assert body in [dict(mediaType='movie',mediaId=42,is4k=False), dict(mediaType='tv',mediaId=73,seasons=[2],is4k=False),
+                            dict(mediaType='movie',mediaId=86753,is4k=False)]
             ticket = (who,body['mediaId'])
             if ticket in self.tickets:
                 return self.send({},409)

@@ -38,7 +38,9 @@ public sealed class Services : IPluginServiceRegistrator
             provider.GetRequiredService<AccessStore>(),
             Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_URL"),
             Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_KEY"),
-            allowHttp: bool.TryParse(Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_ALLOW_HTTP"), out var allow) && allow));
+            allowHttp: bool.TryParse(Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_ALLOW_HTTP"), out var allow) && allow,
+            availability: (owner, media, ct) => provider.GetRequiredService<SyncEngine>()
+                .Availability(owner, AvailabilityQuery.From(media), ct)));
         services.AddSingleton<SyncLibrary>();
         services.AddSingleton<ProviderHub>();
         services.AddSingleton<CompatHub>();

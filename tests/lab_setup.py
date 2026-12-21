@@ -66,6 +66,12 @@ for s in 'abcd':
                       MalId='lab-mal', MalRedirectUri='http://localhost:8765/callback'),
                   Jellyfin=[dict(Name='D', Url='https://d.pai.test/d')])
     if s != 'd': (d/'keys/sync.json').write_text(json.dumps(config))
+    if s == 'c':
+        exclusive = d/'media/Remote Only (2026) [tmdbid-86753]'
+        exclusive.mkdir()
+        shutil.copy(w/'movie.mp4', exclusive/'Remote Only (2026) [tmdbid-86753].mp4')
+        (exclusive/'movie.nfo').write_text('<movie><title>Remote Only</title><year>2026</year>'
+            '<uniqueid type="tmdb" default="true">86753</uniqueid><tmdbid>86753</tmdbid></movie>')
     if s != 'b':
         directory = d/'media/Synthetic (2026) [tmdbid-67890]'
         directory.mkdir()
@@ -131,8 +137,8 @@ http {
                         'JELLYFIN_PERSONAL_SYNC_KEY':base64.b64encode(secrets.token_bytes(32)).decode()},
         'volumes':[f'./{s}/plugin:/config/plugins/PersonalAI_1.5.0.0', f'./{s}/keys:/config/data/personal-ai',
                    f'./{s}/media:/media:ro','./ca.crt:/trust/ca.crt:ro']}
-    if s == 'b':
-        services['jf-b']['environment'].update(JELLYFIN_PERSONAL_SEERR_URL='https://seerr.pai.test',
+    if s in 'ab':
+        services['jf-'+s]['environment'].update(JELLYFIN_PERSONAL_SEERR_URL='https://seerr.pai.test',
                                                JELLYFIN_PERSONAL_SEERR_KEY='fixture-seerr')
     if s == 'd':
         services['jf-d']['volumes'] = ['./d/media:/media:ro']

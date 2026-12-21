@@ -9,6 +9,7 @@
         Favorites: 'Favoritos',
         Progress: 'Contenido en curso y porcentaje visto. Con historial, también última reproducción, avance de series y siguiente episodio',
         Library: 'Catálogo, fechas de incorporación y novedades de mis bibliotecas',
+        Availability: 'Consultar por identificador dónde hay copias, calidades y episodios en este Jellyfin y los vínculos autorizados',
         Stats: 'Totales vistos. Con historial, también los 10 títulos más reproducidos',
         Ratings: 'Notas y «me gusta» solo en el historial, favoritos o contenido en curso que autorice',
         AllRatings: 'Lista completa de mis valoraciones, incluso de títulos que figuran como no vistos',
@@ -153,7 +154,7 @@
             <button type="button" class="ai-request-reload">Actualizar peticiones</button>
             <button type="button" class="ai-quota">Consultar cuota</button>
             <small class="ai-quota-info" role="status"></small>
-            <small>Las propuestas caducan a los 7 días. Una petición enviada sigue las reglas de aprobación y los límites de Seerr.</small>
+            <small>Las propuestas caducan a los 7 días. Si ya hay una copia o no podemos comprobar un servidor autorizado, incluso los envíos directos se quedan aquí para que decidas.</small>
             <div class="ai-request-feedback" role="status" aria-live="polite"></div>
             <div class="ai-tickets"></div>
           </div>
@@ -345,8 +346,13 @@
             const relay = toggle(parent, 'Reenviar actividad de otros Jellyfin', t(rules, 'Relay') ?? true);
             const forward = toggle(parent, plain ? 'Reenviar lo recibido a mis otros Jellyfin' :
                 'Permitir que el otro servidor siga reenviando', t(rules, 'Forward') ?? true);
+            const availability = toggle(parent, plain ? 'Consultar disponibilidad con mi sesión de este servidor' :
+                'Permitir consultas de disponibilidad por este vínculo', !!t(rules, 'Availability'));
+            line(parent, 'small', plain ? 'Consulta las películas y episodios visibles con tu sesión de Conexión rápida.' :
+                'Actívalo en ambos extremos. Al enviar compartes disponibilidad y calidad. Al recibir puedes consultar al otro servidor. Se aplican las categorías y el reenvío del vínculo.');
             if (plain) return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
                 Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
+                Availability: availability.checked && ['in','both'].includes(direction.value),
                 Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Services: 0 });
             const clears = toggle(parent, 'Sincronizar al quitar de vistos o borrar el progreso', !!t(rules, 'Clears'));
             line(parent, 'small', 'Para enviar reproducciones a un servicio, permite el paso en cada enlace. Solo el servidor donde lo conectaste puede usar su cuenta.');
@@ -356,6 +362,7 @@
             return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
                 Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
                 Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Clears: clears.checked,
+                Availability: availability.checked && direction.value !== 'none',
                 Services: direction.value === 'none' ? 0 : (trakt.checked ? 1 : 0) | (ani.checked ? 2 : 0) | (mal.checked ? 4 : 0) });
         }
         function renderServices(info, control, errors, folders) {
@@ -720,10 +727,31 @@
                     link.target = '_blank';
                     link.rel = 'noopener noreferrer';
                 }
-                const review = async decision => {
+                const review = async (decision, body = {}) => {
                     let result;
-                    try { result = await request('POST', '/' + t(item, 'Id') + '/' + decision, {}, 'Requests'); }
+                    try { result = await request('POST', '/' + t(item, 'Id') + '/' + decision, body, 'Requests'); }
                     finally { await refreshRequests(); }
+                    if (!node.isConnected || !node.open || normalized(client.getCurrentUserId()) !== id) return;
+                    ticketFeedback.replaceChildren();
+                    if (result && t(result, 'Review') && t(result, 'Availability')) {
+                        line(ticketFeedback, 'strong', title + ' · Aún no se ha enviado');
+                        for (const site of t(t(result, 'Availability'), 'Servers')) {
+                            const state = t(site,'Status');
+                            if (state === 'NotFound') continue;
+                            const details = [t(site,'Server'), state === 'Unknown' ? 'Disponibilidad desconocida' :
+                                state === 'EpisodesAvailable' ? 'Episodios disponibles' : 'Disponible',
+                                ...(t(site,'Qualities') || [])];
+                            for (const season of t(site,'Seasons') || [])
+                                details.push('T' + t(season,'Season') + ' · Episodios ' + t(season,'Episodes').join(', '));
+                            line(ticketFeedback, 'div', details.join(' · '));
+                        }
+                        line(ticketFeedback, 'small', 'La petición se enviará solo al Seerr de este servidor y podrá consumir tu cuota.');
+                        const errors = line(ticketFeedback, 'div', '');
+                        button(ticketFeedback, 'Pedir igualmente', async () => {
+                            if (confirm('¿Solicitar igualmente en este servidor?\n' + title))
+                                await review('ConfirmAnyway', { Review: t(result,'Review') });
+                        }, errors);
+                    }
                     if (result && t(result, 'Status') === 'QuotaExceeded') {
                         showQuota(t(result, 'Quota'));
                         ticketFeedback.textContent = 'Cuota insuficiente. La propuesta sigue pendiente. Necesitas ' +
@@ -868,6 +896,8 @@
                     const endpoints = [];
                     if (['History','Favorites','Progress','Stats','Library','AllRatings'].some(k => permissions[k]))
                         endpoints.push('GET ' + new URL('Context', root).href);
+                    if (permissions.Availability)
+                        endpoints.push('POST ' + new URL('Availability', root).href + ' {"Type":"Movie","ProviderIds":{"Tmdb":"157336"}}');
                     if (permissions.ProposeRequests || permissions.SendRequests) {
                         endpoints.push('GET ' + new URL('Requests/Quota', root).href);
                         endpoints.push('POST ' + new URL('Requests/Search', root).href + ' {"Type":"Movie","Title":"Dune","Year":2021}');

@@ -36,6 +36,7 @@ Invoke-LabPhase setup
 Invoke-LabPhase seerr
 Invoke-LabPhase run
 Invoke-LabPhase prepare
+Invoke-LabPhase availability
 Invoke-LabPhase services
 Invoke-LabPhase plain
 Invoke-LabPhase activation
