@@ -33,6 +33,8 @@ internal static class MalChecks
         catch (HttpRequestException ex) { check(ex.StatusCode==System.Net.HttpStatusCode.NotFound && handler.Writes==0,"MAL reports an unknown title instead of retrying forever"); }
         check(await api.Send(4,token,p,true,default)=="Missing" && handler.Writes==0,"MAL reconcile read only");
         check(await api.Send(4,token,p with { Media=media with { Episode=5 } },false,default)=="Skipped","MAL no episode gaps");
+        var both = p with { Media=media with { Series=new() { ["Mal"]="78" }, Last=4 } };
+        check(await api.Send(4,token,both,false,default)=="Confirmed" && handler.Writes==0,"MAL receives the last episode of a file");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL sequential PATCH");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL suppress duplicate");
         var frame = new SyncFrame([owner],[p with { Handled=4, Confirmed=4 }],[]);
@@ -61,6 +63,10 @@ internal static class MalChecks
                 Writes++;
                 result = new { num_episodes_watched=3 };
             }
+            else if (req.Method==HttpMethod.Get && req.RequestUri.AbsolutePath=="/v2/anime/78")
+                result = new { id=78, media_type="tv", num_episodes=12, my_list_status=new { status="watching", num_episodes_watched=2 } };
+            else if (req.Method==HttpMethod.Patch && req.RequestUri.AbsolutePath=="/v2/anime/78/my_list_status" && body=="num_watched_episodes=4")
+                result = new { num_episodes_watched=4 };
             else throw new Exception("Unexpected MAL request");
             return new(System.Net.HttpStatusCode.OK) { Content=System.Net.Http.Json.JsonContent.Create(result) };
         }

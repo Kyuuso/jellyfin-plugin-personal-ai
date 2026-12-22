@@ -43,22 +43,26 @@ internal sealed class SyncWalk
     }
 }
 
-// Links are asked one after another within one time budget. The ones that took long last time go last, so
-// that a server that is off does not leave the others without time on every poll. Links that were not asked
-// in time count as fast. Short times count the same, to keep the usual order and the frames cached for it.
+// Links are asked one after another within one time budget. The ones that answer slowly go after the others, and
+// the ones that do not answer go last. Among equals, the one that has waited longest goes first. A link that ran
+// out of time because of others keeps its place. Without this, a server that is off could block the rest on every poll.
 internal sealed class LinkPace(TimeProvider? clock = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _slow = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, (int Group, long At)> _slow = new();
 
     internal long Start() => _clock.GetTimestamp();
-    internal int Of(Guid link) => _slow.GetValueOrDefault(link);
-    internal void Skipped(Guid link) => _slow.TryRemove(link, out _);
-    internal void Stop(Guid link, long start)
+    internal (int Group, long At) Of(Guid link) => _slow.GetValueOrDefault(link);
+
+    // Seven links of less than a second always fit. Returns whether this one left less time for the next.
+    internal bool Stop(Guid link, long start, bool answered, bool conclusive)
     {
-        var steps = (int)(_clock.GetElapsedTime(start).TotalSeconds / 2);
-        if (steps == 0) Skipped(link);
-        else _slow[link] = steps;
+        var slow = _clock.GetElapsedTime(start) >= TimeSpan.FromSeconds(1);
+        if (answered && !slow) _slow.TryRemove(link, out _);
+        else if (answered) _slow[link] = (1, _clock.GetTimestamp());
+        else if (slow && conclusive) _slow[link] = (2, _clock.GetTimestamp());
+        else if (slow) _slow.TryAdd(link, (1, 0));
+        return slow;
     }
 }
 

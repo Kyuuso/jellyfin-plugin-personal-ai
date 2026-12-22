@@ -553,7 +553,7 @@
             renderServices(info, control, errors, folders);
             renderJellyfin(info, control, errors, folders);
             const offline = t(info, 'Offline');
-            if (offline.length) line(syncPanel, 'p', 'Sin conexión · ' + offline.join(', '));
+            if (offline.length) line(syncPanel, 'p', 'Sin sincronizar · ' + offline.join(', '));
             if (links.length) {
                 const last = t(info, 'LastSync');
                 line(syncPanel, 'small', (last ? 'Última comprobación · ' + new Date(last).toLocaleString() : 'Pendiente de sincronizar')
@@ -637,7 +637,7 @@
                             t(result, 'Ambiguous') + ' dudosos');
                     }
                     if (t(plan, 'Partial')) {
-                        line(preview, 'p', 'Vista parcial. Vuelve a intentarlo cuando respondan ' + t(plan, 'Offline').join(', '));
+                        line(preview, 'p', 'Vista parcial. No se ha podido comparar con ' + t(plan, 'Offline').join(', ') + '. Vuelve a intentarlo más tarde.');
                         return;
                     }
                     title.textContent = ready;

@@ -38,6 +38,12 @@ internal static class ProviderChecks
         check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Confirmed", "AniList progress");
         check(await api.Send(2, tok, played with { Media = ep with { Season = 2 } }, false, ct) == "Skipped", "ambiguous season");
         check(await api.Send(2, tok, played with { Media = ep with { Episode = 7 } }, false, ct) == "Skipped", "no gap filling");
+        fake.Saved = 4;
+        check(await api.Send(2, tok, played with { Media = ep with { Last = 4 } }, false, ct) == "Confirmed", "AniList receives the last episode of a file");
+        check(await api.Send(2, tok, played with { Media = ep with { Episode = 2, Last = 4 } }, false, ct) == "Confirmed",
+            "a file that starts at a known episode still advances");
+        check(await api.Send(2, tok, played with { Media = ep with { Episode = 4, Last = 5 } }, false, ct) == "Skipped", "no gap before a file with two episodes");
+        fake.Saved = 3;
         fake.RejectNext = true;
         check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Retry", "AniList read failure before writing");
         var writes = fake.Writes;

@@ -6,7 +6,8 @@ internal static class SyncChecks
     {
         internal long Now { get; set; }
         public override long GetTimestamp() => Now;
-        public override long TimestampFrequency => 1;
+        internal long Rate { get; init; } = 1;
+        public override long TimestampFrequency => Rate;
     }
 
     internal static void Run(Action<bool, string> check)
@@ -63,23 +64,44 @@ internal static class SyncChecks
         denied.Release(nodes[2]);
         check(denied.TryVisit(nodes[1], out reserved) && !reserved.Contains(nodes[2]) && reserved.Contains(nodes[0]),
             "a neighbor that denies a direct lookup can be reached through another");
-        var pace = new LinkPace(limiterClock);
-        Guid[] Order() => nodes.Take(3).OrderBy(pace.Of).ToArray();
-        void Took(int node, int seconds)
+        // One poll of a server with these links. A time of 99 seconds is a server that never answers.
+        var fine = new TestClock { Rate = 1000, Now = 1000 };
+        List<int> Poll(LinkPace pace, double[] times)
         {
-            var start = pace.Start();
-            limiterClock.Now += seconds;
-            pace.Stop(nodes[node], start);
+            var round = new SyncWalk(a, [], nodes.Take(times.Length), SyncWalk.Budget, fine);
+            var served = new List<int>();
+            var slow = false;
+            foreach (var i in Enumerable.Range(0, times.Length).OrderBy(i => pace.Of(nodes[i])).ToArray())
+            {
+                if (!round.TryVisit(nodes[i], out _)) continue;
+                var (start, limit) = (pace.Start(), round.ChildBudget / 1000.0 + 0.25);
+                fine.Now += (long)(Math.Min(times[i], limit) * 1000);
+                if (times[i] < limit) served.Add(i);
+                slow |= pace.Stop(nodes[i], start, times[i] < limit, !slow || round.ChildBudget > 0);
+            }
+            fine.Now += 20000;
+            return served;
         }
-        Took(0, 10);
-        pace.Skipped(nodes[1]);
-        check(Order().SequenceEqual([nodes[1], nodes[2], nodes[0]]), "a server that does not answer goes last on the next poll");
-        Took(1, 6);
-        Took(2, 1);
-        check(Order().SequenceEqual([nodes[2], nodes[1], nodes[0]]), "slower servers go after faster ones");
-        Took(0, 1);
-        Took(1, 0);
-        check(Order().SequenceEqual(nodes.Take(3)), "servers that answer in time keep their order");
+        bool Reaches(int polls, params double[] times)
+        {
+            var pace = new LinkPace(fine);
+            for (var i = 0; i < 8; i++) Poll(pace, times);
+            return Enumerable.Range(0, polls).SelectMany(_ => Poll(pace, times)).Distinct().Count() == times.Count(t => t < 99);
+        }
+        check(Reaches(1, 99, 0.1) && Reaches(1, 99, 99, 0.1) && Reaches(1, 99, 0.1, 99) && Reaches(1, 0.9, 0.9, 0.9, 99, 0.1, 99, 0.1),
+            "servers that do not answer never block the ones that do");
+        check(Reaches(1, 10, 0.1) && Reaches(2, 6, 6) && Reaches(2, 4, 7) && Reaches(2, 99, 4, 7), "slow servers take turns when they do not fit in one poll");
+        var dice = new Random(7);
+        for (var i = 0; i < 3000; i++)
+        {
+            var times = Enumerable.Range(0, dice.Next(1, 8)).Select(_ => dice.Next(3) switch
+                { 0 => 99, 1 => dice.NextDouble() * 0.9, _ => 1 + dice.NextDouble() * 3 }).ToArray();
+            check(Reaches(8, times), "every server that answers gets its turn: " + string.Join(' ', times.Select(t => t.ToString("0.0"))));
+        }
+        var stable = new LinkPace(fine);
+        var fits = Poll(stable, [2, 0.2, 3, 0.3]);
+        fits = Poll(stable, [2, 0.2, 3, 0.3]);
+        check(Enumerable.Range(0, 5).All(_ => Poll(stable, [2.1, 0.3, 2.9, 0.1]).SequenceEqual(fits)), "links that fit in one poll keep their order");
         var budget = new SyncWalk(a, [], nodes.Take(2), 5000, limiterClock);
         limiterClock.Now += 3;
         check(budget.Remaining == 2000 && budget.ChildBudget < 2000 && budget.ChildBudget > 0, "return time reserved per hop");
@@ -92,6 +114,10 @@ internal static class SyncChecks
         var later = ProgressPoint.New(c, 1, movie, 12000000000, false, t.AddSeconds(1), [first]);
         var rival = ProgressPoint.New(a, 2, movie, 23000000000, false, t.AddSeconds(2), [first]);
         check(ProgressPoint.Heads([later, first, later]).Single().Id == later.Id, "rewind and delayed duplicate");
+        var pair = new MediaKey("Episode", new() { ["Tvdb"] = "5" }, null, 1, 1, 60000000000, "", MediaKey.LastOf(1, 2));
+        check(pair.Last == 2 && (first with { Media = pair }).Valid() && !(first with { Media = pair with { Last = 1 } }).Valid()
+            && MediaKey.LastOf(1, null) == null && MediaKey.LastOf(1, 1) == null && MediaKey.LastOf(1, 5000) == null && MediaKey.LastOf(null, 2) == null,
+            "a file with several episodes keeps the last one");
         check((first with { Media = new("Episode", new() { ["Tvdb"] = "5" }, [], 1, 1, 60000000000, "") }).Valid(),
             "an episode with its own ID is valid when its series has none");
         check(ProgressPoint.Heads([later, rival]).Length == 2, "independent changes conflict");

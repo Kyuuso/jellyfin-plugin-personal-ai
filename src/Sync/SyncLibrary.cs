@@ -32,7 +32,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var ids = Recommendations.ExternalIds(item.ProviderIds) ?? [];
         var showIds = Recommendations.ExternalIds(ep?.Series?.ProviderIds);
         var key = new MediaKey(ep == null ? "Movie" : "Episode", ids, showIds, ep?.ParentIndexNumber,
-            ep?.IndexNumber, item.RunTimeTicks.Value, Edition(item));
+            ep?.IndexNumber, item.RunTimeTicks.Value, Edition(item), MediaKey.LastOf(ep?.IndexNumber, ep?.IndexNumberEnd));
         return key.Keys().Any() ? key : null;
     }
 
@@ -116,7 +116,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         }
         var episodes = ProviderImport.Episodes(EpisodeIds(), ids => catalog.Visible(ids).Values.OfType<Episode>()
             .Where(e => e.ParentIndexNumber == 1 && e.IndexNumber is > 0)
-            .Select(e => (e.SeriesId, e.IndexNumber!.Value, e.Id)));
+            .Select(e => (e.SeriesId, MediaKey.LastOf(e.IndexNumber, e.IndexNumberEnd) ?? e.IndexNumber!.Value, e.Id)));
         var inputs = new List<(Guid Id, string Type, double? Rating)>();
         int skipped = 0;
         foreach (var m in matches)

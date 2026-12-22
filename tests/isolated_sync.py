@@ -973,7 +973,7 @@ def anime_lab():
     assert Path("/mock/cert.pem").is_file()
     import secrets
     unique = secrets.token_hex(4)
-    episode, edition = {}, {}
+    episode, edition, double = {}, {}, {}
     for site in 'abc':
         use(site)
         admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
@@ -993,11 +993,13 @@ def anime_lab():
         for _ in range(90):
             episodes = call(site,"/Items?recursive=true&includeItemTypes=Episode&fields=ProviderIds")["Items"]
             films = call(site,"/Items?recursive=true&includeItemTypes=Movie&searchTerm=Edition&fields=ProviderIds")["Items"]
-            if episodes and films and all(i.get("RunTimeTicks") for i in [episodes[0],films[0]]):break
+            if len(episodes) == 2 and films and all(i.get("RunTimeTicks") for i in [*episodes,films[0]]):break
             time.sleep(1)
-        assert episodes and films, (site,len(episodes),len(films))
+        assert len(episodes) == 2 and films, (site,len(episodes),len(films))
+        episodes.sort(key=lambda e: e["IndexNumber"])
+        assert (episodes[1]["IndexNumber"],episodes[1]["IndexNumberEnd"]) == (2,3), episodes[1]
         assert films[0]['ProviderIds']['Tmdb']=='86123'
-        episode[site],edition[site] = episodes[0]["Id"],films[0]["Id"]
+        episode[site],double[site],edition[site] = episodes[0]["Id"],episodes[1]["Id"],films[0]["Id"]
         series = '/Items/'+episodes[0]["SeriesId"]
         profile = api(series,token=admin)
         if not {"AniList","Mal"} <= set(profile["ProviderIds"]):
@@ -1030,7 +1032,7 @@ def anime_lab():
         catalog = lookup("Availability", show)
         assert catalog["Status"] == "AvailableElsewhere", catalog
         for server in ("A","C"):
-            assert sites(catalog)[server]["Seasons"] == [{"Season":1,"Episodes":[1]}], catalog
+            assert sites(catalog)[server]["Seasons"] == [{"Season":1,"Episodes":[1,2,3]}], catalog
         assert lookup("Availability", dict(show,Seasons=[2]))["Status"] == "NotFound"
         print("PASS - TVDB series lookup returns only the authorized seasons and actual episodes", flush=True)
     def set_item(item,played):
@@ -1047,6 +1049,12 @@ def anime_lab():
     assert all(r["Confirmed"]==1 for r in status("c")["Services"]["Connections"] if r["Provider"] in (2,4))
     for svc in ("ani","mal"):
         assert Path("/tmp/"+svc+"-write").read_text().splitlines()==["1"]
+    set_item(double["a"],True)
+    for site in "cbacac":sync(site,"Now")
+    assert call("c","/Items/"+double["c"])["UserData"]["Played"]
+    for svc in ("ani","mal"):
+        assert Path("/tmp/"+svc+"-write").read_text().splitlines()==["1","3"]
+    print("PASS - a file with two episodes sends the last one to AniList and MAL", flush=True)
     for provider in [2,4]:post("c","Disconnect",provider)
     for site in "ac":
         sync(site,"Unlink",Id=status(site)["Links"][0]["Id"])

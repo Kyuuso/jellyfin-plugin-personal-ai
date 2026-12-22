@@ -240,6 +240,8 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         var m = point.Media;
         if (!point.Played || m.Kind != "Episode" || m.Season != 1 || m.Episode is not > 0 ||
             !int.TryParse(m.Series?.GetValueOrDefault("AniList"), out var id)) return "Skipped";
+        // A file can hold several episodes. All of them have been watched.
+        var last = m.Last ?? m.Episode;
         JsonElement state;
         try
         {
@@ -256,15 +258,15 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         var media = state.GetProperty("Media");
         var entry = media.GetProperty("mediaListEntry");
         int progress = entry.ValueKind == JsonValueKind.Null ? 0 : entry.GetProperty("progress").GetInt32();
-        if (progress >= m.Episode) return "Confirmed";
+        if (progress >= last) return "Confirmed";
         if (reconcile) return "Missing";
         var count = media.GetProperty("episodes");
-        if (progress + 1 != m.Episode || (count.ValueKind == JsonValueKind.Number && m.Episode > count.GetInt32()) ||
+        if (progress + 1 < m.Episode || (count.ValueKind == JsonValueKind.Number && last > count.GetInt32()) ||
             (entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() is "DROPPED" or "PAUSED" or "COMPLETED"))
             return "Skipped";
         var mutation = await Call(Ani, token, new {
             query = "mutation($id:Int!,$n:Int!){SaveMediaListEntry(mediaId:$id,progress:$n){progress}}",
-            variables = new { id, n = m.Episode } }, ct);
-        return mutation.GetProperty("SaveMediaListEntry").GetProperty("progress").GetInt32() == m.Episode ? "Confirmed" : "Uncertain";
+            variables = new { id, n = last } }, ct);
+        return mutation.GetProperty("SaveMediaListEntry").GetProperty("progress").GetInt32() == last ? "Confirmed" : "Uncertain";
     }
 }

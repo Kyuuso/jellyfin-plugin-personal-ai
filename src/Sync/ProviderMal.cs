@@ -105,6 +105,7 @@ internal sealed partial class ProviderApi
         var m = point.Media;
         if (!point.Played || m.Kind != "Episode" || m.Season != 1 || m.Episode is not > 0 ||
             !int.TryParse(m.Series?.GetValueOrDefault("Mal"), out var id) || id <= 0) return "Skipped";
+        var last = m.Last ?? m.Episode;
         JsonElement anime;
         try { anime = await MalCall($"anime/{id}?fields=my_list_status,num_episodes,media_type", token, null, ct); }
         catch (Exception ex) when (!reconcile && !ct.IsCancellationRequested &&
@@ -114,12 +115,12 @@ internal sealed partial class ProviderApi
         if (anime.GetProperty("id").GetInt32() != id || anime.GetProperty("media_type").GetString() == "movie") return "Skipped";
         var has = anime.TryGetProperty("my_list_status", out var status) && status.ValueKind == JsonValueKind.Object;
         int progress = has ? status.GetProperty("num_episodes_watched").GetInt32() : 0;
-        if (progress >= m.Episode) return "Confirmed";
+        if (progress >= last) return "Confirmed";
         if (reconcile) return "Missing";
         var count = anime.GetProperty("num_episodes").GetInt32();
-        if (progress + 1 != m.Episode || (count > 0 && m.Episode > count) ||
+        if (progress + 1 < m.Episode || (count > 0 && last > count) ||
             (has && status.GetProperty("status").GetString() is "on_hold" or "dropped" or "completed")) return "Skipped";
-        var result = await MalCall($"anime/{id}/my_list_status", token, m.Episode, ct);
-        return result.GetProperty("num_episodes_watched").GetInt32() == m.Episode ? "Confirmed" : "Uncertain";
+        var result = await MalCall($"anime/{id}/my_list_status", token, last, ct);
+        return result.GetProperty("num_episodes_watched").GetInt32() == last ? "Confirmed" : "Uncertain";
     }
 }

@@ -10,6 +10,11 @@ import urllib.parse
 from pathlib import Path
 
 
+def written(service):
+    path = Path(f"/tmp/{service}-write")
+    return int(path.read_text().split()[-1]) if path.exists() else 0
+
+
 class Mock(http.server.BaseHTTPRequestHandler):
     seerr_users = {}
     tickets = set()
@@ -80,12 +85,12 @@ class Mock(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Authorization") == "Bearer fixture-mal":
             if self.path.startswith('/v2/anime/52?'):
                 return self.send(dict(id=52,media_type="tv",num_episodes=12,my_list_status=dict(
-                    status='watching',num_episodes_watched=int(Path('/tmp/mal-write').exists()))))
+                    status='watching',num_episodes_watched=written('mal'))))
             if self.path.startswith('/v2/users/@me?'):
                 return self.send(dict(id=987,name='TestMAL'))
             if self.path.startswith('/v2/users/@me/animelist?'):
                 return self.send(dict(data=[dict(node=dict(id=52, media_type="tv",num_episodes=12),
-                    list_status=dict(num_episodes_watched=1,score=8,status='watching'))]))
+                    list_status=dict(num_episodes_watched=2,score=8,status='watching'))]))
             return self.send({},404)
         if self.headers.get("Authorization") != "Bearer fixture-access":
             return self.send({},401)
@@ -101,10 +106,11 @@ class Mock(http.server.BaseHTTPRequestHandler):
         if self.path != '/v2/anime/52/my_list_status' or self.headers.get('Authorization')!='Bearer fixture-mal':
             return self.send({},403)
         fields = urllib.parse.parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
-        if fields != {'num_watched_episodes':['1']}: return self.send({},400)
+        count = int(fields['num_watched_episodes'][0])
+        if len(fields) != 1 or count not in (1,3): return self.send({},400)
         with Path('/tmp/mal-write').open('a') as log:
-            print(1,file=log)
-        self.send(dict(num_episodes_watched=1))
+            print(count,file=log)
+        self.send(dict(num_episodes_watched=count))
 
     def do_POST(self):
         if self.headers.get('Transfer-Encoding') == 'chunked':
@@ -126,13 +132,14 @@ class Mock(http.server.BaseHTTPRequestHandler):
         body = json.loads(raw)
         if self.path == '/' and self.headers.get('Authorization') == 'Bearer lab-ani-token':
             if 'SaveMediaListEntry' in body['query']:
-                if body['variables'] != dict(id=222,n=1):return self.send({},400)
+                count = body['variables'].get('n')
+                if body['variables'] != dict(id=222,n=count) or count not in (1,3):return self.send({},400)
                 with Path('/tmp/ani-write').open('a') as log:
-                    print(1,file=log)
-                return self.send({"data":{"SaveMediaListEntry":{"progress":1}}})
+                    print(count,file=log)
+                return self.send({"data":{"SaveMediaListEntry":{"progress":count}}})
             if 'mediaListEntry' in body['query']:
                 return self.send({"data":{"Media":{"episodes":12,"mediaListEntry":
-                    {"progress":int(Path('/tmp/ani-write').exists()),"status":"CURRENT"}}}})
+                    {"progress":written('ani'),"status":"CURRENT"}}}})
             return self.send({"data":{"Viewer":{"id":123,"name":"TestAniList"}}})
         if self.headers.get('trakt-api-key') != 'fixture-client':
             return self.send({},403)

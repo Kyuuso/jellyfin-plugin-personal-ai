@@ -47,7 +47,7 @@ internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPe
 }
 
 internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dictionary<string, string>? Series,
-    int? Season, int? Episode, long Duration, string Edition)
+    int? Season, int? Episode, long Duration, string Edition, int? Last = null)
 {
     // Keep only a known label. File names and paths never leave this server or reach its sync file.
     // The path can come from another Jellyfin on a different operating system.
@@ -63,6 +63,9 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
         var label = Regex.Match(rest, " (directors cut|extended|theatrical|final cut|unrated|uncut|remastered) ");
         return label.Success && (label.Index > 0 || rest != name) ? label.Value.Trim().Replace("directors", "director's") : "";
     }
+
+    // The last episode of a file that holds several. An unusual range is left out, since peers reject the whole message.
+    internal static int? LastOf(int? episode, int? end) => episode is > 0 && end > episode && end - episode < 100 ? end : null;
 
     private static bool Agree(Dictionary<string, string>? a, Dictionary<string, string>? b)
     {
@@ -142,6 +145,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         && Media is { Kind: "Movie" or "Episode", Ids.Count: <= 6, Duration: > 0, Edition.Length: <= 128 }
         && (Media.Ids.Count == 0 || Recommendations.ExternalIds(Media.Ids)?.Count == Media.Ids.Count)
         && (Media.Series is not { Count: > 0 } || Recommendations.ExternalIds(Media.Series)?.Count == Media.Series.Count)
+        && Media.Last == MediaKey.LastOf(Media.Episode, Media.Last)
         && Media.Keys().Any() && (ClearedCategory != 0 ? ValidClear() : Played ? Position == 0 : Position > 0 && Position < Media.Duration);
 
     internal static ProgressPoint[] Heads(IEnumerable<ProgressPoint> values)
@@ -370,6 +374,10 @@ internal sealed record SyncAccount
 
 internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null)
 {
+    internal const int Limit = 30000;
+    // The other server answers, but its history does not fit in one message. Retrying does not help, so say why.
+    internal static string TooLarge(string server) => $"{server} (más de {Limit / 1000}.000 eventos)";
+
     internal SyncFrame Filter(SyncLink edge)
     {
         var approved = edge.Reviewed.ToHashSet();

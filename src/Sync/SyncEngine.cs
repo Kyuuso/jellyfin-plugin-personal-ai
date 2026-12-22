@@ -118,7 +118,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     private static bool Valid(SyncFrame? frame) => frame == null || (frame.Nodes is { Length: <= 64 }
         && (frame.Revisions == null || (frame.Revisions.Count <= 64 && frame.Revisions.All(r =>
             r.Key != Guid.Empty && frame.Nodes.Contains(r.Key) && r.Value is >= 0 and <= ProgressPoint.MaxRevision)))
-        && frame.Offline is { Length: <= 64 } && frame.Points is { Length: <= 30000 }
+        && frame.Offline is { Length: <= 64 } && frame.Points is { Length: <= SyncFrame.Limit }
         && frame.Points.All(p => p != null && p.Valid() && frame.Nodes.Contains(p.Origin)
             && (frame.Revisions == null || p.Sequence <= frame.Revisions.GetValueOrDefault(p.Origin))));
 
@@ -170,25 +170,21 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         var frames = new List<SyncFrame> { catalog.Export(user, account, metadataOnly) };
         if (account.Jellyfin.Count > 0) frames.Add(compat.Export(account, metadataOnly, (rules, data) => catalog.Restrict(user, rules, data)));
+        var slow = false;
         foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)).OrderBy(l => _pace.Of(l.Id)))
         {
-            if (!walk.TryVisit(link.Other, out var path))
-            {
-                _pace.Skipped(link.Id);
-                frames.Add(new([], [], [link.Peer]));
-                continue;
-            }
+            if (!walk.TryVisit(link.Other, out var path)) { frames.Add(new([], [], [link.Peer])); continue; }
             var held = metadataOnly ? null : _frames.Find(link.Id, path);
             var start = _pace.Start();
             var answer = _frames.Restore(link.Id, path, held, await WalkCall(walk, link.Peer, "Read", new(link.Id, link.Token, account.Node, path,
                 MetadataOnly: metadataOnly, Wanted: link.Policy.Receive, Services: link.Policy.Services, Clears: link.Policy.Clears,
                 Known: held?.Digest, Sessions: sessions), ct));
-            _pace.Stop(link.Id, start);
+            slow |= _pace.Stop(link.Id, start, answer.Error == null, !slow || walk.ChildBudget > 0);
             if (answer.Error == "Removed") { store.Unlink(user.Id, link.Id); continue; }
             if (answer.Frame is not { } remote || !remote.Nodes.Contains(link.Other)
                 || remote.Points.Any(p => p.Clock.GetValueOrDefault(account.Node) > account.Revision + 10_000_000))
             {
-                frames.Add(new([], [], [link.Peer]));
+                frames.Add(new([], [], [answer.Error == "TooLarge" ? SyncFrame.TooLarge(link.Peer) : link.Peer]));
                 continue;
             }
             foreach (var node in asked.Append(account.Node))
@@ -339,9 +335,12 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var (peer, mode, node, rules) = (pending.Peer, pending.Mode, account.Node, pending.Rules ?? new());
         var wire = new SyncWire(id, pending.Token, node, MetadataOnly: mode == "Future", Wanted: rules.Receive);
         var claim = await Call(peer, "Offer", wire, ct);
+        static object Oversized(string server) => new { Partial = true, Offline = new[] { SyncFrame.TooLarge(server) }, Counts = Array.Empty<SyncPreview>() };
+        if (claim.Error == "TooLarge") return Oversized(peer);
         var offer = claim.Offer ?? throw new InvalidOperationException(claim.Error ?? "Invalid");
         var accounts = new HashSet<Guid>();
         var local = Out(user, rules, node, await Gather(user, [], offer.Mode == "Future", ct, reached: accounts), offer.Wanted);
+        if (local.Points.Length > SyncFrame.Limit) return Oversized(store.Config.Name);
         accounts.UnionWith(claim.Seen ?? offer.Frame.Nodes);
         if (local.Offline.Length > 0 || offer.Frame.Offline.Length > 0)
             return new { Partial = true, Offline = local.Offline.Union(offer.Frame.Offline).ToArray(),
@@ -495,7 +494,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 var reached = new HashSet<Guid>();
                 var frame = await Gather(user, [], invite.Mode == "Future", ct, reached: reached);
                 if (!store.Read(user.Id, a => a.Invites.Any(i => Pending(i) && i.Approved))) return new(Error: "Expired");
-                return new(Offer: new(account.Node, Out(user, rules, account.Node, frame, invite.Wanted), invite.Mode, invite.Expires, rules.Receive),
+                frame = Out(user, rules, account.Node, frame, invite.Wanted);
+                if (frame.Points.Length > SyncFrame.Limit) return new(Error: "TooLarge");
+                return new(Offer: new(account.Node, frame, invite.Mode, invite.Expires, rules.Receive),
                     Seen: reached.ToArray());
             }
             if (wire.Incoming == null || !wire.Incoming.Nodes.Contains(wire.Node)
@@ -559,6 +560,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
         var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears),
             (r, f) => catalog.Restrict(local, r, f), providers.Ready);
+        if (result.Points.Length > SyncFrame.Limit) return new(Error: "TooLarge");
         var digest = wire.MetadataOnly ? null : FrameCache.Digest(result);
         return new(Frame: digest != null && wire.Known == digest ? null : result, Seen: visited.ToArray(), Digest: digest,
             Counters: counters);

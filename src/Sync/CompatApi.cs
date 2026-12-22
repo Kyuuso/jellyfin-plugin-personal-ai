@@ -165,6 +165,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             var key = new MediaKey(kind, Ids(row), series is { } known && Ids(known) is { Count: > 0 } ids ? ids : null,
                 row.TryGetProperty("ParentIndexNumber", out var season) ? season.GetInt32() : null,
                 row.TryGetProperty("IndexNumber", out var episode) ? episode.GetInt32() : null, duration, edition);
+            if (row.TryGetProperty("IndexNumberEnd", out var end)) key = key with { Last = MediaKey.LastOf(key.Episode, end.GetInt32()) };
             if (!key.Keys().Any()) continue;
             var item = Parse(Guid.Parse(row.GetProperty("Id").GetString()!), key, state);
             if (item.Played || (item.Position >= 0 && item.Position < duration)) result.Add(item);

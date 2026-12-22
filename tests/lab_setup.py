@@ -53,6 +53,7 @@ episode = show/'Season 01/Fixture S01E01'
 shutil.copy(w/'movie.mp4',episode.with_suffix('.mp4'))
 episode.with_suffix('.nfo').write_text('<episodedetails><title>Start</title><season>1</season><episode>1</episode>'
     '<uniqueid type="tvdb" default="true">997701</uniqueid></episodedetails>')
+shutil.copy(w/'movie.mp4',show/'Season 01/Fixture S01E02-E03.mp4')
 for s in 'abcd':
     d = w/s
     for folder in ['plugin', 'media', 'keys', 'tls']:
