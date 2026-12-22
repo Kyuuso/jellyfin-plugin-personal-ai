@@ -60,12 +60,14 @@ internal sealed class CompatAccount
             var now = DateTimeOffset.UtcNow;
             var dated = item.At > DateTimeOffset.UnixEpoch && item.At <= now;
             // A mark set by hand keeps the old date of the title. Only a date after the last reading belongs to this change.
-            var played = dated && (discovered || item.At > LastSync) ? item.At : now;
-            var baseline = Mode == "Future" && (initial || (discovered && (!dated || item.At <= Since)));
+            var historical = initial || (discovered && (!dated || item.At <= Since));
+            // History without a date stays without one, as in SyncAccount.Track.
+            var played = dated && (discovered || item.At > LastSync) ? item.At : historical ? DateTimeOffset.UnixEpoch : now;
+            var baseline = Mode == "Future" && historical;
             var value = baseline ? null :
                 ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
                     played,
-                    old?.Point is { } prior ? [prior] : [], initial || (discovered && (!dated || item.At <= Since)));
+                    old?.Point is { } prior ? [prior] : [], historical);
             if (value != null) Revision = value.Sequence;
             next[item.Id] = new(item.Value, value);
         }

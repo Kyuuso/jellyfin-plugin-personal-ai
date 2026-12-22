@@ -92,6 +92,11 @@ internal static class CompatChecks
         }
 
         // The watched mark is kept, but the progress of the replay belongs to that server.
+        var undated = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15) };
+        undated.Observe([first with { At = DateTimeOffset.UnixEpoch }], true);
+        undated.Observe([first with { At = DateTimeOffset.UnixEpoch }, first with { Id = Guid.NewGuid(), At = DateTimeOffset.UnixEpoch }], false);
+        check(undated.Points().Count() == 2 && undated.Points().All(p => p.Historical && p.At == DateTimeOffset.UnixEpoch),
+            "history without a date does not look as if it was played now");
         var replay = new CompatAccount { Mode = "Merge", Rules = new() };
         var done = new CompatItem(id, key, 0, true, DateTimeOffset.UtcNow.AddDays(-1));
         replay.Observe([done], true);
