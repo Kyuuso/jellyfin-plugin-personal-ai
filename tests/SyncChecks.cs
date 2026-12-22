@@ -126,7 +126,8 @@ internal static class SyncChecks
             ProgressPoint.New(Guid.NewGuid(), 1, movie, 12000000000 + i, false, t, [last]));
         var crowded = Relinked(1000);
         check(Relinked(100).Valid() && !crowded.Valid(), "a title linked many times keeps syncing, within a limit");
-        check(new LinkRules().Outbound(new([a, crowded.Origin], [first, crowded], []), a).Points.Single().Id == first.Id,
+        var separate = ProgressPoint.New(a, 6, movie with { Ids = new() { ["Tmdb"] = "124" } }, 0, true, t, []);
+        check(new LinkRules().Outbound(new([a, crowded.Origin], [separate, first, crowded], []), a).Points.Single().Id == separate.Id,
             "an event that the other side would reject does not stop the others");
         check(!(later with { Clock = new() { [c] = 1, [a] = long.MaxValue } }).Valid() &&
             !(later with { Clock = new() { [c] = 1, [a] = -1 } }).Valid() &&
@@ -215,6 +216,29 @@ internal static class SyncChecks
         check(defaults.Inbound(deletion).Points.Length == 0 && defaults.Outbound(deletion, a, clears:true).Points.Length == 0 &&
             allowClear.Outbound(deletion, a).Points.Length == 0 && allowClear.Outbound(deletion, a, clears:true).Points.Length == 1,
             "destructive markers need consent at both ends");
+        // B watched the film and this server removed the mark. B still sends its event.
+        var watchedThere = ProgressPoint.New(b, 7, movie, 0, true, t, []);
+        var removed = ProgressPoint.New(a, 9, movie, 0, false, t.AddMinutes(1), [watchedThere]) with { ClearedCategory = 1 };
+        var another = ProgressPoint.New(b, 3, movie with { Ids = new() { ["Tmdb"] = "124" } }, 0, true, t, []);
+        var unmarked = new SyncFrame([a, b], [watchedThere, removed, another], []);
+        Guid[] Sent(SyncFrame sent) => sent.Points.Select(p => p.Id).ToArray();
+        check(Sent(defaults.Outbound(unmarked, a)).SequenceEqual([another.Id]) && Sent(defaults.Inbound(unmarked)).SequenceEqual([another.Id]),
+            "a title that was unmarked here is not marked elsewhere by the event it replaced");
+        var shelf = new CompatAccount { Mode = "Merge" };
+        var untouched = new CompatItem(Guid.NewGuid(), movie, 0, false, DateTimeOffset.UnixEpoch);
+        check(CompatHub.SelectWrites(shelf, [untouched], defaults.Outbound(unmarked, a)).Jobs.Count == 0, "nor on a plain Jellyfin");
+        var pausedThere = ProgressPoint.New(b, 4, movie, 6000000000, false, t, []);
+        var finished = ProgressPoint.New(a, 5, movie, 0, true, t.AddMinutes(1), [pausedThere]);
+        check((defaults with { Send = 2 }).Outbound(new([a, b], [pausedThere, finished], []), a).Points.Length == 0,
+            "a pause is not sent once the film was finished, even if only pauses are shared");
+        check(Sent((defaults with { Relay = false }).Outbound(new([a, b], [first, ProgressPoint.New(b, 8, movie, 0, true, t, [first])], []), a))
+            .SequenceEqual([first.Id]), "activity that must not be relayed does not hide the local one");
+        var longer = ProgressPoint.New(a, 9, movie with { Edition = "extended", Duration = 70000000000 }, 6000000000, false, t, []);
+        var cinema = ProgressPoint.New(a, 3, movie, 0, true, t, []);
+        check(Sent((defaults with { Send = 1 }).Outbound(new([a], [cinema, longer], []), a)).SequenceEqual([cinema.Id]),
+            "another edition with the same ID does not replace this one");
+        var joined = edge with { MergeNodes = [a], Floors = new() { [a] = 9 } };
+        check(Sent(unmarked.Filter(joined)).SequenceEqual([another.Id]), "a server that returns later does not bring back what was unmarked before the link");
         check(ProgressPoint.Heads([first, tombstone, first]).Single().Id == tombstone.Id &&
             ProgressPoint.Heads([tombstone, later]).Length == 2, "stale replica cannot resurrect progress, concurrent viewing conflicts");
         var clearChoice = ProgressPoint.Decide(a, 3, tombstone, [later, tombstone]);

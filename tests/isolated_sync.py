@@ -1003,6 +1003,18 @@ def plain_lab():
     saved = status("a")["Jellyfin"]["Links"][0]["Rules"]
     assert (saved["Send"],saved["Receive"],saved["LastSend"],saved["LastReceive"]) == (0,0,1,4), saved
     print("PASS - a paused link remembers its categories", flush=True)
+    # C keeps sending the mark that A removed, because this link does not share removals.
+    for site in "ac":
+        call(site,"/UserPlayedItems/"+movies[site][0]["Id"],"DELETE")
+    sync("c","Confirm",Id=preview("a","c","Future")["Id"])
+    call("c","/UserPlayedItems/"+movies["c"][0]["Id"],"POST",{})
+    sync("a","Now")
+    assert read("a")["Played"], read("a")
+    call("a","/UserPlayedItems/"+mine,"DELETE")
+    sync("a","Jellyfin/Settings",Server="D",Rules=dict(Send=15,Receive=15),Session=session)
+    for _ in range(2): sync("a","Now")
+    assert (read("a")["Played"],read("c")["Played"],read("d")["Played"]) == (False,True,False), [read(s)["Played"] for s in "acd"]
+    print("PASS - a mark that was removed here does not reach a third server", flush=True)
     assert sync("a","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
     reset()
     print("PASS - stock Jellyfin D, Quick Connect, opt-in, D ↔ empty B ↔ A, account isolation, permissions, logout and Future")

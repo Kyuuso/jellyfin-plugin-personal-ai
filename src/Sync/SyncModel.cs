@@ -186,9 +186,8 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
         && LastSend is >= 0 and <= 15 && LastReceive is >= 0 and <= 15
         && (Exclude == null || (Exclude.Length <= 64 && !Exclude.Contains(Guid.Empty)));
 
-    // The other side rejects the whole message if one event is not valid. Leave that one out, so that the others arrive.
     internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0, bool clears = false) =>
-        Limit(frame with { Points = frame.Points.Where(p => p.Valid()).ToArray() }, Send & wanted, Services & services, node, clears && Clears);
+        Limit(frame, Send & wanted, Services & services, node, clears && Clears);
 
     internal SyncFrame Inbound(SyncFrame frame) => Limit(frame, Receive, Services, null, Clears);
 
@@ -200,11 +199,13 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
     private SyncFrame Limit(SyncFrame frame, int mask, int services, Guid? local, bool clears)
     {
         bool Pass(Guid origin, bool forward) => local == null || origin == local || (Relay && forward);
+        // What must not be relayed does not count at all, not even to replace another event.
+        frame = frame with { Points = frame.Points.Where(p => Pass(p.DecisionOrigin ?? p.Origin, p.MayForward)).ToArray() };
+        // The other side rejects the whole message if one event is not valid. Leave that one out, so that the others arrive.
+        frame = frame.Only(p => (local == null || p.Valid()) && (p.ClearedCategory == 0 || clears) && (p.Category & mask) != 0);
         return frame with
         {
-            Points = frame.Points.Where(p => (p.ClearedCategory == 0 || clears) &&
-                (p.Category & mask) != 0 && Pass(p.DecisionOrigin ?? p.Origin, p.MayForward))
-                .Select(p => p with { MayForward = p.MayForward && (local == null || Forward),
+            Points = frame.Points.Select(p => p with { MayForward = p.MayForward && (local == null || Forward),
                     Services = p.Services & services, Handled = p.Handled & services, Confirmed = p.Confirmed & services }).ToArray()
         };
     }
@@ -381,16 +382,25 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
     // The other server answers, but its history does not fit in one message. Retrying does not help, so say why.
     internal static string TooLarge(string server) => $"{server} (más de {Limit / 1000}.000 eventos)";
 
+    // Keeps the events that pass. One that does not may have replaced an older one, which is no longer true and stays behind
+    // too. Otherwise a title that was unmarked here would be marked elsewhere.
+    internal SyncFrame Only(Func<ProgressPoint, bool> passes)
+    {
+        var rejected = Points.Where(p => !passes(p)).SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
+        return this with { Points = Points.Where(p => passes(p) && !p.Media.Keys().SelectMany(k => rejected[k])
+            .Any(q => q.Media.Compatible(p.Media) && q.Dominates(p))).ToArray() };
+    }
+
     internal SyncFrame Filter(SyncLink edge)
     {
         var approved = edge.Reviewed.ToHashSet();
-        return this with { Points = Points.Where(p => approved.Contains(p.Id)
+        return Only(p => approved.Contains(p.Id)
             || (p.ClearedCategory == 0 && edge.MergeNodes != null && !edge.MergeNodes.Contains(p.Origin))
             || (!p.Historical && (edge.Floors != null && edge.Floors.TryGetValue(p.Origin, out var floor)
                 ? p.Sequence > floor : p.AllowedAfter(edge.Start)))
             // A decision about merged history is itself historical, but the other side is waiting for it.
             || (edge.MergeNodes != null && p.DecisionOrigin != null && p.ClearedCategory == 0
-                && p.Sequence > (edge.Floors?.GetValueOrDefault(p.Origin) ?? 0))).ToArray() };
+                && p.Sequence > (edge.Floors?.GetValueOrDefault(p.Origin) ?? 0)));
     }
     internal static SyncFrame Join(IEnumerable<SyncFrame> frames)
     {
