@@ -121,10 +121,15 @@ internal sealed class SyncStore
     // For a deleted user. Also covers an account that was not loaded, because its file is damaged or the sync is off.
     internal void Erase(Guid owner)
     {
-        UpdateExisting(owner, a => { a.Invites.Clear(); a.Drafts.Clear(); a.Links.Clear(); a.Jellyfin.Clear(); a.Providers.Clear(); return true; });
-        Tidy(owner);
         var file = Path.Combine(_folder, owner.ToString("N") + ".json");
-        lock (Gate(owner)) if (!_accounts.ContainsKey(owner) && File.Exists(file)) File.Delete(file);
+        lock (Gate(owner))
+        {
+            // Without saving it first, which a full disk would prevent. The other servers find no link when they ask.
+            SafeFile.Erase(file);
+            _accounts.TryRemove(owner, out _);
+            _dirty.TryRemove(owner, out _);
+            _cleanup.TryRemove(owner, out _);
+        }
     }
 
     // The change is already saved and Expire will try again. A file in use must not stop what comes next, such as

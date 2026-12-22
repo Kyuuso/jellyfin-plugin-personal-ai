@@ -834,6 +834,25 @@ def versions_lab():
     print("PASS - two versions of one film share their progress with the other server", flush=True)
     reset()
     forget()
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    play(main, 24000000000)
+    settled(24000000000)
+    # C resumes the film before the last moments played on A arrive.
+    play(main, 24200000000)
+    body = dict(ItemId=copy, MediaSourceId=copy, PlaySessionId="elsewhere", CanSeek=True)
+    for part, ticks in (("", 24000000000), ("/Progress", 24100000000)):
+        call("c", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
+    time.sleep(1)
+    sync("c", "Now")
+    assert len(status("c")["Conflicts"]) == 1, status("c")["Conflicts"]
+    for part, ticks in (("/Progress", 24300000000), ("/Stopped", 30000000000)):
+        call("c", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
+    time.sleep(1)
+    settled(30000000000)
+    assert progress("a", main) == (30000000000, False), progress("a", main)
+    print("PASS - a film resumed on another server at once continues there without asking", flush=True)
+    reset()
+    forget()
     play(alternate, 9000000000)
     sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
     settled(9000000000)
@@ -890,6 +909,24 @@ def versions_lab():
         api("/Users/" + account["Id"] + "/Policy", "POST", account["Policy"], token=admin)
     settled(0, True)
     print("PASS - what is watched without remote access is shared once it returns", flush=True)
+    reset()
+    forget()
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    use("a")
+    details = api("/Items/" + main, token=admin)
+
+    def identify(ids):
+        use("a")
+        api("/Items/" + main, "POST", dict(details, ProviderIds=ids), token=admin)
+    identify({"Tmdb": "1"})
+    try:
+        call("a", "/UserPlayedItems/" + main, "POST", {})
+        settled(0)
+    finally:
+        identify(details["ProviderIds"])
+    call("a", "/UserPlayedItems/" + main, "POST", {})
+    settled(0, True)
+    print("PASS - a film is shared again after its identification is corrected", flush=True)
     forget()
     ticket = sync("a", "Services/Start", Provider=1)
     time.sleep(ticket["Interval"] + 0.1)

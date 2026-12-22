@@ -275,6 +275,8 @@ internal static class SyncChecks
         check(!begun.IsRestarted(film), "a later event ends the restart");
         Undecided(check, movie);
         UnknownEdits(check, movie);
+        Continued(check, movie);
+        Relabelled(check, movie);
         AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
@@ -549,6 +551,69 @@ internal static class SyncChecks
             "a title waiting for a decision is not written on a plain Jellyfin");
     }
 
+    // The film is stopped on another server and resumed here before its last moments arrive.
+    private static void Continued(Action<bool, string> check, MediaKey movie)
+    {
+        var (item, there, now) = (Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow);
+        var known = ProgressPoint.New(there, 1, movie, 24000000000, false, now, []);
+        var stopped = ProgressPoint.New(there, 3, movie, 24200000000, false, now, [known]);
+        SyncAccount Here(ProgressPoint other)
+        {
+            var account = new SyncAccount();
+            account.Accept(item, known);
+            account.Observe(item, movie, new(false, 24100000000, now), LocalChange.Playback);
+            var mine = account.Local[item];
+            check(ProgressPoint.Heads([mine, other]).Length == 2, "nothing is assumed about an event that has not arrived");
+            account.Conflicts.Add(new(item, "Film", [mine, other]));
+            return account;
+        }
+        bool Follows(ProgressPoint other, LocalPlayback state, LocalChange change)
+        {
+            var account = Here(other);
+            account.Observe(item, movie, state, change);
+            return account.Local[item].Dominates(other);
+        }
+        check(Follows(stopped, new(false, 24300000000, now), LocalChange.Playback) && Follows(stopped, new(true, 0, now), LocalChange.Playback),
+            "playing on past the point where another server stopped continues it");
+        check(!Follows(stopped, new(false, 24150000000, now), LocalChange.Playback), "playback that is still behind keeps the question");
+        check(!Follows(stopped, new(false, 24300000000, now), LocalChange.Edit) && !Follows(stopped, new(true, 0, now), LocalChange.Mark),
+            "only playback continues it, not an edit");
+        var finished = ProgressPoint.New(there, 3, movie, 0, true, now, [known]);
+        var cleared = ProgressPoint.New(there, 3, movie, 0, false, now, [known]) with { ClearedCategory = 2 };
+        check(!Follows(finished, new(false, 24300000000, now), LocalChange.Playback) && !Follows(cleared, new(false, 24300000000, now), LocalChange.Playback),
+            "progress does not replace a watched mark or a removal");
+        var remote = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15) };
+        remote.Observe([new(item, movie, 24100000000, false, now)], false);
+        var away = remote.Points().Single();
+        remote.Observe([new(item, movie, 24150000000, false, now)], false, [new(item, "Film", [away, stopped])]);
+        check(!remote.Points().Single().Dominates(stopped), "a server without the plugin that is still behind keeps the question");
+        remote.Observe([new(item, movie, 24300000000, false, now)], false, [new(item, "Film", [away, stopped])]);
+        check(remote.Points().Single() is var more && more.Dominates(stopped) && more.Dominates(away), "it also continues what another server stopped");
+    }
+
+    // The identification of a watched film is corrected, or its file is replaced by another cut. The item keeps its ID.
+    private static void Relabelled(Action<bool, string> check, MediaKey movie)
+    {
+        var (item, now) = (Guid.NewGuid(), DateTimeOffset.UtcNow);
+        var right = movie with { Ids = new() { ["Tmdb"] = "999" } };
+        SyncAccount Watched(DateTimeOffset at)
+        {
+            var account = new SyncAccount();
+            account.Observe(item, movie, new(true, 0, at), LocalChange.Playback);
+            return account;
+        }
+        var merged = Watched(now);
+        merged.Resume(merged, true, [(item, right, new(true, 0, now))]);
+        check(merged.Local[item] is { Played: true, Historical: true } shared && shared.Media.Compatible(right), "merging history shares it with its new identity");
+        var again = Watched(now);
+        again.Observe(item, right, new(true, 0, now), LocalChange.Start);
+        again.Observe(item, right, new(true, 0, now), LocalChange.Playback);
+        check(again.Local[item] is { Played: true, Historical: false } view && view.Media.Compatible(right), "watching it again shares it with its new identity");
+        var rated = Watched(now);
+        check(!rated.Observe(item, right, new(true, 0, now.AddDays(-2)), LocalChange.Edit) && rated.Local[item].Media.Compatible(movie),
+            "rating it is not a new view");
+    }
+
     private static void UnknownEdits(Action<bool, string> check, MediaKey movie)
     {
         foreach (var (date, shared) in new (DateTimeOffset?, bool)[] { (DateTimeOffset.UtcNow.AddYears(-3), false),
@@ -819,7 +884,11 @@ internal static class SyncChecks
             "an account left without any connection is removed after a restart");
         store.Tidy(stray);
         store.Update(connected, a => { a.Invites.Add(new("B", SyncStore.Secret(), "Future", DateTimeOffset.UtcNow.AddMinutes(10))); return true; });
+        // With a full disk the account cannot be saved, but it can still be deleted.
+        var full = Directory.CreateDirectory(Path.Combine(folder, connected.ToString("N") + ".json.tmp"));
         store.Erase(connected);
+        full.Delete();
+        check(store.Read(connected, a => a.Providers.Count + a.Invites.Count) == 0, "a deleted user is also forgotten in memory");
         File.WriteAllText(Path.Combine(folder, stray.ToString("N") + ".json"), "{");
         new SyncStore(Directory.GetParent(folder)!.FullName).Erase(stray);
         check(new[] { connected, stray }.All(id => !File.Exists(Path.Combine(folder, id.ToString("N") + ".json"))),

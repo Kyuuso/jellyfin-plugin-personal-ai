@@ -162,6 +162,12 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         heads.Length > 0 && heads.All(h => h.Played == heads[0].Played && h.Position == heads[0].Position)
             ? heads.FirstOrDefault(h => h.Id == current?.Id) ?? heads[0] : null;
 
+    // Playing on past the point where another server stopped continues it, so there is nothing left to choose. This is
+    // decided where it is played and once that point is known, never by comparing the clocks of two servers.
+    internal static IEnumerable<ProgressPoint> Passed(IEnumerable<SyncConflict> conflicts, MediaKey media, long value) =>
+        conflicts.SelectMany(c => c.Options).Where(p => p is { Played: false, ClearedCategory: 0 } && p.Media.Compatible(media)
+            && (value == -1 || value > p.Position));
+
     internal bool Dominates(ProgressPoint other) =>
         other.Clock.All(k => Clock.GetValueOrDefault(k.Key) >= k.Value) &&
         Clock.Any(k => k.Value > other.Clock.GetValueOrDefault(k.Key));
@@ -274,6 +280,9 @@ internal sealed record SyncAccount
         return Revision != before;
     }
     private ProgressPoint? Known(Guid item) => Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item);
+    // After its identification is corrected, or its file replaced by another cut, the known event is about something else.
+    private ProgressPoint? Known(Guid item, MediaKey? media) =>
+        Known(item) is { } point && (media == null || point.Media.Compatible(media)) ? point : null;
 
     // A server that does not answer takes its events with it. The options that it had in a conflict still count,
     // or the title would look decided until it returns.
@@ -289,7 +298,8 @@ internal sealed record SyncAccount
         var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
         var known = settled || Known(item) != null;
         // Nothing is known about a title played long ago, so this edit changed something else, such as its rating.
-        if (change == LocalChange.Edit && !known && state.At < DateTimeOffset.UtcNow.AddDays(-1)) change = LocalChange.Start;
+        if (change == LocalChange.Edit && (!known || (!settled && Known(item, media) == null)) && state.At < DateTimeOffset.UtcNow.AddDays(-1))
+            change = LocalChange.Start;
         if (change is LocalChange.Start or LocalChange.Import)
         {
             if (!settled) last = Known(item)?.Value ?? 0;
@@ -311,7 +321,7 @@ internal sealed record SyncAccount
 
     internal bool Track(Guid item, MediaKey? media, LocalPlayback state, bool seed, bool explicitEdit = false)
     {
-        var previous = Known(item);
+        var previous = Known(item, media);
         var clear = explicitEdit && previous != null && previous.ClearedCategory == 0 && state.Value == 0;
         if (media == null || (!clear && !state.Played && (state.Position <= 0 || state.Position >= media.Duration)))
             return false;
@@ -325,7 +335,8 @@ internal sealed record SyncAccount
         // The title had left the known state without this account, so coming back to it is new.
         if (replay || (previous?.Value == state.Value && (seed || !settled))) return changed;
         var point = ProgressPoint.New(Node, ++Revision, media, state.Position, state.Played,
-            seed ? state.At ?? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow, previous == null ? [] : [previous], seed);
+            seed ? state.At ?? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow, [.. previous == null ? Array.Empty<ProgressPoint>() : [previous],
+                .. seed || explicitEdit ? [] : ProgressPoint.Passed(Conflicts.Where(c => c.Item == item), media, state.Value)], seed);
         if (clear) point = point with { ClearedCategory = previous!.Category };
         Local[item] = point;
         Revision = point.Sequence;

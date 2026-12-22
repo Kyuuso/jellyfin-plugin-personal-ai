@@ -27,7 +27,7 @@ internal sealed class CompatAccount
     public int Conflicts { get; set; }
     public string? Error { get; set; }
 
-    internal void Observe(IEnumerable<CompatItem> items, bool initial)
+    internal void Observe(IEnumerable<CompatItem> items, bool initial, IReadOnlyCollection<SyncConflict>? conflicts = null)
     {
         var next = new Dictionary<Guid, CompatState>();
         var empty = new HashSet<Guid>();
@@ -67,7 +67,8 @@ internal sealed class CompatAccount
             var value = baseline ? null :
                 ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
                     played,
-                    old?.Point is { } prior ? [prior] : [], historical);
+                    [.. old?.Point is { } prior ? [prior] : Array.Empty<ProgressPoint>(),
+                        .. ProgressPoint.Passed(conflicts ?? [], item.Media, item.Value).Where(p => p.Origin != Node)], historical);
             if (value != null) Revision = value.Sequence;
             next[item.Id] = new(item.Value, value);
         }
@@ -239,7 +240,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
                         // The user changed the connections during the reading. The next poll reads them again.
                         if (a.PolicyRevision != started) return false;
                         var active = a.Jellyfin.Single(s => s.Node == c.Node);
-                        active.Observe(items, active.LastSync == null);
+                        active.Observe(items, active.LastSync == null, a.Conflicts);
                         active.LastSync = DateTimeOffset.UtcNow;
                         active.Next = active.LastSync.Value.AddMinutes(5);
                         active.Error = null;

@@ -13,4 +13,10 @@ internal static class SafeFile
         }
         File.Move(temp, path, overwrite: true);
     }
+
+    // Also what an interrupted write left behind.
+    internal static void Erase(string path)
+    {
+        foreach (var file in new[] { path, path + ".tmp" }) if (File.Exists(file)) File.Delete(file);
+    }
 }

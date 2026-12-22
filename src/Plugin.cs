@@ -60,14 +60,10 @@ internal sealed class DeletedUser(SyncEngine engine, AccessStore keys, ImportSto
     public async Task OnEvent(UserDeletedEventArgs eventArgs)
     {
         var owner = eventArgs.Argument.Id;
-        var connections = engine.Forget(eventArgs.Argument);
-        try
-        {
-            foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id);
-            imports.Erase(owner);
-            await requests.Erase(owner);
-        }
-        finally { await connections; }
+        // A step that fails, for example with a full disk, must not leave the rest behind. Jellyfin logs the error.
+        await Task.WhenAll(engine.Forget(eventArgs.Argument), requests.Erase(owner),
+            Task.Run(() => imports.Erase(owner)),
+            Task.Run(() => { foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id); }));
     }
 }
 

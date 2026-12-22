@@ -79,7 +79,7 @@ public sealed class SeerrHub : IDisposable
     {
         var gate = Gate(owner);
         await gate.WaitAsync();
-        try { foreach (var path in new[] { FileName(owner), FileName(owner) + ".damaged" }) if (File.Exists(path)) File.Delete(path); }
+        try { foreach (var path in new[] { FileName(owner), FileName(owner) + ".damaged" }) SafeFile.Erase(path); }
         finally { gate.Release(); }
     }
 

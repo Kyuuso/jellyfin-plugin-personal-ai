@@ -266,7 +266,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         // A new connection does need to see the other account before it opens.
         catch (Exception) when (c.LastSync != null && !ct.IsCancellationRequested) { return ([], [server]); }
         var offline = new List<string>();
-        c.Observe(items,c.LastSync == null);
+        c.Observe(items,c.LastSync == null,account.Conflicts);
         var imported = In(user,rules,new([c.Node],c.Points().ToArray(),[]));
         var counts = await Compare(user,imported,[],ct,offline: offline);
         var frame = await Gather(user,[],false,ct);
