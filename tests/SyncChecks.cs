@@ -479,6 +479,7 @@ internal static class SyncChecks
             var account = new SyncAccount();
             var item = Guid.NewGuid();
             long state = random.Next(3) switch { 0 => 0, 1 => -1, _ => 10000000000 }, before = 0, beforeImport = 0;
+            var heldBefore = false;
             var peer = Guid.NewGuid();
             var peerCount = 0;
             var log = new List<string> { "start " + state };
@@ -494,7 +495,8 @@ internal static class SyncChecks
             {
                 before = state;
                 var (known, revision) = (Known(), account.Revision);
-                var action = random.Next(8);
+                var action = random.Next(9);
+                var held = account.Imported.ContainsKey(item);
                 if (action is 1 or 2 or 3)
                 {
                     account.Observe(item, movie, Now(), LocalChange.Start);
@@ -533,7 +535,7 @@ internal static class SyncChecks
                 }
                 else if (action == 5)
                 {
-                    beforeImport = state;
+                    (beforeImport, heldBefore) = (state, held);
                     state = state == -1 ? 0 : -1;
                     log.Add("import " + state);
                     if (random.Next(2) == 0) account.Import(item, state);
@@ -545,6 +547,13 @@ internal static class SyncChecks
                     state = beforeImport;
                     log.Add("undo " + state);
                     account.Import(item, state);
+                    Expect(known == null || heldBefore || !account.Imported.ContainsKey(item), "undoing an import shares again what was shared");
+                }
+                else if (action == 8)
+                {
+                    log.Add("rate by import");
+                    account.Observe(item, movie, Now(), LocalChange.Import);
+                    Expect(known == null || account.Imported.ContainsKey(item) == held, "importing a rating does not hide what was shared");
                 }
                 else if (action == 7)
                 {

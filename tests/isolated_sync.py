@@ -313,8 +313,15 @@ def seerr_lab():
         issued.pop(1)
         call("b","/AI/Requests/"+pending["Id"]+"/Confirm","POST",{},expect=(403,))
         assert action(s,"Send",show)["Item"]["SeerrId"] == 1273
-        data = str(call("b","/AI/Requests"))
-        assert all(x not in data for x in ("private@example","fixture-seerr","seerr.pai.test","1342"))
+        rows = call("b","/AI/Requests")
+        found = [x for x in ("private@example","fixture-seerr","seerr.pai.test") if x in str(rows)]
+        # Compare whole values. Four digits can also appear by chance inside an ID or a date.
+        def values(data):
+            if isinstance(data, (dict, list)):
+                for part in data.values() if isinstance(data, dict) else data: yield from values(part)
+            else: yield str(data)
+        listed = set(values(rows))
+        assert not found and "1342" not in listed and "1242" in listed, (found, rows)
         print("PASS - Seerr TLS, two accounts, confirmation, revocation, strict inputs and direct requests", flush=True)
     finally:
         for user, key_id in issued:
@@ -420,6 +427,19 @@ def run():
         sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
         assert read("c")["Played"], scope
     print("PASS - merged history includes what was imported after the first link", flush=True)
+    reset()
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    update("a", 20520000000)
+    # Start it again, stop at once, and import only a rating before C asks.
+    body = dict(ItemId=item, MediaSourceId=item, PlaySessionId="rated", CanSeek=True)
+    for part, ticks in (("", 0), ("/Progress", 60000000), ("/Stopped", 60000000)):
+        call("a", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
+    batch = call("a", "/AI/Letterboxd/Import", "POST", {"Items":[{"Title":"Synthetic","Year":2026,"Rating":2.5}]})
+    call("a", "/AI/Imports/" + batch["Id"] + "/Confirm", "POST", {})
+    sync("c", "Now")
+    assert (read("a")["PlaybackPositionTicks"], read("c")["PlaybackPositionTicks"]) == (0, 20520000000), (read("a"), read("c"))
+    call("a", "/AI/Imports/" + batch["Id"] + "/Undo", "POST", {})
+    print("PASS - importing a rating keeps the progress of a film restarted for a moment", flush=True)
     reset()
     update("c", 0, True)
     pair = preview("a", "c", "Future")

@@ -336,7 +336,10 @@ internal sealed record SyncAccount
     // An import changes the title without being activity of this account.
     internal void Import(Guid item, long value)
     {
-        if (Known(item)?.Value == value) Imported.Remove(item);
+        var same = Known(item)?.Value == value;
+        if (same) Restarted.Remove(item);
+        // A restarted title is empty in Jellyfin, but its known progress is still shared.
+        if (same || (value == 0 && IsRestarted(item))) Imported.Remove(item);
         else Imported[item] = value;
         Baseline.Remove(item);
     }
