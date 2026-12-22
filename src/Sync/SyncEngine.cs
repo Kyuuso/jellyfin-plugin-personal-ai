@@ -163,7 +163,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     private async Task<SyncFrame> Gather(User user, Guid[] visited, bool metadataOnly, CancellationToken ct,
         int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, Dictionary<Guid, long>? counters = null,
-        Guid[]? sessions = null)
+        Guid[]? sessions = null, Action? partially = null)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return new([], [], []);
@@ -196,8 +196,11 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 if (answer.Counters?.GetValueOrDefault(node) is > 0 and <= ProgressPoint.MaxRevision and var seenThere)
                     counters[node] = Math.Max(counters.GetValueOrDefault(node), seenThere);
             // Frame nodes also list Quick Connect sessions, which must not use up the account limit.
-            walk.Include(answer.Seen is { Length: > 0 and <= 8 } seen && seen.Contains(link.Other) ? seen : remote.Nodes);
-            if (store.Read(user.Id, a => a.Links.Any(l => l.Id == link.Id))) frames.Add(In(user, link.Policy, remote.Filter(link)));
+            var taken = In(user, link.Policy, remote.Filter(link));
+            var partial = answer.Partial || taken.Points.Length < remote.Points.Length;
+            if (partial) partially?.Invoke();
+            walk.Include(answer.Seen is { Length: > 0 and <= 8 } seen && seen.Contains(link.Other) ? seen : remote.Nodes, partial);
+            if (store.Read(user.Id, a => a.Links.Any(l => l.Id == link.Id))) frames.Add(taken);
         }
         if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Node == account.Node))
             throw new InvalidOperationException("Rules changed");
@@ -212,7 +215,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     }
 
     private async Task<SyncPreview[]> Compare(User user, SyncFrame incoming, Guid[] visited, CancellationToken ct,
-        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, List<string>? offline = null)
+        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, List<string>? offline = null, Action? partially = null)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return [];
@@ -230,20 +233,22 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Links.Any(l => l.Id == link.Id)))
                 throw new InvalidOperationException("Rules changed");
             if (offline != null && permission.Error != null) { offline.Add(link.Peer); continue; }
-            var filtered = link.Policy.ForPreview(incoming.Filter(link), account.Node, permission);
+            var sent = catalog.Restrict(user, link.Policy, link.Policy.ForPreview(incoming.Filter(link), account.Node, permission));
             var reply = await WalkCall(walk, link.Peer, "Compare", new(link.Id, link.Token, account.Node, path,
-                Incoming: catalog.Restrict(user, link.Policy, filtered)), ct);
+                Incoming: sent), ct);
             if (reply.Counts == null || reply.Seen is not { Length: > 0 and <= 8 } || !reply.Seen.Contains(link.Other))
             {
                 if (offline == null) throw new InvalidOperationException("Offline");
                 offline.Add(link.Peer);
                 continue;
             }
-            walk.Include(reply.Seen);
+            var partial = reply.Partial || sent.Points.Length < incoming.Points.Length;
+            if (partial) partially?.Invoke();
+            walk.Include(reply.Seen, partial);
             counts.AddRange(reply.Counts);
         }
         reached?.UnionWith(walk.Reached);
-        return counts.Distinct().ToArray();
+        return SyncPreview.Merge(counts);
     }
 
     // Names the servers that did not answer. Permissions can be changed without them, for example to stop sharing a library.
@@ -570,13 +575,16 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (action == "Compare" && wire.Incoming != null)
         {
             var reached = new HashSet<Guid>();
-            var counts = await Compare(local, In(local, edge.Policy, wire.Incoming.Filter(edge)), path, ct, wire.BudgetMs, reached);
-            return new(Counts: counts, Seen: reached.ToArray());
+            var taken = In(local, edge.Policy, wire.Incoming.Filter(edge));
+            var less = taken.Points.Length < wire.Incoming.Points.Length;
+            var counts = await Compare(local, taken, path, ct, wire.BudgetMs, reached, partially: () => less = true);
+            return new(Counts: counts, Seen: reached.ToArray(), Partial: less);
         }
         if (action != "Read") return new(Error: "Invalid");
         var visited = new HashSet<Guid>();
         var counters = new Dictionary<Guid, long>();
-        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters, wire.Sessions);
+        var partial = false;
+        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters, wire.Sessions, () => partial = true);
         var source = store.Read(target.Value, a => a);
         if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
         var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears),
@@ -584,6 +592,6 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (result.Points.Length > SyncFrame.Limit) return new(Error: "TooLarge");
         var digest = wire.MetadataOnly ? null : FrameCache.Digest(result);
         return new(Frame: digest != null && wire.Known == digest ? null : result, Seen: visited.ToArray(), Digest: digest,
-            Counters: counters);
+            Counters: counters, Partial: partial || result.Points.Length < snapshot.Points.Length);
     }
 }

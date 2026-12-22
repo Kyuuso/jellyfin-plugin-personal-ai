@@ -59,6 +59,38 @@ internal static class SyncChecks
             if (expected.SetEquals(Walk(small[0], [], n => adjacent[n])) && calls == expected.Count - 1) validMeshes++;
         }
         check(validMeshes == 1024, "every five-node topology reaches each connected account once");
+        // Some servers do not relay to others. What arrives must not depend on which route is asked first.
+        var rules = new Random(20261222);
+        var routes = 0;
+        for (var mask = 0; mask < (1 << edges.Length); mask++)
+        {
+            var open = edges.Where((_, i) => (mask & (1 << i)) != 0).SelectMany(e => new[] { e, (left: e.right, right: e.left) }).ToHashSet();
+            for (var round = 0; round < 8; round++)
+            {
+                var relays = open.Where(_ => rules.Next(3) != 0).ToHashSet();
+                // With exhaustive, no account is skipped because another route already reached it.
+                (HashSet<Guid> Received, Guid[] Reached, bool Partial) Ask(Guid node, Guid[] visited, bool exhaustive)
+                {
+                    var received = new HashSet<Guid> { node };
+                    var held = false;
+                    var walk = new SyncWalk(node, visited, small.Where(n => open.Contains((node, n))), 10000, limiterClock);
+                    foreach (var target in walk.Targets)
+                    {
+                        if (!walk.TryVisit(target, out var path)) continue;
+                        var answer = Ask(target, path, exhaustive);
+                        var partial = answer.Partial || (answer.Received.Count > 1 && !relays.Contains((target, node)));
+                        received.UnionWith(relays.Contains((target, node)) ? answer.Received : [target]);
+                        if (!exhaustive) walk.Include(answer.Reached, partial);
+                        held |= partial;
+                    }
+                    return (received, walk.Reached, held);
+                }
+                if (Ask(small[0], [], false).Received.SetEquals(Ask(small[0], [], true).Received)) routes++;
+            }
+        }
+        check(routes == 8192, $"a route that does not relay an account does not hide the one that does ({routes} of 8192)");
+        var sites = new SyncPreview[] { new("B", 0, 0, 0, 0, "", a), new("C", 0, 0, 0, 0, "", nodes[1]), new("C", 5, 1, 0, 0, "x", nodes[1]), new("C", 2, 0, 0, 0, "", nodes[2]) };
+        check(SyncPreview.Merge(sites).Select(p => p.Changes).SequenceEqual([0, 5, 2]), "an account reached by two routes appears once in the preview");
         var denied = new SyncWalk(nodes[0], [], nodes.Skip(1).Take(2), 10000, limiterClock);
         check(denied.TryVisit(nodes[1], out var reserved) && reserved.Contains(nodes[2]), "a direct neighbor is not visited through another");
         denied.Release(nodes[2]);

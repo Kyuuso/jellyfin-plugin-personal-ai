@@ -315,7 +315,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 id, states[id].PlaybackPositionTicks, states[id].Played, items[id].RunTimeTicks,
                 Changes = groups[id].Select(p => p.Id).Distinct().Order().ToArray()
             }).ToArray())));
-        return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest), conflicts, pending, writes);
+        return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest, account.Node), conflicts, pending, writes);
     }
 
     internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame)

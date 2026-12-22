@@ -36,9 +36,10 @@ internal sealed class SyncWalk
     // A direct neighbor that was not asked may still be reached through another one.
     internal void Release(Guid target) => _seen.Remove(target);
 
-    internal void Include(IEnumerable<Guid> nodes)
+    // If the rules of a route held something back, the next ones may ask those accounts again.
+    internal void Include(IEnumerable<Guid> nodes, bool partial = false)
     {
-        _seen.UnionWith(nodes);
+        if (!partial) _seen.UnionWith(nodes);
         _reached.UnionWith(nodes);
     }
 }

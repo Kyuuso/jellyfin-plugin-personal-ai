@@ -443,8 +443,12 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
         string.Join(',', Nodes.Order()) + "/" + string.Join(',', Points.Select(p => p.Id).Order()))));
 }
 
-internal sealed record SyncPreview(string Server, int Changes, int Missing, int Conflicts, int Ambiguous, string Digest = "")
+internal sealed record SyncPreview(string Server, int Changes, int Missing, int Conflicts, int Ambiguous, string Digest = "",
+    Guid Node = default)
 {
+    // An account asked again through another route gives a second row. The route that brings more decides.
+    internal static SyncPreview[] Merge(IEnumerable<SyncPreview> rows) => rows.GroupBy(r => (r.Server, r.Node))
+        .Select(g => g.OrderByDescending(r => r.Changes + r.Missing + r.Conflicts + r.Ambiguous).ThenBy(r => r.Digest).First()).ToArray();
     internal static string Stamp(IEnumerable<SyncPreview> counts) => Convert.ToHexString(SHA256.HashData(
         JsonSerializer.SerializeToUtf8Bytes(counts.OrderBy(c => c.Server).ThenBy(c => c.Digest).ToArray())));
 }
@@ -457,4 +461,4 @@ internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visi
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
     bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null,
-    Dictionary<Guid, long>? Counters = null);
+    Dictionary<Guid, long>? Counters = null, bool Partial = false);
