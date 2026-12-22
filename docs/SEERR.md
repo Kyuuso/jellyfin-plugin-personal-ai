@@ -74,7 +74,7 @@ Las tres rutas aceptan el mismo formato. Usa **un** objeto por llamada. Para ser
 {"Type":"Series","ProviderIds":{"Tmdb":"1396","Tvdb":"81189"},"Seasons":[2,3]}
 ```
 
-Se interpretan localmente los enlaces oficiales a fichas de IMDb, TMDB y TVDB. Seerr no busca películas por su identificador de TVDB. Si solo tienes ese, añade `Title` y, si lo conoces, `Year`. Los identificadores de `ProviderIds` son cadenas. Si incluyes varios, deben coincidir con la ficha. Para buscar por nombre se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay más páginas, elige la ficha explícitamente. Un enlace de TVDB que solo contiene un nombre sirve como pista de búsqueda.
+Se interpretan localmente los enlaces oficiales a fichas de IMDb, TMDB y TVDB. En TVDB el identificador solo aparece en los enlaces con `dereferrer` o con `?tab=series&id=`. En los demás, el último tramo es un nombre aunque sea un número, y se devuelve `ChooseMatch`. Seerr no busca películas por su identificador de TVDB. Si solo tienes ese, añade `Title` y, si lo conoces, `Year`. Los identificadores de `ProviderIds` son cadenas. Si incluyes varios, deben coincidir con la ficha. Para buscar por nombre se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay más páginas, elige la ficha explícitamente. Un enlace de TVDB que solo contiene un nombre sirve como pista de búsqueda.
 
 | Resultado | Acción |
 | --- | --- |

@@ -449,13 +449,24 @@ internal static class SyncChecks
             LocalPlayback Now() => new(state == -1, Math.Max(state, 0), DateTimeOffset.UtcNow.AddDays(-1));
             ProgressPoint? Known() => account.Applied.GetValueOrDefault(item) ?? account.Local.GetValueOrDefault(item);
             void Expect(bool ok, string rule) { if (!ok) failures.TryAdd(rule, string.Join(", ", log)); }
-            if (random.Next(2) == 0) account.Track(item, movie, Now(), true);
+            // A title that appears after linking may bring an old state that the account does not know.
+            var late = random.Next(4) == 0;
+            if (late) log.Add("late");
+            else if (random.Next(2) == 0) account.Track(item, movie, Now(), true);
             else if (state != 0) account.Baseline[item] = state;
             for (var step = 0; step < 7; step++)
             {
                 before = state;
                 var (known, revision) = (Known(), account.Revision);
                 var action = random.Next(8);
+                // Without a previous notice, an edit of an unknown title cannot be told apart from new progress.
+                if (late && action == 0) continue;
+                if (action is 1 or 2 or 3)
+                {
+                    account.Observe(item, movie, Now(), LocalChange.Start);
+                    Expect(account.Revision == revision && Known()?.Id == known?.Id, "starting to play is not activity");
+                }
+                late &= action == 6;
                 if (action == 0)
                 {
                     log.Add("rate");
@@ -491,7 +502,8 @@ internal static class SyncChecks
                     beforeImport = state;
                     state = state == -1 ? 0 : -1;
                     log.Add("import " + state);
-                    account.Import(item, state);
+                    if (random.Next(2) == 0) account.Import(item, state);
+                    else account.Observe(item, movie, Now(), LocalChange.Import);
                     Expect(account.Revision == revision && Known()?.Id == known?.Id, "an import is not activity");
                 }
                 else if (action == 6 && log[^1].StartsWith("import"))

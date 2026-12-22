@@ -130,7 +130,10 @@ internal static class SeerrChecks
             check((await Act(send, "Send", show with { Url = null, ProviderIds = new() { ["Tmdb"] = "73", ["Tvdb"] = "5" } })).Status == "Mismatch", "contradictory providers");
             check((await Act(send, "Search", film with { ProviderIds = new() { ["Tvdb"] = "5" } })).Status == "Matched",
                 "Seerr has no TVDB ID for films, so it does not contradict the others");
-            var byTvdb = new SeerrInput("Movie", Url: "https://thetvdb.com/movies/5");
+            var byTvdb = new SeerrInput("Movie", Url: "https://thetvdb.com/dereferrer/movie/5");
+            check((await Act(send, "Send", show with { Url = "https://thetvdb.com/series/900" })).Status == "ChooseMatch"
+                && new SeerrInput("Series", Url: "https://thetvdb.com/?tab=series&id=900").Parse().Ids["Tvdb"] == "900",
+                "a series called by a number is a name, not an ID");
             check((await Act(send, "Search", byTvdb with { Title = "Dune", Year = 2021 })).Match?.Tmdb == 42,
                 "a film with a TVDB link is found by its title, because Seerr cannot search films by that ID");
             check((await Act(send, "Search", byTvdb)).Status == "NotFound", "a film with only a TVDB ID is not guessed");

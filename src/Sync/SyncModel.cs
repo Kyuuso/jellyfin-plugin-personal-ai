@@ -227,7 +227,7 @@ internal sealed record LocalPlayback(bool Played, long Position, DateTimeOffset?
 {
     internal long Value => Played ? -1 : Position;
 }
-internal enum LocalChange { Playback, Mark, Edit }
+internal enum LocalChange { Playback, Mark, Edit, Start, Import }
 internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options, LocalPlayback? Local = null, bool Watched = false)
 {
     // Choosing another server's progress never removes a watched mark here.
@@ -278,6 +278,17 @@ internal sealed record SyncAccount
     // Records a change made on this server. Returns whether the account changed.
     internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change)
     {
+        if (change is LocalChange.Start or LocalChange.Import)
+        {
+            var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
+            var known = settled || Known(item) != null;
+            if (!settled) last = Known(item)?.Value ?? 0;
+            if (media == null || last == state.Value || (known && change == LocalChange.Start)) return false;
+            // A title that appeared after linking can bring an old state. Keep it before this playback changes it.
+            if (change == LocalChange.Start) Baseline[item] = state.Value;
+            else Import(item, state.Value);
+            return true;
+        }
         var empty = state.Value == 0;
         // The title was already empty. This edit changed something else, such as its rating.
         if (empty && change == LocalChange.Edit && IsRestarted(item)) return false;

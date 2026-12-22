@@ -55,13 +55,14 @@ public sealed record SeerrInput(string Type, string? Title = null, int? Year = n
             {
                 var kind = Type == "Series" ? "series" : "movies";
                 var query = QueryHelpers.ParseQuery(uri.Query);
-                if (Regex.Match(path, "^/(?:dereferrer/)?(series|movies?)/([0-9]+)$") is { Success: true } tvdb
+                // Elsewhere the last part is a name, even if it is a number, as in the series 1923.
+                if (Regex.Match(path, "^/dereferrer/(series|movies?)/([0-9]+)$") is { Success: true } tvdb
                     && tvdb.Groups[1].Value.TrimEnd('s') == kind.TrimEnd('s'))
                     Add("Tvdb", tvdb.Groups[2].Value);
                 else if (path.Length == 0 && query.TryGetValue("tab", out var tab) && tab == kind
                     && query.TryGetValue("id", out var id) && Regex.IsMatch(id.ToString(), "^[0-9]+$")) Add("Tvdb", id.ToString());
                 else if (Regex.Match(path, $"^/{kind}/([a-zA-Z0-9-]+)$") is { Success: true } slug
-                    && ids.Count == 0 && !slug.Groups[1].Value.All(char.IsAsciiDigit))
+                    && ids.Count == 0)
                     hint = slug.Groups[1].Value.Replace('-', ' ');
                 else throw Invalid();
             }

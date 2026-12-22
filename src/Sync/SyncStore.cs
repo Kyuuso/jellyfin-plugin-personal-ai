@@ -62,6 +62,9 @@ internal sealed class SyncStore
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
     internal SyncPeer? Peer(string name) => Config.Peers?.FirstOrDefault(p => p.Name == name);
 
+    // Whether the current call comes from a change that this account is applying.
+    internal bool Applying(Guid owner) => Monitor.IsEntered(Gate(owner));
+
     internal Guid[] Active()
     {
         return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)

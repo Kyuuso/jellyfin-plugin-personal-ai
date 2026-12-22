@@ -788,6 +788,27 @@ def versions_lab():
         settled(0, played)
         assert progress("a", main) == progress("a", alternate) == (0, played), (played, progress("a", main), progress("a", alternate))
     print("PASS - marks made elsewhere reach all versions, even if none was started", flush=True)
+    reset()
+    use("a")
+    admin = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
+    account = next(u for u in api("/Users", token=admin) if u["Name"] == "Testa")
+    mine, theirs = movies["a"][0]["Id"], movies["c"][0]["Id"]
+    call("c", "/UserPlayedItems/" + theirs, "DELETE")
+    update("a", 0, True)
+    use("a")
+    api("/Users/" + account["Id"] + "/Policy", "POST", dict(account["Policy"], EnableAllFolders=False, EnabledFolders=[]), token=admin)
+    try:
+        sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    finally:
+        use("a")
+        api("/Users/" + account["Id"] + "/Policy", "POST", account["Policy"], token=admin)
+    body = dict(ItemId=mine, MediaSourceId=mine, PlaySessionId="late", CanSeek=True)
+    for part, ticks in (("", 0), ("/Progress", 60000000), ("/Stopped", 60000000)):
+        call("a", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
+    time.sleep(1)
+    sync("c", "Now")
+    assert read("a")["Played"] and not read("c")["Played"], (read("a"), read("c"))
+    print("PASS - playing a title that was watched before it became visible is not a new view", flush=True)
     forget()
     reset()
 

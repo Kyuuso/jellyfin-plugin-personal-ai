@@ -72,7 +72,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal void Observe(UserDataSaveEventArgs args)
     {
         if (args.SaveReason is not (UserDataSaveReason.PlaybackFinished or UserDataSaveReason.PlaybackProgress
-            or UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData)) return;
+            or UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData or UserDataSaveReason.PlaybackStart
+            or UserDataSaveReason.Import)) return;
+        // Other plugins import too. What this one writes is already known.
+        if (args.SaveReason == UserDataSaveReason.Import && store.Applying(args.UserId)) return;
         if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
             || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
         if (Owner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
@@ -86,6 +89,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         {
             UserDataSaveReason.TogglePlayed => LocalChange.Mark,
             UserDataSaveReason.UpdateUserData => LocalChange.Edit,
+            UserDataSaveReason.PlaybackStart => LocalChange.Start,
+            UserDataSaveReason.Import => LocalChange.Import,
             _ => LocalChange.Playback
         });
     }
