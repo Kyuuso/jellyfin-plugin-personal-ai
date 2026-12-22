@@ -168,16 +168,18 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal bool Excluded(BaseItem item, Guid[] excluded) => excluded.Length > 0 &&
         store.Libraries.Excludes(excluded, library.GetCollectionFolders(item).Select(f => f.Id), item.Path);
 
-    // What is known about a title whose file was replaced by one with another name passes to its new ID.
+    // What is known about a title whose file was replaced by one with another name passes to its new ID. When its file is
+    // now a version of another one, it passes to the main one, since Jellyfin no longer lists the version on its own.
     internal void FollowFiles(User user)
     {
         var account = store.Read(user.Id, a => a);
         var known = account.Identities();
         if (known.Length == 0) return;
-        HashSet<Guid> present;
+        Dictionary<Guid, Guid?> present;
         using (var db = database.CreateDbContext())
-            present = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(known.Select(k => k.Item).Distinct().ToArray(), e => e.Id).Select(e => e.Id).ToHashSet();
-        var gone = known.Where(k => !present.Contains(k.Item)).ToArray();
+            present = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(known.Select(k => k.Item).Distinct().ToArray(), e => e.Id)
+                .Select(e => new { e.Id, e.PrimaryVersionId }).ToDictionary(e => e.Id, e => e.PrimaryVersionId);
+        var gone = known.Where(k => !present.TryGetValue(k.Item, out var main) || main != null).ToArray();
         if (gone.Length == 0) return;
         var recorded = account.Recorded().ToHashSet();
         var titles = Catalog(user).Visible(Known(gone.Select(g => g.Media).ToArray())).Values.Where(i => !recorded.Contains(i.Id)).ToArray();
@@ -186,7 +188,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // Jellyfin keeps the state of a replaced file for some time. Without it, the title is as good as new. This has to be
         // the same reading as in "Inspect", which may be late for a copy that was already there.
         var values = Shown(user, account, titles, data.GetUserDataBatch(titles, user));
-        var moves = gone.Select(g => (From: g.Item, To: items.Where(i => i.Media!.Compatible(g.Media)).ToArray()))
+        var moves = gone.Select(g => (From: g.Item, To: items.Where(i => i.Media!.Compatible(g.Media)
+                && (present.GetValueOrDefault(g.Item) is not { } main || i.Id == main)).ToArray()))
             .Where(m => m.To.Length == 1 && (account.Expected(m.From) == 0 || Playback(values[m.To[0].Id]).Value != 0)).ToArray();
         if (moves.Length > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To[0].Id)));
     }
@@ -418,7 +421,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // The version covers every option, so a missing one is noticed. Servers that are off and have nothing to do with
         // this title do not prevent the choice. If they bring another change later, it is a new conflict.
         if (!snapshot.Conflicts.Any(c => c.Item == item && c.Version == version)) return false;
-        var conflict = Inspect(user, snapshot, snapshot.Recall(frame), preview: false).Conflicts
+        var plan = Inspect(user, snapshot, snapshot.Recall(frame), preview: false);
+        // The only option left can be the one of a server that does not answer. "Apply" keeps asking, so accept the choice.
+        var conflict = (plan.Writes.Any(w => w.Item.Id == item && !frame.Points.Any(p => p.Id == w.Point.Id)) ? snapshot.Conflicts : plan.Conflicts)
             .FirstOrDefault(c => c.Item == item && c.Version == version);
         if (conflict == null || library.GetItemById(item) is not { } title || !title.IsVisibleStandalone(user)
             || Describe(title) is not { } media || Playing(user.Id, item)) return false;

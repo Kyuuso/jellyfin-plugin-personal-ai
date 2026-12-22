@@ -1089,6 +1089,58 @@ def versions_lab():
     print("PASS - changing a permission does not close what an offline server asks", flush=True)
     reset()
     forget()
+    plain_login()
+    third = film("d")["Id"]
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    ticket = sync("a", "Jellyfin/Start", Server="D", Mode="Future")
+    call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
+    assert sync("a", "Jellyfin/Poll", Server="D")["Connected"]
+    plain_session = status("a")["Jellyfin"]["Links"][0]["Session"]
+    sync("a", "Jellyfin/Settings", Server="D", Session=plain_session, Rules=dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=[], Services=0))
+    sync("a", "Now")
+    # C's answers get lost from here, so that both changes arrive at once.
+    lost.touch()
+    try:
+        seek("d", third, 15000000000)
+        seek("c", copy, 12000000000)
+        lost.unlink()
+        sync("a", "Now")
+        lost.touch()
+        both = status("a")["Conflicts"]
+        assert len(both) == 1 and sorted(o["Position"] for o in both[0]["Options"]) == [12000000000, 15000000000], both
+        sync("a", "Jellyfin/Disconnect", Server="D", Session=plain_session)
+        sync("a", "Now")
+        left = status("a")["Conflicts"]
+        assert status("a")["Offline"] == ["C"] and [o["Position"] for o in left[0]["Options"]] == [12000000000], left
+        sync("a", "Resolve", Item=main, Choice=left[0]["Options"][0]["Id"], Version=left[0]["Version"])
+        assert not status("a")["Conflicts"] and progress("a", main) == (12000000000, False), (status("a")["Conflicts"], progress("a", main))
+    finally:
+        lost.unlink(missing_ok=True)
+        call("d", "/UserPlayedItems/" + third, "DELETE")
+    print("PASS - the last option of an offline server can be chosen", flush=True)
+    reset()
+    forget()
+    # A better file joins the film. Jellyfin makes it the main version, with an ID of its own.
+    with replaced("480p") as item:
+        sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+        better = file.with_name(file.stem + " - 4320p.mp4")
+        lost.touch()
+        try:
+            call("c", "/UserPlayedItems/" + item, "POST", {})
+            shutil.copy(file.with_name(file.stem + " - 480p.mp4"), better)
+            better_id = scan(lambda found: len(found) == 1 and found != [item])[0]
+            sync("c", "Now")
+            lost.unlink()
+            sync("a", "Now")
+            assert progress("a", main) == (0, True), progress("a", main)
+            sync("c", "Now")
+            assert progress("c", better_id) == (0, True) and not status("c")["Conflicts"], (progress("c", better_id), status("c")["Conflicts"])
+        finally:
+            lost.unlink(missing_ok=True)
+            better.unlink(missing_ok=True)
+    print("PASS - a watched film stays shared when a better version joins it", flush=True)
+    reset()
+    forget()
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
     # Only another copy of the film is left. Jellyfin gives it the same state.
     second = file.parent.with_name("Copy " + file.parent.name)
