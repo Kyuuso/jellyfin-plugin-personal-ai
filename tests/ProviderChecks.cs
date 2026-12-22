@@ -143,6 +143,7 @@ internal static class ProviderChecks
             using var hub = new ProviderHub(store, client, vault) { TraktPause = TimeSpan.FromMilliseconds(120) };
             await CheckMissing(check, store, hub, fake, tok, ct);
             await CheckOutage(check, store, hub, fake, vault, tok, ct);
+            await CheckQueue(check, store, hub, fake, tok, ct);
             await CheckHeads(check, store, hub, fake, tok, movie, ct);
             await hub.Connect(owner, 1, tok, ct);
             var saved = store.Read(owner, a => a.Providers.Single());
@@ -270,6 +271,71 @@ internal static class ProviderChecks
         }
     }
 
+    private static async Task CheckQueue(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
+        ProviderToken token, CancellationToken ct)
+    {
+        var owner = Guid.NewGuid();
+        await hub.Connect(owner, 2, token, ct);
+        hub.Configure(owner, 2, store.Read(owner, a => a.Providers.Single().Authorization), 4, false, 15, []);
+        var account = store.Read(owner, a => a);
+        ProgressPoint Episode(int sequence, string series, int number) => ProgressPoint.New(account.Node, sequence,
+            new("Episode", new(), new() { ["AniList"] = series }, 1, number, 12000000000, ""), 0, true, DateTimeOffset.UtcNow, []);
+        Task Send(params ProgressPoint[] points) =>
+            hub.Dispatch(owner, new([account.Node], points, []), account.PolicyRevision, true, (_, f) => f, ct);
+        string? State(ProgressPoint point) => store.Read(owner, a => a.Providers.Single().Deliveries.GetValueOrDefault(point.Id)?.State);
+        void Age(ProgressPoint point, double minutes) => store.Update(owner, a =>
+        {
+            var p = a.Providers.Single();
+            p.RetryAfter = default;
+            p.Deliveries[point.Id] = p.Deliveries[point.Id] with { At = DateTimeOffset.UtcNow.AddMinutes(-minutes) };
+            return true;
+        });
+
+        var broken = Episode(1, "404404", 3);
+        var other = Episode(2, "321", 3);
+        fake.Missing = HttpStatusCode.InternalServerError;
+        await Send(broken, other);
+        Age(broken, 16);
+        await Send(broken, other);
+        check(State(broken) == "Retry" && State(other) == "Confirmed", "a title that always fails does not hold back the others");
+        fake.Missing = HttpStatusCode.NotFound;
+
+        store.Update(owner, a => { a.Providers.Single().RetryAfter = default; return true; });
+        var third = Episode(3, "555", 3);
+        var fourth = Episode(4, "555", 4);
+        fake.Fail = new HttpRequestException(null, null, HttpStatusCode.BadGateway);
+        await Send(third, fourth);
+        // The pause of the service ends a moment before the pause of the episode.
+        Age(third, 14.9);
+        await Send(third, fourth);
+        check(State(third) == "Retry" && State(fourth) == null, "a later episode waits for the one being retried");
+        Age(third, 16);
+        await Send(third, fourth);
+        check(State(third) == "Confirmed", "the pending episode goes first");
+
+        var late = Episode(6, "777", 3);
+        var early = Episode(5, "777", 4);
+        var idle = store.Read(owner, a => a.Providers.Single());
+        check(ProviderFlow.Queue(idle, [early, late], DateTimeOffset.UtcNow, 5).SequenceEqual([late, early]),
+            "episodes of one series are sent in order");
+        fake.Saved = 2;
+        await Send(late, early);
+        check(State(late) == "Uncertain" && State(early) == null, "an uncertain episode holds the next one in the same batch");
+        fake.Saved = 3;
+
+        store.Update(owner, a =>
+        {
+            var p = a.Providers.Single();
+            p.Minutes = 1440;
+            p.RetryAfter = p.Next = default;
+            return true;
+        });
+        fake.Fail = new HttpRequestException(null, null, HttpStatusCode.Forbidden);
+        await Send(Episode(7, "888", 3));
+        check(store.Read(owner, a => a.Providers.Single()) is { Error: "Envío aplazado. Se reintentará en 15 minutos." } waiting &&
+            waiting.Next < DateTimeOffset.UtcNow.AddMinutes(16), "a daily schedule also retries after 15 minutes");
+    }
+
     private static async Task CheckOutage(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
         ProviderVault vault, ProviderToken token, CancellationToken ct)
     {
@@ -293,11 +359,13 @@ internal static class ProviderChecks
 
         foreach (var (failure, name) in new (Exception, string)[] {
             (new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable), "503"),
+            (new HttpRequestException(null, null, HttpStatusCode.Forbidden), "403"),
             (new HttpRequestException(HttpRequestError.ConnectionError), "refused connection"),
             (new HttpRequestException(HttpRequestError.NameResolutionError), "DNS failure") })
         {
             var point = Watched();
             var writes = fake.Writes;
+            store.Update(owner, a => { a.Providers.Single().RetryAfter = default; return true; });
             fake.Fail = failure;
             await Send(point);
             check(State(point) == "Retry" && fake.Writes == writes, name + " is known not to have been delivered");
@@ -306,6 +374,7 @@ internal static class ProviderChecks
             check(State(point) == "Confirmed" && fake.Writes == writes + 1, name + " is sent once the service returns");
         }
 
+        store.Update(owner, a => { a.Providers.Single().RetryAfter = default; return true; });
         var lost = Watched();
         var before = fake.Writes;
         fake.Fail = new HttpRequestException(HttpRequestError.ResponseEnded);
@@ -319,6 +388,22 @@ internal static class ProviderChecks
         }
         check(store.Read(owner, a => a.Providers.Single().Deliveries[lost.Id]) is { State: "Uncertain", Checks: 0 } && fake.Writes == before,
             "checks that cannot reach the service are not used up");
+        async Task<string?> Compare(string ids)
+        {
+            var watched = Watched();
+            fake.Fail = new HttpRequestException(HttpRequestError.ResponseEnded);
+            store.Update(owner, a => { a.Providers.Single().RetryAfter = default; return true; });
+            await Send(watched);
+            Wait(watched);
+            fake.Rows = """[{"type":"movie","watched_at":"AT","movie":{"ids":{IDS}}}]"""
+                .Replace("AT", watched.At.UtcDateTime.ToString("O")).Replace("IDS", ids);
+            await Send(watched);
+            fake.Rows = null;
+            return State(watched);
+        }
+        check(await Compare("\"tmdb\":900,\"imdb\":\"tt7654321\"") == "Confirmed", "a delivered play is recognized by any of its IDs");
+        check(await Compare("\"imdb\":\"tt7654321\"") == "Uncertain", "a play that cannot be compared is not sent again");
+        check(await Compare("\"tmdb\":901") == "Retry", "another title at the same time does not count as delivered");
         Wait(lost);
         await Send(lost);
         check(State(lost) == "Retry" && fake.Writes == before, "a verified absence schedules another attempt");
@@ -438,6 +523,46 @@ internal static class ProviderChecks
         check(fake.Progress.Count == before + 1 && store.Read(owner, s => s.Providers.Single().Deliveries.ContainsKey(unrelated.Id)),
             "unrelated titles can still advance");
 
+        MediaKey Film(int id) => movie with { Ids = new() { ["Tmdb"] = id.ToString() } };
+        var here = ProgressPoint.New(a, 110, Film(930), latest.Position, false, latest.At, []);
+        var there = ProgressPoint.New(b, 110, Film(930), latest.Position, false, latest.At.AddMinutes(-1), []);
+        before = fake.Progress.Count;
+        await Dispatch(here, there);
+        await Dispatch(here, there);
+        check(fake.Progress.Count == before + 1, "the same state reached on two servers is sent once");
+        var solo = ProgressPoint.New(a, 111, Film(931), latest.Position, false, latest.At, []);
+        await Dispatch(solo, ProgressPoint.New(b, 111, Film(931), latest.Position, false, latest.At.AddDays(-1), [], true));
+        check(fake.Progress.Count == before + 2, "old history with the same state does not hold back new activity");
+
+        var mine = ProgressPoint.New(a, 112, Film(932), latest.Position, false, latest.At, []) with { Services = 1 };
+        var rival = ProgressPoint.New(b, 112, Film(932), movie.Duration / 4, false, latest.At, []);
+        before = fake.Progress.Count;
+        await Dispatch(mine, rival);
+        check(fake.Progress.Count == before, "a conflict defers the delivery");
+        var decided = ProgressPoint.Decide(a, 113, mine, [mine, rival]);
+        check(decided.Valid() && decided.Delivery.Id == mine.Id && decided.Delivery.At == mine.At && decided.Services == 1,
+            "a decision keeps the chosen event and its permissions");
+        check(ProviderFlow.Mark(store.Read(owner, s => s), frame with { Points = [decided] }, (_, f) => f, _ => true).Points[0].Handled == 1,
+            "the chosen event is reserved before it is sent");
+        await Dispatch(decided);
+        await Dispatch(decided);
+        check(fake.Progress.Count == before + 1 && store.Read(owner, s => s.Providers.Single().Deliveries[mine.Id].State) == "Confirmed",
+            "resolving the conflict sends the chosen event once");
+        await Dispatch(ProgressPoint.Decide(a, 121, old, [old]));
+        await Dispatch(ProgressPoint.Decide(b, 122, solo, [solo]));
+        check(fake.Progress.Count == before + 1, "choosing something already sent or replaced sends nothing");
+        // This server reserved its own event before it knew about the conflict, and the user resolves it on B.
+        var reserved = ProgressPoint.New(account.Node, 116, Film(934), latest.Position, false, latest.At, []) with { Handled = 1, Confirmed = 0 };
+        store.Update(owner, s => { s.Providers.Single().Starts[account.Node] = 0; return true; });
+        await Dispatch(ProgressPoint.Decide(b, 117, reserved, [reserved]));
+        check(fake.Progress.Count == before + 2, "a reservation of this server does not block its own event after a decision");
+        before++;
+        var past = ProgressPoint.New(a, 114, Film(933), latest.Position, false, latest.At, [], true);
+        await Dispatch(ProgressPoint.Decide(a, 115, past, [past]));
+        check(fake.Progress.Count == before + 1, "choosing old history sends nothing");
+        check(!(decided with { Chosen = decided.Chosen! with { Origin = b } }).Valid() && !(mine with { Chosen = decided.Chosen }).Valid(),
+            "a peer cannot attach another event to ordinary activity");
+
         store.Update(owner, s =>
         {
             s.Applied.Clear();
@@ -471,11 +596,13 @@ internal static class ProviderChecks
         public bool RejectNext;
         public bool DenyNext;
         public HttpStatusCode Missing = HttpStatusCode.NotFound;
+        public int Saved = 3;
         public readonly List<long> Sent = [];
         public Action? OnWrite;
         public Action? OnRequest;
         public Exception? Fail;
         public int History;
+        public string? Rows;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var uri = req.RequestUri!;
@@ -497,10 +624,10 @@ internal static class ProviderChecks
                 "api.trakt.tv/users/settings" => """{"user":{"username":"Tester","ids":{"uuid":"42"}}}""",
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Post && body.Contains("watched_at") && body.Contains("900") => Ack("""{"added":{"movies":1,"episodes":0}}"""),
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get && uri.Query.Contains("start_at") =>
-                    JsonSerializer.Serialize(Enumerable.Repeat(new { type = "episode" }, History)),
+                    Rows ?? JsonSerializer.Serialize(Enumerable.Repeat(new { type = "episode" }, History)),
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get => """[{"type":"movie","movie":{"ids":{"tmdb":900}}}]""",
                 "api.trakt.tv/scrobble/pause" => Pause(body),
-                "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":3}}}"""),
+                "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":N}}}""".Replace("N", Saved.ToString())),
                 "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":12,"mediaListEntry":{"progress":2,"status":"CURRENT"}}}}""",
                 "graphql.anilist.co/" when body.Contains("Page") => """{"data":{"Page":{"mediaList":[{"mediaId":321,"progress":3,"score":8.5,"media":{"format":"TV"}}]}}}""",
                 "graphql.anilist.co/" when body.Contains("Viewer") => """{"data":{"Viewer":{"id":123,"name":"Tester"}}}""",

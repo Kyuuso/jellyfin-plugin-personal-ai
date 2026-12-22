@@ -200,16 +200,24 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
             var start = Uri.EscapeDataString(point.At.UtcDateTime.AddSeconds(-2).ToString("O"));
             var path = point.Played ? "history?limit=100&start_at=" + start : "playback/" + type + "s?limit=100";
             var history = await Call(Trakt + "sync/" + path, token, null, ct);
+            var doubtful = false;
             foreach (var row in history.EnumerateArray())
             {
                 if (!row.TryGetProperty(type, out var item)) continue;
                 var found = Ids(item);
-                if (!media.SameTitle(media with { Ids = found, Series = null })) continue;
-                if (point.Played ? (row.GetProperty("watched_at").GetDateTimeOffset() - point.At).Duration().TotalSeconds < 2
-                    : Math.Abs(row.GetProperty("progress").GetDouble() - percent) < 0.1) return "Confirmed";
+                if (point.Played)
+                {
+                    if ((row.GetProperty("watched_at").GetDateTimeOffset() - point.At).Duration().TotalSeconds >= 2) continue;
+                    // Trakt accepts a title by any of its IDs. The others may differ from the ones stored here.
+                    var shared = found.Where(k => media.Ids.ContainsKey(k.Key)).ToArray();
+                    if (shared.Any(k => media.Ids[k.Key] == k.Value)) return "Confirmed";
+                    doubtful |= shared.Length == 0;
+                }
+                else if (media.SameTitle(media with { Ids = found, Series = null }) &&
+                    Math.Abs(row.GetProperty("progress").GetDouble() - percent) < 0.1) return "Confirmed";
             }
             // Only a complete history page proves an absence. A pause disappears once the title is finished.
-            return point.Played && history.GetArrayLength() < 100 ? "Missing" : "Uncertain";
+            return point.Played && !doubtful && history.GetArrayLength() < 100 ? "Missing" : "Uncertain";
         }
         if (!point.Played)
         {

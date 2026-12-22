@@ -100,12 +100,16 @@ public sealed partial class PersonalAIController
             var catalog = new ImportCatalog(library, userData, database, owner);
             var items = catalog.Visible(rows.Select(r => r.Id).ToArray());
             var kept = 0;
+            ImportRow[] hidden = [];
             if (recovering)
             {
+                // Titles in a library this account cannot open now can still be undone later.
+                hidden = rows.Where(r => !items.ContainsKey(r.Id) && library.GetItemById(r.Id) is { } item
+                    && ImportCatalog.SameItem(r, item) && catalog.Transition(r, item, true, false, false)).ToArray();
                 // An interrupted batch must always be closable. Leave alone the titles deleted or changed since then.
                 var open = rows.Where(r => items.TryGetValue(r.Id, out var item) && ImportCatalog.SameItem(r, item)
                     && catalog.Transition(r, item, true, false, true)).ToArray();
-                kept = rows.Length - open.Length;
+                kept = rows.Length - open.Length - hidden.Length;
                 rows = open;
             }
             if (rows.Any(r => !items.TryGetValue(r.Id, out var item) || !ImportCatalog.SameItem(r, item)))
@@ -117,7 +121,7 @@ public sealed partial class PersonalAIController
                     library.GetCollectionFolders(i).Any(folder => provider.Exclude.Contains(folder.Id)))) return Conflict();
             }
             if (action == "Preview")
-                return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped, Kept = kept,
+                return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped, Kept = kept, Hidden = hidden.Length,
                     Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Before.ChangesFrom(r.After),
                         After = r.After.ChangesFrom(r.Before) }).ToArray() });
 
@@ -147,8 +151,11 @@ public sealed partial class PersonalAIController
                 if (row.Before.Played != row.After.Played)
                     sync.RecordImport(owner.Id, row.Id, undo ? row.Before : row.After);
             }
-            imports.Save(owner.Id, batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
-            return undo ? Ok(new { Kept = kept }) : NoContent();
+            // What could not be reached stays as an applied import, which can be undone or deleted.
+            imports.Save(owner.Id, hidden.Length > 0
+                ? batch with { Rows = hidden, Attempted = hidden.Length, Status = "Applied", Reviewed = DateTimeOffset.UtcNow }
+                : batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
+            return undo ? Ok(new { Kept = kept, Hidden = hidden.Length }) : NoContent();
         }
     }
 }

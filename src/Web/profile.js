@@ -820,8 +820,10 @@
                     if (state === 'Undone') return;
                     const label = pending ? 'Confirmar cambios' : 'Deshacer cambios';
                     const kept = t(preview, 'Kept');
+                    const hidden = t(preview, 'Hidden');
                     if (interrupted) line(details, 'small', 'Se restaurarán los cambios que llegaron a aplicarse.' +
-                        (kept ? ' Se dejarán como están ' + kept + ' títulos eliminados o modificados después.' : ''));
+                        (kept ? ' Se dejarán como están ' + kept + ' títulos eliminados o modificados después.' : '') +
+                        (hidden ? ' Ahora no tienes acceso a ' + hidden + ' títulos. Seguirán en el historial para deshacerlos más adelante.' : ''));
                     button(details, label, async () => {
                         if (!confirm('¿' + label + ' de ' + t(batch, 'Agent') + ' en tu cuenta?')) return;
                         await imports('POST', path + (pending ? '/Confirm' : '/Undo'));
@@ -867,7 +869,7 @@
                 row.append(name, info, revoke);
                 list.append(row);
             }
-            await refreshImports();
+            await refreshImports().catch(report);
             await refreshRequests().catch(report);
             await refreshSync();
         }

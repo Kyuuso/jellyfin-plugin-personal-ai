@@ -19,6 +19,7 @@ async function run() {
     let issued;
     let seerr = true;
     let ticket = 'Pending';
+    let importsFail = false;
     let quotaFull = true;
     let elsewhere = false;
     let approved = false;
@@ -62,8 +63,11 @@ async function run() {
         else if (path === 'POST Keys') {
             issued = JSON.parse(opts.body);
             body = { Key: 'fixture' };
-        } else if (path === 'GET Imports') body = [{ ...batch, Status: status }];
-        else if (path === 'GET Imports/123') body = { ...batch, Status: status,
+        } else if (path === 'GET Imports') {
+            if (importsFail) return { ok: false, status: 500, text: async () => '', json: async () => ({}) };
+            body = [{ ...batch, Status: status }];
+        }
+        else if (path === 'GET Imports/123') body = { ...batch, Status: status, Hidden: status === 'Undoing' ? 3 : 0,
             Rows: [{ Title: 'Example', Type: 'Movie', Before: before, After: after }] };
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
@@ -206,6 +210,21 @@ async function run() {
     await click('Ver cambios');
     await click('Deshacer cambios');
     assert.equal(status, 'Undone');
+    status = 'Undoing';
+    panel.querySelector('.ai-reload').click(); await tick();
+    await click('Ver cambios');
+    assert.match(panel.textContent, /no tienes acceso a 3 títulos/);
+    status = 'Undone';
+    panel.querySelector('.ai-reload').click(); await tick();
+    importsFail = true;
+    panel.open = false;
+    await tick();
+    panel.open = true;
+    await tick();
+    await tick();
+    assert.ok(panel.querySelector('.sync-panel').textContent.includes('Sincronización entre cuentas'), 'a failed import list must not hide sync');
+    importsFail = false;
+    panel.querySelector('.ai-reload').click(); await tick();
     assert.ok(panel.textContent.includes('Trakt') && panel.textContent.includes('AniList'));
     await click('Conectar MyAnimeList');
     const mal = panel.querySelector('a[href^="https://myanimelist.net/"]').parentNode.querySelector('input');

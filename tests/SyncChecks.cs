@@ -193,6 +193,10 @@ internal static class SyncChecks
         var heard = ProgressPoint.New(a, ++before.Revision, movie, 300, false, t, []);
         check(caught && ProgressPoint.Heads([witness.Applied.Values.Single(), heard]).Single().Id == heard.Id,
             "a restored server continues from the counter the others know");
+        var quick = new CompatAccount { Revision = 30 };
+        witness.Applied[Guid.NewGuid()] = ProgressPoint.New(quick.Node, 50, movie, 100, false, t, []);
+        check(witness.Highest(quick.Node) == 50 && ProgressPoint.Advance(quick.Revision, 50) == 50 &&
+            ProgressPoint.Advance(50, 30) == 50 && ProgressPoint.Advance(50, 10_000_051) == 50, "Quick Connect counters follow the same rule");
         check(!before.CatchUp(40) && !before.CatchUp(before.Revision + 10_000_001) && !before.CatchUp(-1) && before.Revision == 51,
             "a peer cannot lower the counter or push it too far");
         check(!new SyncPeer("A", "https://x@y/", secret).Valid(), "no credentials in peer URLs");
@@ -262,9 +266,17 @@ internal static class SyncChecks
             Save(bc with { Secret = ab.Secret.TrimEnd('=').Replace('/', '_').Replace('+', '-') });
             check(!SyncConfig.Load(directory.FullName).Enabled, "base64 aliases must not allow shared pair keys");
             File.WriteAllText(file,"{");
-            check(!SyncConfig.Load(directory.FullName).Enabled,"invalid configuration disables only sync");
-            Save(bc);
+            check(SyncConfig.Load(directory.FullName) is { Enabled: false, Broken: true },"invalid configuration disables only sync");
             var folder = Directory.CreateDirectory(Path.Combine(directory.FullName,"sync"));
+            var known = Path.Combine(folder.FullName, c.ToString("N") + ".json");
+            File.WriteAllText(known, "{}");
+            var blind = new SyncStore(directory.FullName);
+            check(blind.Unavailable(c) && !blind.Unavailable(a), "an unreadable configuration does not pass for an account without links");
+            File.WriteAllText(file, "{\"Enabled\":false}");
+            check(SyncConfig.Load(directory.FullName) is { Enabled: false, Broken: false } && !new SyncStore(directory.FullName).Unavailable(c),
+                "turning sync off is not an error");
+            File.Delete(known);
+            Save(bc);
             var damaged = Path.Combine(folder.FullName, a.ToString("N") + ".json");
             File.WriteAllText(damaged,"{");
             var store = new SyncStore(directory.FullName);

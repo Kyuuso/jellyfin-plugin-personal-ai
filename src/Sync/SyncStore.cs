@@ -24,10 +24,12 @@ internal sealed class SyncStore
     {
         _folder = Path.Combine(folder, "sync");
         Config = SyncConfig.Load(folder);
-        if (!Config.Enabled || !Directory.Exists(_folder)) return;
+        if (!(Config.Enabled || Config.Broken) || !Directory.Exists(_folder)) return;
         foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
+            // Without the configuration, the links of these accounts are unknown.
+            if (Config.Broken) { _unavailable.Add(id); continue; }
             try
             {
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));

@@ -79,6 +79,7 @@ Invoke-LabPhase check_revoked
 Invoke-LabPhase clear_prepare
 Invoke-OfflinePhase b clear_offline -Restart
 Invoke-LabPhase clear_back
+Invoke-LabPhase versions
 Invoke-LabPhase backup
 python -I tests/lab_damage.py save
 if ($LASTEXITCODE -ne 0) { throw 'Could not save the lab account' }

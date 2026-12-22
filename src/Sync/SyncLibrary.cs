@@ -8,6 +8,7 @@ using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -33,6 +34,29 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var key = new MediaKey(ep == null ? "Movie" : "Episode", ids, showIds, ep?.ParentIndexNumber,
             ep?.IndexNumber, item.RunTimeTicks.Value, MediaKey.EditionOf(item.Path));
         return key.Keys().Any() ? key : null;
+    }
+
+    // Jellyfin can group several files of one title as versions, each with its own progress.
+    // Sync treats them as one title, the main version. Different cuts do not share progress.
+    private BaseItem? Main(BaseItem item) => item is not Video { PrimaryVersionId: { } id } ? item
+        : library.GetItemById(id) is { } main && SameCut(main, item) ? main : null;
+
+    private static bool SameCut(BaseItem a, BaseItem b) => MediaKey.SameCut(MediaKey.EditionOf(a.Path), a.RunTimeTicks ?? 0,
+        MediaKey.EditionOf(b.Path), b.RunTimeTicks ?? 0);
+
+    // Like Jellyfin, show the progress of the version played last, unless the main one already holds the known state.
+    private Dictionary<Guid, UserItemData> Shown(User user, SyncAccount account, BaseItem[] items, Dictionary<Guid, UserItemData> own)
+    {
+        var shown = new Dictionary<Guid, UserItemData>(own);
+        var versions = data.GetResumeUserDataBatch(items, user);
+        foreach (var item in items)
+        {
+            if (!versions.TryGetValue(item.Id, out var last) || last.VersionId == item.Id || !own.TryGetValue(item.Id, out var state)) continue;
+            var known = account.Applied.GetValueOrDefault(item.Id) ?? account.Local.GetValueOrDefault(item.Id);
+            if (known != null && Same(known, state)) continue;
+            if (library.GetItemById(last.VersionId) is { } file && SameCut(item, file)) shown[item.Id] = last.UserData;
+        }
+        return shown;
     }
 
     private static bool Same(ProgressPoint p, UserItemData d) =>
@@ -70,10 +94,13 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             or UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData)) return;
         if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
             || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
-        if (Owner(args.UserId) is not { } user || !args.Item.IsVisibleStandalone(user)) return;
+        if (Owner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
+        // Rating a version that was never played must not clear the progress of another one.
+        if (args is { SaveReason: UserDataSaveReason.UpdateUserData, UserData: { Played: false, PlaybackPositionTicks: 0 } }
+            && data.GetResumeUserData(user, item) != null) return;
         if (args.SaveReason == UserDataSaveReason.PlaybackProgress)
-            store.Progress(user.Id, account => Track(account, args.Item, args.UserData, false));
-        else store.Update(user.Id, account => Track(account, args.Item, args.UserData, false,
+            store.Progress(user.Id, account => Track(account, item, args.UserData, false));
+        else store.Update(user.Id, account => Track(account, item, args.UserData, false,
             args.SaveReason is UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData));
     }
 
@@ -147,11 +174,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             {
                 Recursive = true, IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
                 IsPlayed = played ? true : null, IsResumable = played ? null : true,
-                IsVirtualItem = false, CollapseBoxSetItems = false, EnableTotalRecordCount = false
+                IsVirtualItem = false, CollapseBoxSetItems = false, EnableTotalRecordCount = false, IncludeOwnedItems = true
             });
-            foreach (var item in result.Items) history[item.Id] = item;
+            // Owned items are the other versions of a title, and also its extras and further parts.
+            foreach (var item in result.Items)
+                if ((item.OwnerId == Guid.Empty || item is Video { PrimaryVersionId: not null }) && Main(item) is { } main) history[main.Id] = main;
         }
-        var values = data.GetUserDataBatch(history.Values.ToArray(), user);
+        var titles = history.Values.ToArray();
+        var values = Shown(user, preview ?? store.Read(user.Id, a => a), titles, data.GetUserDataBatch(titles, user));
         Guid Fill(SyncAccount account)
         {
             foreach (var item in history.Values)
@@ -181,11 +211,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         using var db = database.CreateDbContext();
         var values = points.SelectMany(p => p.Media.Ids.Values.Concat(p.Media.Series?.Values.AsEnumerable() ?? []))
             .Distinct().ToArray();
-        var ids = db.Set<BaseItemProvider>().AsNoTracking().Where(p => values.Contains(p.ProviderValue))
+        // A long history has more values than SQLite accepts as separate parameters.
+        var ids = db.Set<BaseItemProvider>().AsNoTracking().WhereOneOrMany(values, p => p.ProviderValue)
             .Select(p => p.ItemId).Distinct().ToArray();
         if (points.Any(p => p.Media.Kind == "Episode"))
         {
-            var episodes = db.Set<BaseItemEntity>().AsNoTracking().Where(e => e.SeriesId != null && ids.Contains(e.SeriesId.Value))
+            var episodes = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(ids.Select(i => (Guid?)i).ToArray(), e => e.SeriesId)
                 .Select(e => e.Id).ToArray();
             ids = ids.Union(episodes).ToArray();
         }
@@ -193,7 +224,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     }
 
     private bool Playing(Guid user, Guid id) =>
-        sessions.Sessions.Any(s => s.ContainsUser(user) && s.NowPlayingItem?.Id == id);
+        sessions.Sessions.Any(s => s.ContainsUser(user) && s.NowPlayingItem is { } now
+            && (now.Id == id || (library.GetItemById(now.Id) is Video { PrimaryVersionId: { } main } && main == id)));
 
     private static LocalPlayback Playback(UserItemData state) =>
         new(state.Played, state.PlaybackPositionTicks, state.LastPlayedDate);
@@ -215,6 +247,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             LastPlayedDate = point.ValidClear() || point.At == DateTimeOffset.UnixEpoch ? state.LastPlayedDate : point.At.UtcDateTime
         };
         data.SaveUserData(user, item, updated, UserDataSaveReason.Import, CancellationToken.None);
+        // Like Jellyfin, finishing or clearing a title applies to all its versions. Otherwise an old one would still ask to resume.
+        if ((point.Played || point.ValidClear()) && item is Video video && data.GetResumeUserData(user, item) != null)
+            foreach (var version in video.GetAllVersions())
+                if (version.Id != item.Id && SameCut(item, version) && data.GetUserData(user, version) is { } old && !Same(point, old))
+                    data.SaveUserData(user, version, new UpdateUserItemDataDto { Played = point.Played, PlaybackPositionTicks = 0 },
+                        UserDataSaveReason.Import);
         return true;
     }
 
@@ -245,7 +283,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             if (!groups.TryGetValue(id, out var list)) groups[id] = list = [];
             list.Add(point);
         }
-        var states = data.GetUserDataBatch(groups.Keys.Select(id => items[id]).ToArray(), user);
+        var titles = groups.Keys.Select(id => items[id]).ToArray();
+        var own = data.GetUserDataBatch(titles, user);
+        var states = Shown(user, account, titles, own);
         foreach (var (id, candidates) in groups)
         {
             var current = account.Applied.GetValueOrDefault(id) ?? account.Local.GetValueOrDefault(id);
@@ -270,7 +310,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 var target = library.GetItemById(id);
                 if (target == null || Describe(target) is not { } media || !media.Compatible(head.Media))
                     pending.Add(head);
-                else writes.Add((target, head, Playback(state)));
+                else writes.Add((target, head, Playback(own[id])));
             }
         }
         var digest = !preview ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
@@ -319,8 +359,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             .FirstOrDefault(c => c.Item == item && c.Version == version);
         if (conflict == null || library.GetItemById(item) is not { } title || !title.IsVisibleStandalone(user)
             || Describe(title) is not { } media || Playing(user.Id, item)) return false;
-        var state = data.GetUserDataBatch([title], user)[item];
-        if (conflict.Local != null && Playback(state) != conflict.Local) return false;
+        var own = data.GetUserDataBatch([title], user);
+        var state = own[item];
+        if (conflict.Local != null && Playback(Shown(user, snapshot, [title], own)[item]) != conflict.Local) return false;
         return store.Update(user.Id, account =>
         {
             if (choice == Guid.Empty && conflict.Local != null)

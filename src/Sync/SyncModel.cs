@@ -25,19 +25,23 @@ internal sealed record SyncPeer(string Name, string Url, string Secret)
 internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null, ProviderOptions? Providers = null,
     CompatServer[]? Jellyfin = null)
 {
+    // The file exists but cannot be used. Links may be configured in it, which is not the same as having none.
+    internal bool Broken { get; private init; }
+
     internal static SyncConfig Load(string folder)
     {
         var path = Path.Combine(folder, "sync.json");
         if (!File.Exists(path)) return new();
         SyncConfig? config;
         try { config = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(path)); }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return new(); }
-        if (config is not { Enabled: true, Peers.Length: <= 16 } || (config.Peers.Length == 0 && config.Providers == null && config.Jellyfin is not { Length: > 0 })
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return new() { Broken = true }; }
+        if (config is { Enabled: false }) return new();
+        if (config is not { Peers.Length: <= 16 } || (config.Peers.Length == 0 && config.Providers == null && config.Jellyfin is not { Length: > 0 })
             || !SyncPeer.ValidName(config.Name)
             || config.Peers.Any(p => p == null || !p.Valid() || p.Name == config.Name)
             || !CompatServer.Valid(config)
             || config.Peers.DistinctBy(p => p.Name).Count() != config.Peers.Length
-            || config.Peers.DistinctBy(p => Convert.ToBase64String(p.Key())).Count() != config.Peers.Length) return new();
+            || config.Peers.DistinctBy(p => Convert.ToBase64String(p.Key())).Count() != config.Peers.Length) return new() { Broken = true };
         return config;
     }
 }
@@ -67,9 +71,11 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
             && Episode == other.Episode && Agree(Series, other.Series);
     }
 
-    internal bool Compatible(MediaKey other) => SameTitle(other) && Edition == other.Edition
-        && Duration > 0 && other.Duration > 0
-        && Math.Abs(Duration - other.Duration) <= Math.Min(TimeSpan.TicksPerMinute, Math.Min(Duration, other.Duration) / 200);
+    internal bool Compatible(MediaKey other) => SameTitle(other) && SameCut(Edition, Duration, other.Edition, other.Duration);
+
+    internal static bool SameCut(string edition, long duration, string otherEdition, long otherDuration) =>
+        edition == otherEdition && duration > 0 && otherDuration > 0
+        && Math.Abs(duration - otherDuration) <= Math.Min(TimeSpan.TicksPerMinute, Math.Min(duration, otherDuration) / 200);
 
     internal IEnumerable<string> Keys()
     {
@@ -79,11 +85,15 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
     }
 }
 
+internal sealed record ChosenEvent(Guid Id, Guid Origin, long Sequence, DateTimeOffset At);
 internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaKey Media, long Position,
     bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false,
     bool MayForward = true, Guid? DecisionOrigin = null, int Services = 7, int Handled = 0, int Confirmed = 0,
-    int ClearedCategory = 0)
+    int ClearedCategory = 0, ChosenEvent? Chosen = null)
 {
+    // Services receive the event the user chose, not the decision. Its own identity keeps its receipts valid.
+    internal ProgressPoint Delivery => Chosen is not { } c ? this :
+        this with { Id = c.Id, Origin = c.Origin, Sequence = c.Sequence, At = c.At, DecisionOrigin = null, Chosen = null };
     internal int Category => ClearedCategory != 0 ? ClearedCategory : (Media.Kind == "Movie" ? 1 : 4) * (Played ? 1 : 2);
     internal bool ValidClear() => !Historical && !Played && Position == 0 &&
         (Media.Kind == "Movie" ? ClearedCategory is 1 or 2 : ClearedCategory is 4 or 8);
@@ -93,7 +103,14 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     internal static ProgressPoint Decide(Guid node, long revision, ProgressPoint selected, ProgressPoint[] choices) =>
         New(node, revision, selected.Media, selected.Position, selected.Played, DateTimeOffset.UtcNow, choices,
             selected.Historical) with { DecisionOrigin = selected.DecisionOrigin ?? selected.Origin,
-                MayForward = selected.MayForward, ClearedCategory = selected.ClearedCategory };
+                MayForward = selected.MayForward, ClearedCategory = selected.ClearedCategory,
+                Services = selected.Services, Handled = selected.Handled, Confirmed = selected.Confirmed,
+                Chosen = selected.DecisionOrigin != null ? selected.Chosen : selected.Historical ? null
+                    : new(selected.Id, selected.Origin, selected.Sequence, selected.At) };
+
+    // After restoring a backup, a counter continues from the value the others know.
+    internal static long Advance(long own, long seen) =>
+        seen > own && seen <= MaxRevision && seen - own <= 10_000_000 ? seen : own;
     internal static ProgressPoint New(Guid origin, long sequence, MediaKey media, long position, bool played,
         DateTimeOffset at, IEnumerable<ProgressPoint> parents, bool historical = false)
     {
@@ -110,6 +127,8 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     internal bool Valid() => Id != Guid.Empty && Origin != Guid.Empty && Sequence > 0 && Clock is { Count: <= 64 }
         && Clock.GetValueOrDefault(Origin) == Sequence && At <= DateTimeOffset.UtcNow.AddMinutes(10)
         && Clock.All(pair => pair.Key != Guid.Empty && pair.Value is > 0 and <= MaxRevision)
+        && (Chosen == null || (Chosen.Id != Guid.Empty && Chosen.Origin == DecisionOrigin && !Historical
+            && Chosen.Sequence is > 0 and <= MaxRevision && Chosen.At <= DateTimeOffset.UtcNow.AddMinutes(10)))
         && Services is >= 0 and <= 7 && (Handled & ~Services) == 0 && (Confirmed & ~Handled) == 0
         && Media is { Kind: "Movie" or "Episode", Ids.Count: <= 6, Duration: > 0, Edition.Length: <= 128 }
         && (Media.Ids.Count == 0 || Recommendations.ExternalIds(Media.Ids)?.Count == Media.Ids.Count)
@@ -215,10 +234,9 @@ internal sealed record SyncAccount
             .Append(0).Max();
     internal bool CatchUp(long seen)
     {
-        // The same limit as for clocks received inside an event.
-        if (seen <= Revision || seen > ProgressPoint.MaxRevision || seen - Revision > 10_000_000) return false;
-        Revision = seen;
-        return true;
+        var before = Revision;
+        Revision = ProgressPoint.Advance(Revision, seen);
+        return Revision != before;
     }
     // After the last Jellyfin connection closes, remote state becomes a plain local baseline.
     internal void ForgetRemote()
@@ -282,7 +300,8 @@ internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTi
 internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
     string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false,
     int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false,
-    AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null);
+    AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null,
+    Guid[]? Sessions = null);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
     bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null,

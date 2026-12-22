@@ -78,6 +78,14 @@ for s in 'abcd':
         shutil.copy(w/'movie.mp4', directory/'Synthetic (2026) [tmdbid-67890].mp4')
         (directory/'movie.nfo').write_text('<movie><title>Synthetic</title><year>2026</year>'
             '<uniqueid type="tmdb" default="true">67890</uniqueid><tmdbid>67890</tmdbid></movie>')
+    if s in 'acd':
+        # A groups two files of one film as versions. C and D have a single file.
+        grouped = d/'media/Versions (2026) [tmdbid-87001]'
+        grouped.mkdir()
+        for cut in ([' - 1080p', ' - 2160p'] if s == 'a' else ['']):
+            shutil.copy(w/'movie.mp4', grouped/f'Versions (2026) [tmdbid-87001]{cut}.mp4')
+        (grouped/'movie.nfo').write_text('<movie><title>Versions</title><year>2026</year>'
+            '<uniqueid type="tmdb" default="true">87001</uniqueid><tmdbid>87001</tmdbid></movie>')
     certificate(d/'tls', s, [f'{s}.pai.test'])
     (d/'tls/nginx.conf').write_text('''
 events {}

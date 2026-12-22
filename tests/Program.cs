@@ -118,6 +118,11 @@ try
         Attempted = 1, Reviewed = DateTimeOffset.UtcNow };
     journal.Save(user, lateApproval);
     Check(journal.List(user).Any(b => b.Id == lateApproval.Id), "retention follows confirmation, not original request");
+    var broken = Path.Combine(journalPath, user.ToString("N"), Guid.NewGuid().ToString("N") + ".json");
+    var readable = journal.List(user).Length;
+    File.WriteAllText(broken, "{");
+    Check(readable > 0 && journal.List(user).Length == readable && File.Exists(broken), "a damaged import does not hide the others");
+    File.Delete(broken);
     Check(interrupted.FailedAt(0) is { Status: "Pending", Attempted: 0 }, "first item failed before writing");
     var partial = (interrupted with { Attempted = 2, Rows = [draft.Rows[0], draft.Rows[0] with { Id = Guid.NewGuid() }] })
         .FailedAt(1);

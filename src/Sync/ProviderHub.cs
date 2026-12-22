@@ -198,25 +198,22 @@ internal sealed class ProviderHub : IDisposable
         {
             var snapshot = _store.Read(owner, a => a);
             if (snapshot.PolicyRevision != revision) return;
-            SyncFrame? candidates = null;
+            ProgressPoint[][]? titles = null;
             foreach (var p in snapshot.Providers)
             {
                 var now = DateTimeOffset.UtcNow;
                 if (p.Mask == 0 || !Ready(p.Provider) || p.RetryAfter > now ||
                     (!manual && (p.Minutes == 0 || p.Next > now))) continue;
-                var filtered = restrict(new(Exclude: p.Exclude), candidates ??= ProviderFlow.Candidates(snapshot, frame));
-                var previous = snapshot.PastDeliveries.GetValueOrDefault(p.Provider);
-                var jobs = filtered.Points.Where(q => previous?.Covers(q) != true && p.Allowed(snapshot.Node, q) &&
-                    (!p.Deliveries.TryGetValue(q.Id, out var state) ||
-                    (state.State == "Retry" && state.At.AddMinutes(15) <= now) ||
-                    (state.State == "Uncertain" && state.Checks < 3 && state.At.AddMinutes(10) <= now)))
-                    .DistinctBy(q => q.Id).OrderBy(q => q.Sequence).ThenBy(q => q.Origin).Take(BatchSize).ToArray();
+                var eligible = ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame));
+                var jobs = ProviderFlow.Queue(p, restrict(new(Exclude: p.Exclude), eligible).Points, now, BatchSize);
                 if (jobs.Length == 0) continue;
+                string? held = null;
                 try
                 {
                     var token = await Token(owner, p, ct);
                     foreach (var point in jobs)
                     {
+                        if (ProviderFlow.Title(p.Provider, point) == held) continue;
                         // Wait before the claim. Shutting down here must not leave an uncertain delivery.
                         if (p.Provider == 1 && point != jobs[0]) await Task.Delay(TraktPause, ct);
                         ct.ThrowIfCancellationRequested();
@@ -259,10 +256,11 @@ internal sealed class ProviderHub : IDisposable
                             current.Finish(point.Id, result, DateTimeOffset.UtcNow);
                             current.Error = result != "Retry" ? null : denied ? "Vuelve a autorizar la cuenta."
                                 : "Envío aplazado. Se reintentará en 15 minutos.";
-                            if (result == "Retry") current.RetryAfter = now.AddMinutes(15);
+                            if (result == "Retry") current.Next = current.RetryAfter = now.AddMinutes(15);
                             return true;
                         });
                         if (result == "Retry") break;
+                        if (result == "Uncertain") held = ProviderFlow.Title(p.Provider, point);
                     }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)

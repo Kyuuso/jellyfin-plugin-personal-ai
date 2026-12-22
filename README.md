@@ -84,7 +84,7 @@ El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, 
 
 Las propuestas pendientes caducan a los siete días y se retiran al revocar la clave. El historial conserva hasta 30 lotes terminados por cuenta, ordenados por fecha de revisión. Protege `DataPath/personal-ai/imports` y sus copias de seguridad. Allí se guardan referencias a títulos, la procedencia y los valores necesarios para revisar o deshacer las operaciones.
 
-Antes de confirmar y deshacer se revisan de nuevo el acceso, la identidad de cada título y los campos que van a cambiar. Si hay un conflicto (409), revisa los datos actuales. Jellyfin escribe por título. Si se interrumpe el proceso, abre el registro y usa **Deshacer cambios** para recuperar los elementos afectados. Los cambios posteriores en otros campos se conservan.
+Antes de confirmar y deshacer se revisan de nuevo el acceso, la identidad de cada título y los campos que van a cambiar. Si hay un conflicto (409), revisa los datos actuales. Jellyfin escribe por título. Si se interrumpe el proceso, abre el registro y usa **Deshacer cambios** para recuperar los elementos afectados. Si en ese momento no tienes acceso a algún título, sigue en el historial para deshacerlo más adelante. Los cambios posteriores en otros campos se conservan.
 
 ## Consultas de lectura
 

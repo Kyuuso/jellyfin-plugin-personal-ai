@@ -149,6 +149,10 @@ class Mock(http.server.BaseHTTPRequestHandler):
             with Path('/tmp/writes').open('a') as log:
                 print(body['progress'],file=log)
             return self.send(dict(action='pause',progress=body['progress']))
+        if self.path == '/sync/history' and body.get('movies'):
+            with Path('/tmp/history').open('a') as log:
+                print(body['movies'][0]['ids']['tmdb'],file=log)
+            return self.send(dict(added=dict(movies=1,episodes=0)))
         return self.send({},404)
 
 

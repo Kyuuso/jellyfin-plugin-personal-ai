@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -124,9 +125,32 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
+    private const int MaxClear = 64 * 1024 * 1024;
+
+    private static byte[] Pack(byte[] json)
+    {
+        if (json.Length > MaxClear) throw new InvalidOperationException("Sync message too large.");
+        using var packed = new MemoryStream();
+        using (var stream = new BrotliStream(packed, CompressionLevel.Fastest, leaveOpen: true)) stream.Write(json);
+        CryptographicOperations.ZeroMemory(json);
+        return packed.ToArray();
+    }
+
+    private static ReadOnlySpan<byte> Unpack(byte[] packed, int limit)
+    {
+        using var stream = new BrotliStream(new MemoryStream(packed), CompressionMode.Decompress);
+        using var json = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        // Stop at the limit. A small message can expand to a very large one.
+        for (int read; (read = stream.Read(buffer)) > 0; json.Write(buffer, 0, read))
+            if (json.Length + read > limit) throw new InvalidDataException();
+        return json.GetBuffer().AsSpan(0, (int)json.Length);
+    }
+
     private PeerPacket Seal<T>(string operation, Guid session, byte[]? request, T value)
     {
-        var clear = JsonSerializer.SerializeToUtf8Bytes(value);
+        // A long history repeats the same names and identifiers. Compressed, it fits within the limit.
+        var clear = Pack(JsonSerializer.SerializeToUtf8Bytes(value));
         try
         {
             if (clear.Length > MaxBody) throw new InvalidOperationException("Sync message too large.");
@@ -146,10 +170,10 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
         {
             using var cipher = Cipher(session, operation, false, request != null);
             cipher.Decrypt(packet.Nonce, packet.Data, packet.Tag, clear, request);
-            return JsonSerializer.Deserialize<T>(clear);
+            return JsonSerializer.Deserialize<T>(Unpack(clear, request == null && !Large(operation) ? 64 * 1024 : MaxClear));
         }
         catch (AuthenticationTagMismatchException) { return null; }
-        catch (JsonException) { return null; }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException) { return null; }
         finally { CryptographicOperations.ZeroMemory(clear); }
     }
 }

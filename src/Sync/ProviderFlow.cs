@@ -92,14 +92,34 @@ internal sealed class ProviderAccount : DeliveryLog
 
 internal static class ProviderFlow
 {
-    // The write certainly did not happen: there was no connection, or the service was not taking requests.
+    // The write certainly did not happen: there was no connection, or the service refused the request.
     // Any other failure may hide a write that did arrive.
-    internal static bool NotSent(HttpRequestException ex) => ex.StatusCode == HttpStatusCode.ServiceUnavailable ||
+    internal static bool NotSent(HttpRequestException ex) =>
+        ex.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.Forbidden ||
         ex.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
             or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError;
 
     internal static bool Transient(Exception ex) => ex is TaskCanceledException or HttpRequestException
-        { StatusCode: null or HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError };
+        { StatusCode: null or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests
+            or >= HttpStatusCode.InternalServerError };
+
+    // AniList and MyAnimeList count episodes and only accept the next one. Trakt records each title on its own.
+    internal static string Title(int provider, ProgressPoint point) =>
+        (provider == 1 ? null : point.Media.Series?.GetValueOrDefault(provider == 2 ? "AniList" : "Mal")) ?? point.Id.ToString("N");
+
+    internal static ProgressPoint[] Queue(ProviderAccount account, IEnumerable<ProgressPoint> points, DateTimeOffset now, int size)
+    {
+        DeliveryState? State(ProgressPoint p) => account.Deliveries.GetValueOrDefault(p.Id);
+        bool Due(ProgressPoint p) => State(p) is not { } s || s.At.AddMinutes(s.State == "Retry" ? 15 : 10) <= now;
+        // An episode waits for the earlier ones of its series. Sent before them, it would be skipped for good.
+        // Titles that already failed go last, so one that always fails cannot hold back the others.
+        return points.DistinctBy(p => p.Id).Where(p => State(p) is null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 })
+            .GroupBy(p => Title(account.Provider, p))
+            .Select(g => g.OrderBy(p => p.Media.Episode).ThenBy(p => p.Sequence).TakeWhile(Due).ToArray())
+            .Where(g => g.Length > 0)
+            .OrderBy(g => State(g[0])?.At ?? DateTimeOffset.MinValue).ThenBy(g => g[0].Sequence).ThenBy(g => g[0].Origin)
+            .SelectMany(g => g).Take(size).ToArray();
+    }
 
     // An origin missing at authorization (or from a pre-revision account file) needs a
     // baseline before we can distinguish new activity from its existing history.
@@ -113,16 +133,17 @@ internal static class ProviderFlow
 
     // Resolve the complete title before filtering permissions or receipts. Stored
     // decisions can supersede an event, but only the frame can authorize a write.
-    internal static SyncFrame Candidates(SyncAccount account, SyncFrame frame)
+    // Independent changes can reach the same state without a conflict, so a title may have several final events.
+    internal static ProgressPoint[][] Candidates(SyncAccount account, SyncFrame frame)
     {
-        if (frame.Points.Length == 0) return frame;
+        if (frame.Points.Length == 0) return [];
         var blocked = account.Conflicts.SelectMany(c => c.Options).SelectMany(p => p.Media.Keys()).ToHashSet();
         var index = frame.Points.Concat(account.Local.Values).Concat(account.Applied.Values)
             .DistinctBy(p => p.Id).SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
         var visible = frame.Points.Select(p => p.Id).ToHashSet();
         var seen = new HashSet<Guid>();
         var visited = new HashSet<string>();
-        var winners = new List<ProgressPoint>();
+        var winners = new List<ProgressPoint[]>();
         foreach (var point in frame.Points)
         {
             if (!seen.Add(point.Id)) continue;
@@ -141,10 +162,24 @@ internal static class ProviderFlow
                         group.Add(match);
                     }
                 }
-            if (!ambiguous && ProgressPoint.Heads(group) is [var head] && visible.Contains(head.Id))
-                winners.Add(head);
+            if (ambiguous) continue;
+            var heads = ProgressPoint.Heads(group);
+            if (ProgressPoint.Agreed(heads) != null)
+                // A decision can bring back an event of this server with its own earlier reservation.
+                winners.Add(heads.Where(h => visible.Contains(h.Id)).Select(h =>
+                    h.Chosen?.Origin == account.Node ? h.Delivery with { Handled = 0, Confirmed = 0 } : h.Delivery).ToArray());
         }
-        return frame with { Points = winners.ToArray() };
+        return winners.ToArray();
+    }
+
+    // One delivery per title. If any of its final events was already handled, it stands for the others.
+    internal static SyncFrame Eligible(SyncAccount account, ProviderAccount provider, SyncFrame frame, ProgressPoint[][] titles)
+    {
+        var past = account.PastDeliveries.GetValueOrDefault(provider.Provider);
+        bool Allowed(ProgressPoint p) => past?.Covers(p) != true && provider.Allowed(account.Node, p);
+        return frame with { Points = titles.Select(heads => heads.FirstOrDefault(h => (h.Handled & provider.Provider) != 0
+                || provider.Covers(h) || past?.Covers(h) == true) ?? heads.Where(Allowed).MinBy(h => (h.At, h.Id)))
+            .OfType<ProgressPoint>().Where(Allowed).ToArray() };
     }
 
     // Only the server holding the authorization dispatches. A receipt can suppress a
@@ -155,23 +190,23 @@ internal static class ProviderFlow
         foreach (var (bit, log) in account.PastDeliveries)
         {
             frame = frame with { Points = frame.Points.Select(p =>
-                (p.Services & bit) == 0 || !log.Covers(p) ? p : p with { Handled = p.Handled | bit,
-                    Confirmed = log.Deliveries.GetValueOrDefault(p.Id)?.State == "Confirmed" ? p.Confirmed | bit : p.Confirmed }
+                (p.Services & bit) == 0 || !log.Covers(p.Delivery) ? p : p with { Handled = p.Handled | bit,
+                    Confirmed = log.Deliveries.GetValueOrDefault(p.Delivery.Id)?.State == "Confirmed" ? p.Confirmed | bit : p.Confirmed }
             ).ToArray() };
         }
-        SyncFrame? candidates = null;
+        ProgressPoint[][]? titles = null;
         foreach (var provider in account.Providers)
         {
             var bit = provider.Provider;
             var eligible = ready(bit) && provider.Mask != 0
-                ? restrict(new(Exclude: provider.Exclude), candidates ??= Candidates(account, frame))
-                    .Points.Where(p => provider.Allowed(account.Node, p))
-                    .Select(p => p.Id).ToHashSet() : [];
+                ? restrict(new(Exclude: provider.Exclude), Eligible(account, provider, frame, titles ??= Candidates(account, frame)))
+                    .Points.Select(p => p.Id).ToHashSet() : [];
             frame = frame with { Points = frame.Points.Select(p =>
             {
                 if ((p.Services & bit) == 0) return p;
-                var state = provider.Deliveries.GetValueOrDefault(p.Id)?.State;
-                if (state == "Skipped" || (state == null && !eligible.Contains(p.Id) && !provider.Covers(p))) return p;
+                var sent = p.Delivery;
+                var state = provider.Deliveries.GetValueOrDefault(sent.Id)?.State;
+                if (state == "Skipped" || (state == null && !eligible.Contains(sent.Id) && !provider.Covers(sent))) return p;
                 return p with { Handled = p.Handled | bit, Confirmed = state == "Confirmed" ? p.Confirmed | bit : p.Confirmed };
             }).ToArray() };
         }

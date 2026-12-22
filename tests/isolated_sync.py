@@ -606,6 +606,99 @@ def provider_order_lab():
     print("PASS - A at 10%, C continues to 50%, B submits only 50% to Trakt across two polls",flush=True)
 
 
+def film(site, tmdb="87001"):
+    return next(m for m in call(site, "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds,MediaSources")["Items"]
+                if m.get("ProviderIds", {}).get("Tmdb") == tmdb)
+
+
+def progress(site, item):
+    data = call(site, "/Items/" + item)["UserData"]
+    return data["PlaybackPositionTicks"], data["Played"]
+
+
+def seek(site, item, ticks):
+    call(site, "/UserItems/" + item + "/UserData", "POST", {"ItemId": item, "PlaybackPositionTicks": ticks, "Played": False})
+
+
+def versions_lab():
+    """A holds two versions of one film. Jellyfin keeps separate progress for each file."""
+    login()
+    reset()
+    main, copy = film("a"), film("c")["Id"]
+    alternate = next(s["Id"] for s in main["MediaSources"] if s["Id"] != main["Id"])
+    main = main["Id"]
+
+    def play(item, ticks):
+        body = dict(ItemId=item, MediaSourceId=item, PlaySessionId="versions", PositionTicks=0, CanSeek=True)
+        call("a", "/Sessions/Playing", "POST", body)
+        call("a", "/Sessions/Playing/Progress", "POST", dict(body, PositionTicks=ticks))
+        call("a", "/Sessions/Playing/Stopped", "POST", dict(body, PositionTicks=ticks))
+        time.sleep(1)
+
+    def settled(ticks, played=False):
+        sync("c", "Now")
+        sync("a", "Now")
+        assert progress("c", copy) == (ticks, played), (progress("c", copy), ticks, played)
+        assert not status("a")["Conflicts"] and not status("c")["Conflicts"], (status("a")["Conflicts"], status("c")["Conflicts"])
+
+    def forget():
+        for site, item in (("a", main), ("c", copy)):
+            call(site, "/UserPlayedItems/" + item, "DELETE")
+
+    forget()
+    ticket = sync("a", "Services/Start", Provider=1)
+    time.sleep(ticket["Interval"] + 0.1)
+    assert sync("a", "Services/Poll", Provider=1)["Connected"]
+    session = status("a")["Services"]["Connections"][0]["Session"]
+    sync("a", "Services/Settings", Provider=1, Session=session, Mask=1, IncludeLinked=False, Minutes=0)
+    log = Path("/tmp/history")
+    before = log.read_text().split() if log.exists() else []
+    call("a", "/UserPlayedItems/" + main, "POST", {})
+    sync("a", "Now")
+    sync("a", "Now")
+    sent = log.read_text().split()[len(before):] if log.exists() else []
+    assert sent == ["87001"], sent
+    print("PASS - finishing a film with two versions reaches Trakt once", flush=True)
+    sync("a", "Services/Disconnect", Provider=1, Session=session)
+    forget()
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    play(alternate, 24000000000)
+    settled(24000000000)
+    call("a", "/UserItems/" + main + "/UserData", "POST", {"ItemId": main, "Rating": 8})
+    settled(24000000000)
+    seek("c", copy, 27000000000)
+    settled(27000000000)
+    assert progress("a", main) == (27000000000, False)
+    play(alternate, 30000000000)
+    settled(30000000000)
+    call("c", "/UserPlayedItems/" + copy, "POST", {})
+    settled(0, True)
+    assert progress("a", main) == progress("a", alternate) == (0, True)
+    print("PASS - two versions of one film share their progress with the other server", flush=True)
+    reset()
+    forget()
+    play(alternate, 9000000000)
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    settled(9000000000)
+    print("PASS - merged history includes the version played last", flush=True)
+    forget()
+    reset()
+
+
+def plain_login():
+    use("d")
+    tokens["d"] = api("/Users/AuthenticateByName", "POST", {"Username": "Testd", "Pw": password},
+                      auth=fixture["client"].replace("demo", "plain-test"))["AccessToken"]
+
+
+def plain(ticks):
+    """Playback on the server without the plugin must reach C through A."""
+    seek("d", film("d")["Id"], ticks)
+    sync("a", "Now")
+    sync("c", "Now")
+    assert progress("c", film("c")["Id"]) == (ticks, False), (progress("c", film("c")["Id"]), ticks)
+
+
 def restore_lab(step):
     login()
     absent = dict(Type="Movie", ProviderIds={"Tmdb":"86754"})
@@ -618,10 +711,20 @@ def restore_lab(step):
         update("a", 10000000000)
         sync("c", "Now")
         assert read("c")["PlaybackPositionTicks"] == 10000000000
+        plain_login()
+        ticket = sync("a", "Jellyfin/Start", Server="D", Mode="Future")
+        call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
+        assert sync("a", "Jellyfin/Poll", Server="D")["Connected"]
+        sync("a", "Jellyfin/Settings", Server="D", Session=status("a")["Jellyfin"]["Links"][0]["Session"],
+             Rules=dict(Send=0, Receive=15))
+        sync("a", "Now")
+        plain(600000000)
     elif step == "advance":
         for minute in range(20, 28): update("a", minute * 600000000)
         sync("c", "Now")
         assert read("c")["PlaybackPositionTicks"] == 16200000000
+        plain_login()
+        for minute in range(2, 7): plain(minute * 600000000)
     elif step == "damaged":
         sync("c", "Now")
         assert status("c")["Offline"] == ["A"] and [l["Peer"] for l in status("c")["Links"]] == ["A"], status("c")
@@ -629,9 +732,26 @@ def restore_lab(step):
             result = lookup("Availability", absent)
             assert result["Status"] == "AvailabilityUnknown", result
         stuck = next(b for b in call("a", "/AI/Imports") if b["Status"] == "Undoing")
-        rows = call("a", "/AI/Imports/" + stuck["Id"])
-        assert len(rows["Rows"]) == 1 and rows["Kept"] == 1, rows
-        assert call("a", "/AI/Imports/" + stuck["Id"] + "/Undo", "POST", {})["Kept"] == 1
+        path = "/AI/Imports/" + stuck["Id"]
+        rows = call("a", path)
+        assert len(rows["Rows"]) == 1 and rows["Kept"] == 1 and rows["Hidden"] == 0, rows
+        use("a")
+        admin = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
+        account = next(u for u in api("/Users", token=admin) if u["Name"] == "Testa")
+
+        def access(allowed):
+            use("a")
+            api("/Users/" + account["Id"] + "/Policy", "POST", dict(account["Policy"], EnableAllFolders=allowed, EnabledFolders=[]), token=admin)
+
+        access(False)
+        try:
+            assert call("a", path + "/Undo", "POST", {}) == dict(Kept=1, Hidden=1)
+        finally:
+            access(True)
+        assert read("a").get("Rating") == 7.5
+        left = next(b for b in call("a", "/AI/Imports") if b["Id"] == stuck["Id"])
+        assert left["Status"] == "Applied" and left["Changes"] == 1, left
+        call("a", path + "/Undo", "POST", {})
         assert read("a").get("Rating") != 7.5
         assert not any(b["Status"] == "Undoing" for b in call("a", "/AI/Imports"))
     else:
@@ -641,7 +761,12 @@ def restore_lab(step):
         sync("c", "Now")
         assert read("c")["PlaybackPositionTicks"] == 21000000000, read("c")
         assert not status("c")["Offline"] and not status("c")["Conflicts"]
+        # The Quick Connect session has its own counter, and the backup lowered it too.
+        plain_login()
+        plain(4200000000)
         reset()
+        for site in "acd":
+            call(site, "/UserPlayedItems/" + film(site)["Id"], "DELETE")
     print("PASS - damaged file and restored backup", step, flush=True)
 
 
@@ -998,6 +1123,8 @@ if __name__ == "__main__":
         restore_lab(sys.argv[1])
     elif sys.argv[1] == "provider_order":
         provider_order_lab()
+    elif sys.argv[1] == "versions":
+        versions_lab()
     elif sys.argv[1] == "anime":
         anime_lab()
     elif sys.argv[1] in ("activation","recover"):

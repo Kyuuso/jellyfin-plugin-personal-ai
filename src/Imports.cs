@@ -160,8 +160,12 @@ public sealed class ImportStore(string directory)
         var batches = new List<ImportBatch>();
         foreach (var file in Directory.EnumerateFiles(Folder(owner), "*.json"))
         {
-            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)
-                || Get(owner, id) is not { } batch) continue;
+            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
+            ImportBatch? batch;
+            // One damaged file must not hide the others.
+            try { batch = Get(owner, id); }
+            catch (JsonException) { continue; }
+            if (batch?.Rows == null) continue;
             if (batch.Expired) Remove(owner, id);
             else batches.Add(batch);
         }

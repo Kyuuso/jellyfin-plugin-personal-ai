@@ -33,6 +33,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (store.Config.Broken) logger.LogError("Personal Sync is off because sync.json cannot be read or is not valid");
         if (!store.Config.Enabled) return;
         data.UserDataSaved += OnSave;
         using var flusher = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
@@ -155,12 +156,16 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         (await Gather(user, [], true, ct)).Revisions;
 
     private async Task<SyncFrame> Gather(User user, Guid[] visited, bool metadataOnly, CancellationToken ct,
-        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, Dictionary<Guid, long>? counters = null)
+        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, Dictionary<Guid, long>? counters = null,
+        Guid[]? sessions = null)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return new([], [], []);
         counters ??= [];
-        foreach (var node in visited) counters[node] = account.Highest(node);
+        // Each Quick Connect session has its own counter. Only the server that holds it asks for it.
+        if (visited.Length == 0) sessions = account.Jellyfin.Select(c => c.Node).ToArray();
+        var asked = visited.Concat(sessions ?? []).ToArray();
+        foreach (var node in asked) counters[node] = account.Highest(node);
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         var frames = new List<SyncFrame> { catalog.Export(user, account, metadataOnly) };
         if (account.Jellyfin.Count > 0) frames.Add(compat.Export(account, metadataOnly, (rules, data) => catalog.Restrict(user, rules, data)));
@@ -170,7 +175,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             var held = metadataOnly ? null : _frames.Find(link.Id, path);
             var answer = _frames.Restore(link.Id, path, held, await WalkCall(walk, link.Peer, "Read", new(link.Id, link.Token, account.Node, path,
                 MetadataOnly: metadataOnly, Wanted: link.Policy.Receive, Services: link.Policy.Services, Clears: link.Policy.Clears,
-                Known: held?.Digest), ct));
+                Known: held?.Digest, Sessions: sessions), ct));
             if (answer.Error == "Removed") { store.Unlink(user.Id, link.Id); continue; }
             if (answer.Frame is not { } remote || !remote.Nodes.Contains(link.Other)
                 || remote.Points.Any(p => p.Clock.GetValueOrDefault(account.Node) > account.Revision + 10_000_000))
@@ -178,7 +183,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 frames.Add(new([], [], [link.Peer]));
                 continue;
             }
-            foreach (var node in visited.Append(account.Node))
+            foreach (var node in asked.Append(account.Node))
                 if (answer.Counters?.GetValueOrDefault(node) is > 0 and <= ProgressPoint.MaxRevision and var seenThere)
                     counters[node] = Math.Max(counters.GetValueOrDefault(node), seenThere);
             // Frame nodes also list Quick Connect sessions, which must not use up the account limit.
@@ -189,6 +194,10 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             throw new InvalidOperationException("Rules changed");
         // After restoring a backup, continue from the counter the others know. They would ignore lower ones.
         if (counters.Remove(account.Node, out var own) && own > account.Revision) store.Update(user.Id, a => a.CatchUp(own));
+        foreach (var c in account.Jellyfin)
+            if (counters.Remove(c.Node, out var known) && known > c.Revision)
+                store.Update(user.Id, a => a.Jellyfin.FirstOrDefault(s => s.Node == c.Node) is { } session
+                    ? session.Revision = ProgressPoint.Advance(session.Revision, known) : 0);
         reached?.UnionWith(walk.Reached);
         return SyncFrame.Join(frames);
     }
@@ -440,7 +449,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     {
         if (wire.Token is not { Length: 43 } || wire.Link == Guid.Empty || wire.Node == Guid.Empty
             || wire.Wanted is < 0 or > 15 || wire.Services is < 0 or > 7 || wire.BudgetMs is <= 0 or > SyncWalk.Budget
-            || wire.Visited?.Length > 8 || !Valid(wire.Incoming)) return new(Error: "Invalid");
+            || wire.Visited?.Length > 8 || wire.Sessions?.Length > 16 || !Valid(wire.Incoming)) return new(Error: "Invalid");
         bool Pending(SyncInvite i) => i.Peer == peer && i.Expires > DateTimeOffset.UtcNow
             && (action == "Claim" ? i.ClaimedBy == null && (i.Mode == "Future") == wire.MetadataOnly && SyncStore.Equal(i.Code, wire.Code)
                 : i.ClaimedBy == wire.Node && i.Link == wire.Link && SyncStore.Equal(i.Token, wire.Token));
@@ -537,7 +546,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (action != "Read") return new(Error: "Invalid");
         var visited = new HashSet<Guid>();
         var counters = new Dictionary<Guid, long>();
-        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters);
+        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters, wire.Sessions);
         var source = store.Read(target.Value, a => a);
         if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
         var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears),
