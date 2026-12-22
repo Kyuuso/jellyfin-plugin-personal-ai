@@ -162,6 +162,15 @@ internal static class ProviderChecks
             var saved = store.Read(owner, a => a.Providers.Single());
             check(saved.Mask == 0 && !saved.IncludeLinked && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
             check(!JsonSerializer.Serialize(hub.Status(store.Read(owner, a => a))).Contains(saved.Encrypted), "status never exposes tokens");
+            store.Update(owner, a => a.Providers.Single().Encrypted = vault.Lock(owner, 1, tok with { Refresh = "old", Expires = DateTimeOffset.UtcNow }));
+            var busyFile = Directory.CreateDirectory(Path.Combine(root.FullName, "sync", owner.ToString("N") + ".json.tmp"));
+            var renewals = fake.Renewals;
+            for (var i = 0; i < 2; i++) await hub.Read(owner, 1, saved.Authorization, "Watched", 1, ct);
+            check(fake.Renewals == renewals + 1, "a renewed token that cannot be saved yet is used and not renewed again");
+            busyFile.Delete();
+            store.Flush();
+            check(vault.Unlock(owner, 1, new SyncStore(root.FullName).Read(owner, a => a.Providers.Single().Encrypted)).Refresh == "rotated",
+                "a renewed token is saved when the file is free again");
             var stale = Guid.NewGuid();
             int blocked = 0;
             try { hub.Configure(owner,1,stale,1,true,15,[]); } catch (InvalidOperationException) { blocked++; }
@@ -627,7 +636,7 @@ internal static class ProviderChecks
         public bool RejectNext;
         public bool DenyNext;
         public HttpStatusCode Missing = HttpStatusCode.NotFound;
-        public int Saved = 3, Episodes = 12;
+        public int Saved = 3, Episodes = 12, Renewals;
         public string Status = "CURRENT", Body = "";
         public readonly List<long> Sent = [];
         public Action? OnWrite;
@@ -656,6 +665,7 @@ internal static class ProviderChecks
             if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;
             if (uri.Host != "auth.trakt.tv" && req.Headers.Authorization?.Parameter != "only-this-user") throw new Exception("authorization");
             if (body.Contains("SaveMediaListEntry")) Body = body;
+            if (body.Contains("\"grant_type\":\"refresh_token\"")) Renewals++;
             var result = (uri.Host + uri.AbsolutePath) switch
             {
                 "auth.trakt.tv/oauth/device/code" => """{"device_code":"test","user_code":"ABCD","verification_url":"https://auth.trakt.tv/activate","expires_in":600,"interval":5}""",

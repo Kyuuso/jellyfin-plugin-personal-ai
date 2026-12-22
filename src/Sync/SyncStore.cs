@@ -192,6 +192,21 @@ internal sealed class SyncStore
         }
     }
 
+    // For data that cannot be asked for again. If the file is in use, it stays in memory and the next flush saves it.
+    internal void Keep(Guid owner, Action<SyncAccount> change)
+    {
+        lock (Gate(owner))
+        {
+            if (!_accounts.TryGetValue(owner, out var before)) throw new InvalidOperationException("Changed");
+            var account = JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.SerializeToUtf8Bytes(before))!;
+            change(account);
+            _accounts[owner] = account;
+            _dirty[owner] = 0;
+            try { Persist(owner, JsonSerializer.SerializeToUtf8Bytes(account)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     // Playback ticks touch only these collections. Readers keep an immutable snapshot.
     internal void Progress(Guid owner, Func<SyncAccount, bool> track)
     {

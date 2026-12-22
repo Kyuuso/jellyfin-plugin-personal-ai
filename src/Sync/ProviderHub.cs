@@ -170,7 +170,7 @@ internal sealed class ProviderHub : IDisposable
             // OAuth answers 400 when the refresh token is no longer valid.
             throw new HttpRequestException(null, ex, HttpStatusCode.Unauthorized);
         }
-        _store.Update(owner, a => a.Providers.Single(c => c.Authorization == p.Authorization).Encrypted = _vault.Lock(owner, p.Provider, next));
+        _store.Keep(owner, a => a.Providers.Single(c => c.Authorization == p.Authorization).Encrypted = _vault.Lock(owner, p.Provider, next));
         return next;
     }
 
