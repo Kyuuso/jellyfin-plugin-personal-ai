@@ -247,6 +247,11 @@ async function run() {
     assert.equal(remoteRules.Send,0);
     assert.equal(remoteRules.Services,0);
     assert.ok(!remoteRules.Relay && !remoteRules.Forward);
+    const again = panel.querySelector('.sync-compat');
+    again.querySelector('.sync-direction').value = 'none';
+    [...again.querySelectorAll('label')].find(l => l.textContent.includes('Consultar disponibilidad')).querySelector('input').checked = true;
+    await click('Guardar permisos de D');
+    assert.deepEqual([remoteRules.Send, remoteRules.Receive, remoteRules.Availability], [0, 0, true]);
     await click('Desconectar de D');
     assert.ok(!remote);
     const picker = panel.querySelector('.letterboxd-file');
@@ -319,6 +324,12 @@ async function run() {
     assert.equal(rules.Send, 15);
     assert.equal(rules.Receive, 0);
     assert.deepEqual(rules.Exclude, ['folder']);
+    rules.Exclude = ['folder', 'gone'];
+    Object.assign(rules, { Services: 5, Availability: true });
+    await click('Actualizar conexiones');
+    panel.querySelector('.sync-link .sync-direction').value = 'none';
+    await click('Guardar vínculo');
+    assert.deepEqual([rules.Send, rules.Receive, rules.Services, rules.Availability], [0, 0, 5, true], 'pausing a link keeps its other permissions');
     rules.Exclude = ['folder', 'gone'];
     Object.assign(rules, { Send: 0, Receive: 0, LastSend: 1, LastReceive: 4 });
     await click('Actualizar conexiones');

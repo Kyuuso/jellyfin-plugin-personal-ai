@@ -131,3 +131,28 @@ internal sealed class ManualSyncLimit(TimeProvider? time = null, int capacity = 
         }
     }
 }
+
+// Polls every account at its own pace. One that waits for a slow server must not delay the others, nor run twice at once.
+internal sealed class AccountPolls(int parallel, Func<Guid, Task> poll) : IDisposable
+{
+    private readonly SemaphoreSlim _slots = new(parallel);
+    private readonly Dictionary<Guid, Task> _running = [];
+
+    internal void Start(IEnumerable<Guid> owners, CancellationToken ct)
+    {
+        foreach (var owner in owners)
+            if (!_running.TryGetValue(owner, out var last) || last.IsCompleted)
+                _running[owner] = Task.Run(() => Run(owner, ct), CancellationToken.None);
+    }
+
+    internal Task Stop() => Task.WhenAll(_running.Values);
+    public void Dispose() => _slots.Dispose();
+
+    private async Task Run(Guid owner, CancellationToken ct)
+    {
+        try { await _slots.WaitAsync(ct); }
+        catch (OperationCanceledException) { return; }
+        try { await poll(owner); }
+        finally { _slots.Release(); }
+    }
+}

@@ -219,6 +219,7 @@ try
     CompatChecks.Run(Check);
     await CompatChecks.Lookups(Check);
     await CompatChecks.Writes(Check);
+    await CompatChecks.Polls(Check);
     LoadChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);

@@ -74,11 +74,16 @@ internal sealed class SyncStore
         lock (Gate(owner))
         {
             if (!_accounts.ContainsKey(owner)) return;
-            Record(owner, a =>
+            try
             {
-                a.Import(item, state.Played ? -1 : state.Position);
-                return true;
-            });
+                Record(owner, a =>
+                {
+                    a.Import(item, state.Played ? -1 : state.Position);
+                    return true;
+                });
+            }
+            // The title already changed in Jellyfin. If this file is in use, the next flush saves it.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 

@@ -293,7 +293,8 @@ internal static class CompatChecks
     // One poll of a linked Jellyfin where some titles cannot be written.
     internal static async Task Writes(Action<bool,string> check)
     {
-        async Task Run(int films, Func<int, HttpStatusCode?> refuse, Action<Stock, CompatAccount, int> verify, int polls = 2)
+        async Task Run(int films, Func<int, HttpStatusCode?> refuse, Action<Stock, CompatAccount, int> verify, int polls = 2,
+            Stock? slow = null)
         {
             var root = Directory.CreateTempSubdirectory("sync-writes-");
             try
@@ -301,9 +302,10 @@ internal static class CompatChecks
                 File.WriteAllText(Path.Combine(root.FullName, "sync.json"), System.Text.Json.JsonSerializer.Serialize(
                     new SyncConfig(true, "B", [], Jellyfin: [new("D", "https://d.test")])));
                 var store = new SyncStore(root.FullName);
-                var stock = new Stock(films, refuse);
+                var stock = slow ?? new Stock(films, refuse);
                 var vault = new ProviderVault(new byte[32]);
-                using var hub = new CompatHub(store) { Http = new HttpClient(stock), Vault = vault };
+                using var hub = new CompatHub(store) { Http = new HttpClient(stock), Vault = vault,
+                    Limit = slow == null ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(1) };
                 var (owner, other) = (Guid.NewGuid(), Guid.NewGuid());
                 var link = new CompatAccount { Server = "D", Url = "https://d.test", Mode = "Merge", User = stock.User, Name = "Test", Rules = new() };
                 link.Encrypted = vault.Lock(owner, 8, new("test-token", $"{link.Node:N}/{link.User:N}/{link.Url}", DateTimeOffset.MaxValue));
@@ -334,8 +336,46 @@ internal static class CompatChecks
             once = false;
             return HttpStatusCode.InternalServerError;
         }, (stock, link, poll) => check(poll < 4 || (stock.Played.Count == 1 && link.Error == null), "refused titles take turns"), 4);
+        await Run(150, _ => null, (stock, link, _) => check(link.Error == "Offline" && stock.Posts == 0,
+            "a server that is slow but answers cannot hold a poll for minutes"), 1, new Stock(150, _ => null) { PageDelay = 50 });
+        var written = 0;
+        await Run(40, _ => null, (stock, link, _) =>
+        {
+            check(stock.Played.Count > written && stock.Played.Count < 40 && link.Error == null, "slow writes continue on the next poll");
+            written = stock.Played.Count;
+        }, 2, new Stock(40, _ => null) { WriteDelay = 100 });
         await Run(3, _ => HttpStatusCode.Unauthorized, (stock, link, _) =>
             check(stock.Posts <= 2 && link.Error == "Authorization", "an invalid session stops the writes"));
+    }
+
+    internal static async Task Polls(Action<bool,string> check)
+    {
+        var (slow, quick) = (Guid.NewGuid(), Guid.NewGuid());
+        var counts = new System.Collections.Concurrent.ConcurrentDictionary<Guid, int>();
+        var release = new TaskCompletionSource();
+        Task Poll(Guid owner)
+        {
+            counts.AddOrUpdate(owner, 1, (_, n) => n + 1);
+            return owner == quick ? Task.CompletedTask : release.Task;
+        }
+        using var polls = new AccountPolls(2, Poll);
+        for (var i = 0; i < 200 && counts.GetValueOrDefault(quick) < 3; i++)
+        {
+            polls.Start([slow, quick], default);
+            await Task.Delay(10);
+        }
+        check(counts[quick] >= 3 && counts[slow] == 1, "an account with a slow server does not delay the others, nor runs twice at once");
+        polls.Start([Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()], default);
+        await Task.Delay(100);
+        check(counts.Count == 3, "only some accounts run at the same time");
+        release.SetResult();
+        await polls.Stop();
+        check(counts.Count == 5, "the accounts that wait run when others end");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        polls.Start([Guid.NewGuid()], stop.Token);
+        await polls.Stop();
+        check(counts.Count == 5, "nothing starts during shutdown");
     }
 
     private sealed class Stock(int films, Func<int, HttpStatusCode?> refuse) : HttpMessageHandler
@@ -343,9 +383,9 @@ internal static class CompatChecks
         internal const long Hour = 36000000000;
         internal readonly Guid User = Guid.NewGuid();
         internal readonly HashSet<int> Played = [];
-        internal int Posts;
+        internal int Posts, PageDelay, WriteDelay;
         private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             object State(int n) => new { PlaybackPositionTicks = 0, Played = Played.Contains(n) };
             var path = request.RequestUri!.AbsolutePath;
@@ -357,7 +397,8 @@ internal static class CompatChecks
                 if (request.Method == HttpMethod.Post)
                 {
                     Posts++;
-                    if (refuse(n) is { } code) return code == 0 ? throw new TaskCanceledException() : Task.FromResult(new HttpResponseMessage(code));
+                    await Task.Delay(WriteDelay, ct);
+                    if (refuse(n) is { } code) return code == 0 ? throw new TaskCanceledException() : new HttpResponseMessage(code);
                     Played.Add(n);
                 }
                 body = State(n);
@@ -366,9 +407,11 @@ internal static class CompatChecks
             {
                 var rows = request.RequestUri.Query.Contains("Series") ? [] : Enumerable.Range(1, films).Select(n => (object)new { Id = Id(n), Type = "Movie",
                     Name = "Film", ProviderIds = new { Tmdb = n.ToString() }, RunTimeTicks = Hour, UserData = State(n) }).ToArray();
-                body = new { TotalRecordCount = rows.Length, Items = rows };
+                await Task.Delay(PageDelay, ct);
+                var first = int.Parse(System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["startIndex"]!);
+                body = new { TotalRecordCount = rows.Length, Items = PageDelay == 0 ? rows : rows.Skip(first).Take(1).ToArray() };
             }
-            return Task.FromResult(new HttpResponseMessage { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(body)) });
+            return new HttpResponseMessage { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(body)) };
         }
     }
 

@@ -356,7 +356,7 @@
                 'Actívalo en ambos extremos. Al enviar compartes disponibilidad y calidad. Al recibir puedes consultar al otro servidor. Se aplican las categorías y el reenvío del vínculo.');
             if (plain) return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
                 Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
-                Availability: availability.checked && ['in','both'].includes(direction.value),
+                Availability: availability.checked,
                 Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Services: 0 });
             const clears = toggle(parent, 'Sincronizar al quitar de vistos o borrar el progreso', !!t(rules, 'Clears'));
             line(parent, 'small', 'Para enviar reproducciones a un servicio, permite el paso en cada enlace. Solo el servidor donde lo conectaste puede usar su cuenta.');
@@ -366,8 +366,9 @@
             return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
                 Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
                 Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Clears: clears.checked,
-                Availability: availability.checked && direction.value !== 'none',
-                Services: direction.value === 'none' ? 0 : (trakt.checked ? 1 : 0) | (ani.checked ? 2 : 0) | (mal.checked ? 4 : 0) });
+                // Without categories nothing passes, so a paused link keeps these permissions.
+                Availability: availability.checked,
+                Services: (trakt.checked ? 1 : 0) | (ani.checked ? 2 : 0) | (mal.checked ? 4 : 0) });
         }
         function renderServices(info, control, errors, folders) {
             const data = t(info, 'Services');

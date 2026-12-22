@@ -90,6 +90,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     internal HttpClient Http { get; init; } = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 8 * 1024 * 1024 };
     internal ProviderVault? Vault { get; init; } = ProviderHub.Vault();
+    // The timeout of one request does not limit a library of hundreds of pages, nor a hundred writes.
+    internal TimeSpan Limit { get; init; } = TimeSpan.FromMinutes(2);
     private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1,1)).ToArray();
     // Titles that a server did not accept, with the order of their last attempt. They go last on the next poll and take
     // turns, so that they cannot hold back the others.
@@ -230,7 +232,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
                 if ((c.Rules.Receive | c.Rules.Send) == 0 || (!manual && c.Next > DateTimeOffset.UtcNow)) continue;
                 try
                 {
-                    var items = await Client(owner, c).Catalog(c.User, ct);
+                    var items = await ReadCatalog(owner, c, ct);
                     store.Update(owner, a =>
                     {
                         var active = a.Jellyfin.Single(s => s.Node == c.Node);
@@ -258,8 +260,12 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         finally { Gate(owner).Release(); }
     }
 
-    internal async Task<CompatItem[]> ReadCatalog(Guid owner, CompatAccount c, CancellationToken ct) =>
-        await Client(owner,c).Catalog(c.User,ct);
+    internal async Task<CompatItem[]> ReadCatalog(Guid owner, CompatAccount c, CancellationToken ct)
+    {
+        using var limited = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limited.CancelAfter(Limit);
+        return await Client(owner,c).Catalog(c.User, limited.Token);
+    }
 
     internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous, List<(Guid, Guid)> Agreed) SelectWrites(
         CompatAccount c, CompatItem[] items, SyncFrame frame)
@@ -303,10 +309,11 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         var client = Client(owner,c);
         var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c,items,frame);
         var silent = 0;
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (var (item,p) in jobs.OrderBy(j => _refused.GetValueOrDefault((c.Node, j.Item1.Id))).Take(100))
         {
             var id = item.Id;
-            if (silent == 3) break;
+            if (silent == 3 || System.Diagnostics.Stopwatch.GetElapsedTime(start) > Limit) break;
             if (!store.Update(owner, a =>
             {
                 if (a.PolicyRevision != account.PolicyRevision) return false;

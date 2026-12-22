@@ -38,6 +38,18 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (!store.Config.Enabled) return;
         data.UserDataSaved += OnSave;
         using var flusher = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        using var polls = new AccountPolls(4, async owner =>
+        {
+            try
+            {
+                if (catalog.Owner(owner) is { } user) await Refresh(user, stoppingToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                if (!stoppingToken.IsCancellationRequested)
+                    logger.LogWarning("Personal Sync deferred a refresh ({Kind})", ex.GetType().Name);
+            }
+        });
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
@@ -45,22 +57,15 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             {
                 store.Expire(stoppingToken, ex =>
                     logger.LogWarning("Personal Sync deferred account cleanup ({Kind})", ex.GetType().Name));
-                // A peer that does not answer takes the whole network budget. Do not make every account wait for it in turn.
-                await Parallel.ForEachAsync(store.Active(), new ParallelOptions
-                    { MaxDegreeOfParallelism = 4, CancellationToken = stoppingToken }, async (owner, token) =>
-                {
-                    try
-                    {
-                        if (catalog.Owner(owner) is { } user) await Refresh(user, token).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-                    {
-                        logger.LogWarning("Personal Sync deferred a refresh ({Kind})", ex.GetType().Name);
-                    }
-                }).ConfigureAwait(false);
+                polls.Start(store.Active(), stoppingToken);
             }
         }
-        finally { data.UserDataSaved -= OnSave; Flush(); }
+        finally
+        {
+            await polls.Stop().ConfigureAwait(false);
+            data.UserDataSaved -= OnSave;
+            Flush();
+        }
     }
 
     private void Flush()

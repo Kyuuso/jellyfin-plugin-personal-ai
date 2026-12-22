@@ -597,6 +597,15 @@ internal static class SyncChecks
         badPath.Delete();
         store.Expire();
         check(store.Read(blocked, a => a.Revision) == 0, "queued cleanup runs even after expired drafts are gone");
+        var (importer, title) = (Guid.NewGuid(), Guid.NewGuid());
+        store.Update(importer, a => ++a.Revision);
+        var reopened = new SyncStore(Directory.GetParent(folder)!.FullName);
+        var busy = Directory.CreateDirectory(Path.Combine(folder, importer.ToString("N") + ".json.tmp"));
+        reopened.RecordImport(importer, title, new(null, false, true, 1, 0, null));
+        busy.Delete();
+        reopened.Flush();
+        check(new SyncStore(Directory.GetParent(folder)!.FullName).Read(importer, a => a.Imported.GetValueOrDefault(title)) == -1,
+            "an import goes on while the sync file is in use, and is saved later");
         using var cancel = new CancellationTokenSource();
         cancel.Cancel();
         try { store.Expire(cancel.Token); throw new Exception("expiry ignored shutdown"); }
