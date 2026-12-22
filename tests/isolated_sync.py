@@ -838,15 +838,21 @@ def versions_lab():
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
     play(main, 24000000000)
     settled(24000000000)
-    # C resumes the film before the last moments played on A arrive.
-    play(main, 24200000000)
+    # C resumes the film before the last moments played on A arrive. Its own poll may bring them just before.
     body = dict(ItemId=copy, MediaSourceId=copy, PlaySessionId="elsewhere", CanSeek=True)
-    for part, ticks in (("", 24000000000), ("/Progress", 24100000000)):
-        call("c", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
-    time.sleep(1)
-    sync("c", "Now")
+    for start in range(24000000000, 29000000000, 1000000000):
+        play(main, start + 200000000)
+        for part, ticks in (("", start), ("/Progress", start + 100000000)):
+            call("c", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
+        time.sleep(1)
+        sync("c", "Now")
+        if status("c")["Conflicts"]:
+            break
+        call("c", "/Sessions/Playing/Stopped", "POST", dict(body, PositionTicks=start + 300000000))
+        time.sleep(1)
+        settled(start + 300000000)
     assert len(status("c")["Conflicts"]) == 1, status("c")["Conflicts"]
-    for part, ticks in (("/Progress", 24300000000), ("/Stopped", 30000000000)):
+    for part, ticks in (("/Progress", start + 300000000), ("/Stopped", 30000000000)):
         call("c", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
     time.sleep(1)
     settled(30000000000)
@@ -941,6 +947,23 @@ def versions_lab():
     settled(9000000000)
     assert progress("a", main) == (9000000000, False), progress("a", main)
     print("PASS - what was recorded for the wrong film does not conflict with the right one", flush=True)
+    # C has this film as a .strm file, whose duration is unknown. B does not have it.
+    for excluded in ([], [next(f["Id"] for f in status("c")["Folders"] if f["Name"] == "Local")]):
+        reset()
+        forget()
+        sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+        sync("c", "Confirm", Id=preview("b", "c", "Future")["Id"])
+        link = next(l for l in status("c")["Links"] if l["Peer"] == "B")
+        sync("c", "Rules", Id=link["Id"], Rules=dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=excluded, Services=0))
+        identify({"Tmdb": "86755"})
+        try:
+            call("a", "/UserPlayedItems/" + main, "POST", {})
+            for site in "cbcb":
+                sync(site, "Now")
+            assert status("b")["Pending"] == (0 if excluded else 1), (excluded, status("b")["Pending"])
+        finally:
+            identify(details["ProviderIds"])
+    print("PASS - a title without a known duration in an excluded library is not passed on", flush=True)
     reset()
     forget()
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])

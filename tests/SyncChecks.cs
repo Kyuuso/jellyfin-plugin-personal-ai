@@ -278,6 +278,7 @@ internal static class SyncChecks
         Continued(check, movie);
         Relabelled(check, movie);
         Handovers(check, movie);
+        Kept(check, movie);
         Renamed(check, movie);
         Administered(check);
         AccountHistory(check, movie);
@@ -611,6 +612,28 @@ internal static class SyncChecks
         check(!remote.Points().Single().Dominates(stopped), "a server without the plugin that is still behind keeps the question");
         remote.Observe([new(item, movie, 24300000000, false, now)], false, asked);
         check(remote.Points().Single() is var more && more.Dominates(stopped) && more.Dominates(away), "it also continues what another server stopped");
+    }
+
+    // What the user kept on this server is private until they choose it for the others.
+    private static void Kept(Action<bool, string> check, MediaKey movie)
+    {
+        var (item, now) = (Guid.NewGuid(), DateTimeOffset.UtcNow);
+        var a = new SyncAccount();
+        var (other, seen) = (Guid.NewGuid(), now.AddDays(-3));
+        var theirs = ProgressPoint.New(other, 1, movie, 9000000000, false, now, []);
+        a.KeepLocal(new(item, "Film", [theirs], new(false, 24000000000, seen)), movie);
+        var kept = a.Applied[item];
+        check(kept is { MayForward: false, Services: 0, Historical: true } && !kept.AllowedAfter(now.AddDays(-30)), "a state kept here is private");
+        var next = ProgressPoint.New(other, 2, movie, 12000000000, false, now, [theirs]);
+        var shared = ProgressPoint.Decide(a.Node, ++a.Revision, kept, [kept, next]);
+        var passed = new LinkRules().Inbound(new([a.Node], [shared], []));
+        check(shared.Valid() && shared.Dominates(next) && shared.Dominates(kept) && shared.Position == 24000000000 && shared.AllowedAfter(now.AddMinutes(-1))
+            && new LinkRules().Outbound(passed, Guid.NewGuid()).Points.Length == 1, "choosing it for the linked accounts reaches also those behind another server");
+        check(shared.PlayedAt == seen && shared.Services == 0, "it keeps its own date and is not a new view for the services");
+        var again = ProgressPoint.Decide(a.Node, ++a.Revision, shared, [shared]);
+        check(again.MayForward && again.PlayedAt == seen && again.Valid(), "and it can be chosen again");
+        var forwarded = ProgressPoint.Decide(Guid.NewGuid(), 1, kept, [kept]);
+        check(!forwarded.MayForward, "a private event of another server stays private");
     }
 
     private sealed class Library(string name, bool secret, params string[] folders)

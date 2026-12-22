@@ -114,13 +114,17 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     // More than 30,000 years at one event per second. Never increment an unbounded peer value.
     internal const long MaxRevision = 1_000_000_000_000;
 
-    internal static ProgressPoint Decide(Guid node, long revision, ProgressPoint selected, ProgressPoint[] choices) =>
-        New(node, revision, selected.Media, selected.Position, selected.Played, DateTimeOffset.UtcNow, choices,
-            selected.Historical) with { DecisionOrigin = selected.DecisionOrigin ?? selected.Origin,
-                MayForward = selected.MayForward, ClearedCategory = selected.ClearedCategory,
+    internal static ProgressPoint Decide(Guid node, long revision, ProgressPoint selected, ProgressPoint[] choices)
+    {
+        // What the user had kept only on this server is now for the linked accounts, but still not a view for the services.
+        var kept = selected.Origin == node && selected.DecisionOrigin == node && selected.Chosen == null;
+        return New(node, revision, selected.Media, selected.Position, selected.Played, DateTimeOffset.UtcNow, choices,
+            selected.Historical && !kept) with { DecisionOrigin = selected.DecisionOrigin ?? selected.Origin,
+                MayForward = selected.MayForward || kept, ClearedCategory = selected.ClearedCategory,
                 Services = selected.Services, Handled = selected.Handled, Confirmed = selected.Confirmed,
-                Chosen = selected.DecisionOrigin != null ? selected.Chosen
+                Chosen = selected.DecisionOrigin != null && !kept ? selected.Chosen
                     : new(selected.Id, selected.Origin, selected.Sequence, selected.At) };
+    }
 
     // After restoring a backup, a counter continues from the value the others know.
     internal static long Advance(long own, long seen) =>

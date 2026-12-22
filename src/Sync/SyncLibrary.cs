@@ -25,14 +25,17 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             ? null : user;
     }
 
-    private static MediaKey? Describe(BaseItem item)
+    private static MediaKey? Describe(BaseItem item) => item.RunTimeTicks is > 0 ? Identify(item) : null;
+
+    // Also for a title whose duration is unknown, such as a .strm file. It cannot be synchronized, but it can be excluded.
+    private static MediaKey? Identify(BaseItem item)
     {
-        if (item is not (Movie or Episode) || item.RunTimeTicks is not > 0) return null;
+        if (item is not (Movie or Episode)) return null;
         var ep = item as Episode;
         var ids = Recommendations.ExternalIds(item.ProviderIds) ?? [];
         var showIds = Recommendations.ExternalIds(ep?.Series?.ProviderIds);
         var key = new MediaKey(ep == null ? "Movie" : "Episode", ids, showIds, ep?.ParentIndexNumber,
-            ep?.IndexNumber, item.RunTimeTicks.Value, Edition(item), MediaKey.LastOf(ep?.IndexNumber, ep?.IndexNumberEnd));
+            ep?.IndexNumber, item.RunTimeTicks ?? 0, Edition(item), MediaKey.LastOf(ep?.IndexNumber, ep?.IndexNumberEnd));
         return key.Keys().Any() ? key : null;
     }
 
@@ -200,7 +203,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
             })
             .Where(item => Excluded(item, excluded))
-            .Select(Describe).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
+            .Select(Identify).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
         return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
     }
 
