@@ -160,10 +160,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
     }
 
+    // Call it again once the connection is saved. Until then playback goes on and nothing is recorded.
     internal Guid Prepare(User user, bool includeHistory, SyncAccount? preview = null)
     {
         var node = preview?.Node ?? store.Update(user.Id, account => account.Node);
         if (store.Read(user.Id, a => a.Links.Count > 0 && (!includeHistory || (a.Baseline.Count == 0 && a.Imported.Count == 0)))) return node;
+        var known = preview ?? store.Read(user.Id, a => a);
         var history = new Dictionary<Guid, BaseItem>();
         foreach (var played in new[] { true, false })
         {
@@ -177,20 +179,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             foreach (var item in result.Items)
                 if ((item.OwnerId == Guid.Empty || item is Video { PrimaryVersionId: not null }) && Main(item) is { } main) history[main.Id] = main;
         }
-        var known = preview ?? store.Read(user.Id, a => a);
-        // Titles emptied during a pause are not in that scan.
-        var recorded = store.Read(user.Id, a => a.Recording) ? [] : known.Recorded();
-        var titles = history.Values.Concat(recorded.Where(id => !history.ContainsKey(id)).Select(library.GetItemById).OfType<BaseItem>()).ToArray();
+        // Titles that are empty now, or that the user cannot see, are not in that scan. They are not history to share.
+        var titles = history.Values.Concat(known.Recorded().Where(id => !history.ContainsKey(id)).Select(library.GetItemById).OfType<BaseItem>()).ToArray();
         var values = Shown(user, known, titles, data.GetUserDataBatch(titles, user));
+        var rows = titles.Where(i => values.ContainsKey(i.Id))
+            .Select(i => (i.Id, history.ContainsKey(i.Id) ? Describe(i) : null, Playback(values[i.Id]))).ToArray();
         Guid Fill(SyncAccount account)
         {
-            account.Resume(includeHistory, recorded.Where(values.ContainsKey).Select(id => (id, Playback(values[id]).Value)));
-            foreach (var item in history.Values)
-            {
-                if (!values.TryGetValue(item.Id, out var state)) continue;
-                if (includeHistory) account.Track(item.Id, Describe(item), Playback(state), true);
-                else account.Baseline[item.Id] = state.Played ? -1 : state.PlaybackPositionTicks;
-            }
+            account.Resume(known, includeHistory, rows);
             return account.Node;
         }
         return preview != null ? Fill(preview) : store.Update(user.Id, Fill);

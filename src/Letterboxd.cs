@@ -56,7 +56,7 @@ public sealed partial class PersonalAIController
         var query = new InternalItemsQuery(owner)
         {
             Recursive = true, IncludeItemTypes = [BaseItemKind.Movie], IsPlayed = true, IsVirtualItem = false,
-            CollapseBoxSetItems = false, OrderBy = [(ItemSortBy.SortName, SortOrder.Ascending)],
+            CollapseBoxSetItems = false, OrderBy = LibraryFeed.Order(),
             EnableTotalRecordCount = true, StartIndex = (request.Page - 1) * 200, Limit = 200
         };
         var results = library.GetUserRootFolder().GetItems(query);

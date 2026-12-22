@@ -351,15 +351,21 @@ internal sealed record SyncAccount
 
     internal Guid[] Recorded() => [.. Local.Keys.Concat(Applied.Keys).Concat(Imported.Keys).Concat(Baseline.Keys).Distinct()];
 
-    // Brings the recorded titles up to date with Jellyfin after a pause. What changed meanwhile is not activity.
-    internal void Resume(bool history, IEnumerable<(Guid Item, long Value)> titles)
+    // Brings the account up to date with these titles, read from Jellyfin after this copy of the account. What changed
+    // while nothing was recorded is not activity. What has been recorded since that copy is newer than the titles.
+    internal void Resume(SyncAccount seen, bool history, (Guid Item, MediaKey? Media, LocalPlayback State)[] titles)
     {
-        if (!history) Baseline.Clear();
-        foreach (var (item, value) in titles)
+        static (Guid?, Guid, long?, long?) Record(SyncAccount a, Guid item) => (a.Known(item)?.Id, a.Restarted.GetValueOrDefault(item),
+            a.Imported.TryGetValue(item, out var i) ? i : null, a.Baseline.TryGetValue(item, out var b) ? b : null);
+        var newer = titles.Select(t => t.Item).Concat(Baseline.Keys).Where(i => Record(this, i) != Record(seen, i)).ToHashSet();
+        if (!history) foreach (var item in Baseline.Keys.Where(i => !newer.Contains(i)).ToArray()) Baseline.Remove(item);
+        foreach (var (item, media, state) in titles.Where(t => !newer.Contains(t.Item)))
         {
             var held = Imported.TryGetValue(item, out var last);
-            if ((held && last == value) || (value == 0 && Forget(item))) continue;
-            if (held || Known(item) != null) Import(item, value);
+            if ((!held || last != state.Value) && !(state.Value == 0 && Forget(item)) && (held || Known(item) != null)) Import(item, state.Value);
+            if (state.Value == 0) continue;
+            if (history) Track(item, media, state, true);
+            else Baseline[item] = state.Value;
         }
     }
 

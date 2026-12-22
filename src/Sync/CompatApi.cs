@@ -67,6 +67,9 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
     private static Dictionary<string,string> Ids(JsonElement row) => row.TryGetProperty("ProviderIds", out var ids)
         ? Recommendations.ExternalIds(ids.Deserialize<Dictionary<string,string>>()) ?? [] : [];
 
+    // The same as LibraryFeed.Order, for the pages of another server.
+    private const string Order = "&sortBy=SortName,SeriesSortName,DateCreated";
+
     // Stock Jellyfin has no peer lookup operation. Limit this opt-in scan to metadata
     // accessible to the verified user, and only request streams for matching titles.
     internal async Task<AvailableSite> Lookup(Guid user, string server, AvailabilityQuery query, CancellationToken ct)
@@ -80,7 +83,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             {
                 var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=false&enableImages=false" +
                     "&excludeLocationTypes=Virtual&collapseBoxSetItems=false&fields=ProviderIds" + (streams ? ",MediaSources" : "") +
-                    $"&includeItemTypes={type}&sortBy=SortName&startIndex={rows.Count}&limit=250" + extra, ct);
+                    $"&includeItemTypes={type}{Order}&startIndex={rows.Count}&limit=250" + extra, ct);
                 var total = page.GetProperty("TotalRecordCount").GetInt32();
                 var batch = page.GetProperty("Items").EnumerateArray().ToArray();
                 if (total > 10000 || rows.Count + batch.Length > total || (batch.Length == 0 && rows.Count < total))
@@ -133,7 +136,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
         while (true)
         {
             var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=true&enableImages=false&excludeLocationTypes=Virtual&collapseBoxSetItems=false&fields=ProviderIds,Path,OriginalTitle" +
-                $"&includeItemTypes={types}&sortBy=SortName&startIndex={rows.Count}&limit=250", ct);
+                $"&includeItemTypes={types}{Order}&startIndex={rows.Count}&limit=250", ct);
             var total = page.GetProperty("TotalRecordCount").GetInt32();
             var items = page.GetProperty("Items");
             if (total > 100000 || rows.Count + items.GetArrayLength() > total ||

@@ -655,10 +655,31 @@ internal static class SyncChecks
                     if (random.Next(3) != 0) state = random.Next(3) switch { 0 => 0, 1 => -1, _ => random.Next(1, 4) * 10000000000 };
                     var history = random.Next(2) == 0;
                     log.Add((history ? "resume with history " : "resume ") + state);
-                    account.Resume(history, account.Recorded().Contains(item) ? [(item, state)] : []);
-                    if (state != 0 && history) account.Track(item, movie, Now(), true);
-                    else if (state != 0) account.Baseline[item] = state;
+                    (Guid, MediaKey?, LocalPlayback)[] scan = state != 0 || account.Recorded().Contains(item) ? [(item, movie, Now())] : [];
+                    var seen = account with { Local = new(account.Local), Applied = new(account.Applied), Baseline = new(account.Baseline),
+                        Imported = new(account.Imported), Restarted = new(account.Restarted) };
+                    account.Resume(seen, history, scan);
                     Expect(history || Known()?.Id == known?.Id, "what changed during a pause is not activity");
+                    (known, seen, revision) = (Known(), account with { Baseline = new(account.Baseline) }, account.Revision);
+                    account.Resume(account, history, scan);
+                    Expect(account.Revision == revision && Known()?.Id == known?.Id && account.Baseline.Count == seen.Baseline.Count,
+                        "looking again changes nothing");
+                    if (random.Next(3) == 0)
+                    {
+                        // Something is played after the library was read and before that is recorded.
+                        seen = account with { Local = new(account.Local), Applied = new(account.Applied), Baseline = new(account.Baseline),
+                            Imported = new(account.Imported), Restarted = new(account.Restarted) };
+                        var start = random.Next(2) == 0;
+                        if (start) { account.Baseline.Remove(item); seen.Baseline.Remove(item); }
+                        else state = state == -1 ? 0 : -1;
+                        log.Add((start ? "meanwhile start " : "meanwhile ") + state);
+                        account.Observe(item, movie, Now(), start ? LocalChange.Start : LocalChange.Mark);
+                        var (latest, count, kept) = (Known(), account.Revision, account.Baseline.ContainsKey(item));
+                        account.Resume(seen, history, scan);
+                        Expect((start && history && !kept) || (count == account.Revision && Known()?.Id == latest?.Id
+                            && account.Baseline.GetValueOrDefault(item, state) == state && (!kept || account.Baseline.ContainsKey(item))),
+                            "what is played meanwhile is newer than what was read");
+                    }
                     Expect(state != 0 || Known() is not { } last || last.Value == 0 || account.Imported.ContainsKey(item) || account.IsRestarted(item),
                         "a title emptied during a pause is not shared");
                 }

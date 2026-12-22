@@ -47,6 +47,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     var revisions = request.Mask != 0 && request.IncludeLinked
                         ? await engine.ProviderBaseline(user, ct) : null;
                     lock (imports.Gate(id)) hub.Configure(id, provider, request.Session, request.Mask, request.IncludeLinked, request.Minutes, excluded, revisions);
+                    if (request.Mask != 0) engine.Catalog.Prepare(user, false);
                     return NoContent();
                 case "Disconnect":
                     return Ok(new { Revoked = await hub.Remove(id, provider, request.Session) });

@@ -87,7 +87,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         try
         {
             var session = channel.Remote;
-            for (int attempt = 0; attempt < 2; attempt++)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, peer.Url.TrimEnd('/') + "/AI/Sync/Peer/" + action);
                 request.Headers.Add("X-Sync-Peer", store.Config.Name);
@@ -99,7 +99,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                     JsonContent.Create(packet, options: JsonSerializerOptions.Default);
                 using var response = await _client.SendAsync(request, ct).ConfigureAwait(false);
                 // A stale session is rejected before any account operation runs.
-                if (response.StatusCode == System.Net.HttpStatusCode.PreconditionRequired && attempt == 0 &&
+                if (response.StatusCode == System.Net.HttpStatusCode.PreconditionRequired && attempt < 2 &&
                     response.Headers.TryGetValues("X-Sync-Session", out var values) &&
                     Guid.TryParseExact(values.FirstOrDefault(), "N", out var next) && next != Guid.Empty && next != session)
                 {
@@ -309,7 +309,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     {
         if (store.Peer(peer) == null || mode is not ("Merge" or "Future")) throw new InvalidOperationException("Invalid");
         catalog.Prepare(user, mode == "Merge");
-        return store.Update(user.Id, account =>
+        var result = store.Update(user.Id, account =>
         {
             if (account.Links.Any(l => l.Peer == peer) || account.Drafts.Any(d => d.Peer == peer && d.Prepared != null))
                 throw new InvalidOperationException("Linked");
@@ -318,6 +318,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             account.Invites.Add(invite);
             return new { invite.Code, invite.Expires, invite.Mode };
         });
+        catalog.Prepare(user, mode == "Merge");
+        return result;
     }
 
     internal async Task<object> Preview(User user, string peer, string code, string mode, LinkRules rules, CancellationToken ct)
@@ -340,6 +342,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             a.Drafts.Add(waiting);
             return true;
         });
+        catalog.Prepare(user, mode == "Merge");
         return new { waiting.Id, AwaitingApproval = true };
     }
 

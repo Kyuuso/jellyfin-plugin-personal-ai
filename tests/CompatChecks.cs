@@ -494,8 +494,10 @@ internal static class CompatChecks
             }
             else
             {
-                var rows = request.RequestUri.Query.Contains("Series") ? [] : Enumerable.Range(1, films).Select(n => (object)new { Id = Id(n), Type = "Movie",
+                var rows = request.RequestUri.Query.Contains("includeItemTypes=Series") ? [] : Enumerable.Range(1, films).Select(n => (object)new { Id = Id(n), Type = "Movie",
                     Name = "Film", ProviderIds = new { Tmdb = n.ToString() }, RunTimeTicks = Hour, UserData = State(n) }).ToArray();
+                // Titles that tie have no fixed order from one page to the next.
+                if (Pages % 2 == 1 && !request.RequestUri.Query.Contains("DateCreated")) Array.Reverse(rows);
                 Pages++;
                 await Task.Delay(PageDelay, ct);
                 var first = int.Parse(System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["startIndex"]!);
