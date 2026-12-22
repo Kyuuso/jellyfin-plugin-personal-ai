@@ -137,7 +137,8 @@ internal static class ProviderChecks
         {
             File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, "A", [], config)));
             var store = new SyncStore(root.FullName);
-            using var hub = new ProviderHub(store, client, vault);
+            using var hub = new ProviderHub(store, client, vault) { TraktPause = TimeSpan.FromMilliseconds(120) };
+            await CheckMissing(check, store, hub, fake, tok, ct);
             await CheckHeads(check, store, hub, fake, tok, movie, ct);
             await hub.Connect(owner, 1, tok, ct);
             var saved = store.Read(owner, a => a.Providers.Single());
@@ -242,6 +243,29 @@ internal static class ProviderChecks
         finally { root.Delete(recursive: true); }
     }
 
+    private static async Task CheckMissing(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
+        ProviderToken token, CancellationToken ct)
+    {
+        foreach (var (provider, state) in new[] { (1, HttpStatusCode.NotFound), (1, HttpStatusCode.UnprocessableEntity), (2, HttpStatusCode.NotFound) })
+        {
+            var owner = Guid.NewGuid();
+            await hub.Connect(owner, provider, token, ct);
+            hub.Configure(owner, provider, store.Read(owner, a => a.Providers.Single().Authorization), provider == 1 ? 1 : 4, false, 15, []);
+            var account = store.Read(owner, a => a);
+            ProgressPoint Watched(int sequence, string id) => ProgressPoint.New(account.Node, sequence, provider == 1
+                ? new("Movie", new() { ["Tmdb"] = id }, null, null, null, 60000000000, "")
+                : new("Episode", new(), new() { ["AniList"] = id }, 1, 3, 12000000000, ""), 0, true, DateTimeOffset.UtcNow, []);
+            var missing = Watched(1, "404404");
+            var valid = Watched(2, provider == 1 ? "900" : "321");
+            fake.Missing = state;
+            await hub.Dispatch(owner, new([account.Node], [missing, valid], []), account.PolicyRevision, true, (_, f) => f, ct);
+            var after = store.Read(owner, a => a.Providers.Single());
+            check(after.Deliveries[missing.Id].State == "Skipped" && after.Deliveries[valid.Id].State == "Confirmed" &&
+                after.RetryAfter == default && after.Error == null,
+                $"provider {provider} answering {(int)state} for one title cannot hold back the next one");
+        }
+    }
+
     private static async Task CheckHeads(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
         ProviderToken token, MediaKey movie, CancellationToken ct)
     {
@@ -310,6 +334,30 @@ internal static class ProviderChecks
         await Dispatch(old, unrelated);
         check(fake.Progress.Count == before + 1 && store.Read(owner, s => s.Providers.Single().Deliveries.ContainsKey(unrelated.Id)),
             "unrelated titles can still advance");
+
+        store.Update(owner, s =>
+        {
+            s.Applied.Clear();
+            s.Providers.Single().Minutes = 1440;
+            s.Providers.Single().Next = default;
+            return true;
+        });
+        fake.Sent.Clear();
+        var backlog = Enumerable.Range(0, 6).Select(n => ProgressPoint.New(a, 200 + n,
+            movie with { Ids = new() { ["Tmdb"] = (910 + n).ToString() } }, latest.Position, false, latest.At, [])).ToArray();
+        Task Poll() => hub.Dispatch(owner, frame with { Points = backlog }, account.PolicyRevision, false, (_, f) => f, ct);
+        before = fake.Progress.Count;
+        await Poll();
+        await Poll();
+        check(fake.Progress.Count == before + 6 && store.Read(owner, s => s.Providers.Single().Next) > DateTimeOffset.UtcNow.AddHours(23),
+            "a daily schedule drains its backlog before waiting for the next day");
+        var gaps = fake.Sent.Take(5).Zip(fake.Sent.Skip(1).Take(4), (x, y) => System.Diagnostics.Stopwatch.GetElapsedTime(x, y).TotalMilliseconds).ToArray();
+        check(gaps.Length == 4 && gaps.All(g => g >= 100), "Trakt writes in one batch respect the one per second limit");
+
+        fake.DenyNext = true;
+        await Dispatch(ProgressPoint.New(a, 300, movie with { Ids = new() { ["Tmdb"] = "920" } }, latest.Position, false, latest.At, []));
+        check(store.Read(owner, s => s.Providers.Single().Error) == "Vuelve a autorizar la cuenta.",
+            "a revoked token asks for a new authorization");
     }
 
     private sealed class Mock : HttpMessageHandler
@@ -318,12 +366,18 @@ internal static class ProviderChecks
         public readonly List<double> Progress = [];
         public bool NoLeaks = true;
         public bool RejectNext;
+        public bool DenyNext;
+        public HttpStatusCode Missing = HttpStatusCode.NotFound;
+        public readonly List<long> Sent = [];
         public Action? OnWrite;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var uri = req.RequestUri!;
+            if (DenyNext) { DenyNext = false; return new HttpResponseMessage(HttpStatusCode.Unauthorized); }
             if (RejectNext) { RejectNext = false; return new HttpResponseMessage(HttpStatusCode.TooManyRequests); }
             var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
+            if (body.Contains("404404")) return new HttpResponseMessage(Missing);
+            if (uri.Host == "api.trakt.tv" && req.Method == HttpMethod.Post) Sent.Add(System.Diagnostics.Stopwatch.GetTimestamp());
             if (uri.Scheme != "https") throw new Exception("non-TLS provider");
             if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;
             if (uri.Host != "auth.trakt.tv" && req.Headers.Authorization?.Parameter != "only-this-user") throw new Exception("authorization");

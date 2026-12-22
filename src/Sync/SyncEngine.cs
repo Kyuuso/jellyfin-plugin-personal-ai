@@ -23,6 +23,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = PeerChannel.MaxEnvelope
     };
 
+    private readonly FrameCache _frames = new();
+
     private void OnSave(object? sender, UserDataSaveEventArgs args)
     {
         try { catalog.Observe(args); }
@@ -150,7 +152,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         (await Gather(user, [], true, ct)).Revisions;
 
     private async Task<SyncFrame> Gather(User user, Guid[] visited, bool metadataOnly, CancellationToken ct,
-        int budget = SyncWalk.Budget)
+        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return new([], [], []);
@@ -160,8 +162,10 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)))
         {
             if (!walk.TryVisit(link.Other, out var path)) { frames.Add(new([], [], [link.Peer])); continue; }
-            var answer = await WalkCall(walk, link.Peer, "Read", new(link.Id, link.Token, account.Node, path, MetadataOnly: metadataOnly,
-                Wanted: link.Policy.Receive, Services: link.Policy.Services, Clears: link.Policy.Clears), ct);
+            var held = metadataOnly ? null : _frames.Find(link.Id, path);
+            var answer = _frames.Restore(link.Id, path, held, await WalkCall(walk, link.Peer, "Read", new(link.Id, link.Token, account.Node, path,
+                MetadataOnly: metadataOnly, Wanted: link.Policy.Receive, Services: link.Policy.Services, Clears: link.Policy.Clears,
+                Known: held?.Digest), ct));
             if (answer.Error == "Removed") { store.Unlink(user.Id, link.Id); continue; }
             if (answer.Frame is not { } remote || !remote.Nodes.Contains(link.Other)
                 || remote.Points.Any(p => p.Clock.GetValueOrDefault(account.Node) > account.Revision + 10_000_000))
@@ -169,11 +173,13 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 frames.Add(new([], [], [link.Peer]));
                 continue;
             }
-            walk.Include(remote.Nodes);
+            // Frame nodes also list Quick Connect sessions, which must not use up the account limit.
+            walk.Include(answer.Seen is { Length: > 0 and <= 8 } seen && seen.Contains(link.Other) ? seen : remote.Nodes);
             if (store.Read(user.Id, a => a.Links.Any(l => l.Id == link.Id))) frames.Add(In(user, link.Policy, remote.Filter(link)));
         }
         if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Node == account.Node))
             throw new InvalidOperationException("Rules changed");
+        reached?.UnionWith(walk.Reached);
         return SyncFrame.Join(frames);
     }
 
@@ -307,11 +313,13 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var wire = new SyncWire(id, pending.Token, node, MetadataOnly: mode == "Future", Wanted: rules.Receive);
         var claim = await Call(peer, "Offer", wire, ct);
         var offer = claim.Offer ?? throw new InvalidOperationException(claim.Error ?? "Invalid");
-        var local = Out(user, rules, node, await Gather(user, [], offer.Mode == "Future", ct), offer.Wanted);
+        var accounts = new HashSet<Guid>();
+        var local = Out(user, rules, node, await Gather(user, [], offer.Mode == "Future", ct, reached: accounts), offer.Wanted);
+        accounts.UnionWith(claim.Seen ?? offer.Frame.Nodes);
         if (local.Offline.Length > 0 || offer.Frame.Offline.Length > 0)
             return new { Partial = true, Offline = local.Offline.Union(offer.Frame.Offline).ToArray(),
                 Counts = new[] { catalog.Inspect(user, account, In(user, rules, offer.Frame)).Preview } };
-        if (offer.Node == node || offer.Mode != mode || local.Nodes.Union(offer.Frame.Nodes).Count() > 8)
+        if (offer.Node == node || offer.Mode != mode || accounts.Count > 8)
             throw new InvalidOperationException("Invalid");
         var counts = await Compare(user, In(user, rules, offer.Frame), [], ct);
         var remote = await Call(peer, "Plan", wire with { Code = null, Incoming = local }, ct);
@@ -457,9 +465,11 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             if (!invite.Approved) return new(Error: "AwaitingApproval");
             if (action == "Offer")
             {
-                var frame = await Gather(user, [], invite.Mode == "Future", ct);
+                var reached = new HashSet<Guid>();
+                var frame = await Gather(user, [], invite.Mode == "Future", ct, reached: reached);
                 if (!store.Read(user.Id, a => a.Invites.Any(i => Pending(i) && i.Approved))) return new(Error: "Expired");
-                return new(Offer: new(account.Node, Out(user, rules, account.Node, frame, invite.Wanted), invite.Mode, invite.Expires, rules.Receive));
+                return new(Offer: new(account.Node, Out(user, rules, account.Node, frame, invite.Wanted), invite.Mode, invite.Expires, rules.Receive),
+                    Seen: reached.ToArray());
             }
             if (wire.Incoming == null || !wire.Incoming.Nodes.Contains(wire.Node)
                 || (invite.Mode == "Future" && wire.Incoming.Points.Length > 0)) return new(Error: "Invalid");
@@ -487,7 +497,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (target == null)
         {
             var waiting = store.Find(a => a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow && d.Prepared != null && Matches(d.Prepared)));
-            if (waiting == null) return new(Error: "Removed");
+            if (waiting == null) return new(Error: store.Damaged ? "Offline" : "Removed");
             if (action == "Remove")
             {
                 store.Revoke(waiting.Value,wire.Link);
@@ -515,11 +525,13 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             return new(Counts: counts, Seen: reached.ToArray());
         }
         if (action != "Read") return new(Error: "Invalid");
-        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs);
+        var visited = new HashSet<Guid>();
+        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited);
         var source = store.Read(target.Value, a => a);
-        return source.Links.FirstOrDefault(Matches) is { } active
-            ? new(Frame: ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears),
-                (r, f) => catalog.Restrict(local, r, f), providers.Ready))
-            : new(Error: "Removed");
+        if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
+        var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears),
+            (r, f) => catalog.Restrict(local, r, f), providers.Ready);
+        var digest = wire.MetadataOnly ? null : FrameCache.Digest(result);
+        return new(Frame: digest != null && wire.Known == digest ? null : result, Seen: visited.ToArray(), Digest: digest);
     }
 }

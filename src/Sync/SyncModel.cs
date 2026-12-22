@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
@@ -44,6 +45,13 @@ internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPe
 internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dictionary<string, string>? Series,
     int? Season, int? Episode, long Duration, string Edition)
 {
+    // Keep only a known label. File names and paths never leave this server or reach its sync file.
+    // The path can come from another Jellyfin on a different operating system.
+    internal static string EditionOf(string? path) => Regex.Match(
+        Path.GetFileNameWithoutExtension((path ?? "").Split('/', '\\')[^1]),
+        @"\b(director['’]?s cut|extended|theatrical|final cut|unrated|uncut|remastered)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Value.ToLowerInvariant();
+
     private static bool Agree(Dictionary<string, string>? a, Dictionary<string, string>? b)
     {
         if (a == null || b == null) return false;
@@ -93,6 +101,8 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         sequence = Math.Max(sequence, checked(clock.GetValueOrDefault(origin) + 1));
         if (sequence is <= 0 or > MaxRevision) throw new InvalidOperationException("Invalid local revision");
         clock[origin] = sequence;
+        // Peers reject a whole message over one future date. Stored playback dates are not always right.
+        if (historical && at > DateTimeOffset.UtcNow) at = DateTimeOffset.UtcNow;
         return new(Guid.NewGuid(), origin, sequence, media, played ? 0 : position, played, at, clock, historical);
     }
 
@@ -112,6 +122,11 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         return points.Where(p => !points.Any(q => p.Id != q.Id && q.Dominates(p)))
             .OrderBy(p => p.Id).ToArray();
     }
+
+    // Independent changes that end in the same state need no decision. Null means a real conflict.
+    internal static ProgressPoint? Agreed(ProgressPoint[] heads, ProgressPoint? current = null) =>
+        heads.Length > 0 && heads.All(h => h.Played == heads[0].Played && h.Position == heads[0].Position)
+            ? heads.FirstOrDefault(h => h.Id == current?.Id) ?? heads[0] : null;
 
     internal bool Dominates(ProgressPoint other) =>
         other.Clock.All(k => Clock.GetValueOrDefault(k.Key) >= k.Value) &&
@@ -191,6 +206,14 @@ internal sealed record SyncAccount
             Revision = Math.Max(Revision, seen);
         }
     }
+    // After the last Jellyfin connection closes, remote state becomes a plain local baseline.
+    internal void ForgetRemote()
+    {
+        if (Links.Count != 0 || Jellyfin.Count != 0) return;
+        foreach (var (item, point) in Applied) Baseline[item] = point.Played ? -1 : point.Position;
+        Applied.Clear();
+        LastSync = null;
+    }
     public long PolicyRevision { get; set; }
     public List<CompatAccount> Jellyfin { get; set; } = [];
     public List<ProviderAccount> Providers { get; set; } = [];
@@ -242,7 +265,7 @@ internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTi
 internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
     string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false,
     int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false,
-    AvailabilityQuery? Lookup = null, bool Forwarded = false);
+    AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
-    bool Availability = false, AvailableSite[]? Sites = null);
+    bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null);

@@ -87,6 +87,17 @@ internal static class SyncChecks
             "causal rewind wins even with clocks thirteen minutes apart");
         var resolved = ProgressPoint.New(c, 2, movie, 0, true, t.AddSeconds(3), [later, rival]);
         check(ProgressPoint.Heads([rival, later, resolved, first]).Single().Id == resolved.Id, "resolution dominates both branches");
+        var seenHere = ProgressPoint.New(a, 3, movie, 0, true, t.AddYears(-1), [], historical: true);
+        var seenThere = ProgressPoint.New(c, 3, movie, 0, true, t, []);
+        var both = ProgressPoint.Heads([seenHere, seenThere]);
+        check(both.Length == 2 && ProgressPoint.Agreed(both, seenHere)?.Id == seenHere.Id &&
+            ProgressPoint.Agreed(both, seenThere)?.Id == seenThere.Id && ProgressPoint.Agreed(both, first)?.Id == both[0].Id,
+            "a title watched on both servers is not a conflict and keeps the known event");
+        check(ProgressPoint.Agreed([later, rival]) == null && ProgressPoint.Agreed([later, seenThere]) == null &&
+            ProgressPoint.Agreed([]) == null, "different states still need a decision");
+        check(ProgressPoint.New(a, 1, movie, 0, true, t.AddYears(5), [], historical: true).Valid(),
+            "a wrong stored date cannot invalidate the whole history");
+        FrameChecks(check, movie, a);
         var localState = new LocalPlayback(true, 0, t);
         var conflict = new SyncConflict(Guid.NewGuid(), "Local", [later, rival], localState);
         check(conflict.Version != (conflict with { Local = localState with { Played = false, Position = 12 } }).Version &&
@@ -234,6 +245,8 @@ internal static class SyncChecks
             File.WriteAllText(damaged,"{");
             var store = new SyncStore(directory.FullName);
             check(store.Unavailable(a) && !store.Unavailable(b), "isolated corrupt account");
+            check(store.Damaged && !new SyncStore(Path.Combine(directory.FullName, "none")).Damaged,
+                "peers are told to wait instead of dropping a link that may be in the unreadable file");
             var rejected = false;
             try { store.Update(a, account => ++account.Revision); }
             catch (InvalidOperationException) { rejected=true; }
@@ -254,6 +267,44 @@ internal static class SyncChecks
             StoreIsolation(store, folder.FullName, b, check);
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    private static void FrameChecks(Action<bool, string> check, MediaKey movie, Guid node)
+    {
+        var clock = new TestClock();
+        var cache = new FrameCache(clock);
+        var link = Guid.NewGuid();
+        Guid[] path = [Guid.NewGuid(), Guid.NewGuid()];
+        SyncFrame Frame(int sequence) => new([node], [ProgressPoint.New(node, sequence, movie, 0, true, DateTimeOffset.UtcNow, [])], [],
+            new() { [node] = sequence });
+        // Same rule as the Read operation.
+        SyncReply Answer(SyncFrame frame, FrameCache.Held? held)
+        {
+            var digest = FrameCache.Digest(frame);
+            return new(Frame: held?.Digest == digest ? null : frame, Digest: digest);
+        }
+        var frame = Frame(1);
+        check(cache.Find(link, path) == null && cache.Restore(link, path, null, Answer(frame, null)).Frame == frame,
+            "the first poll receives the full history");
+        var held = cache.Find(link, [path[1], path[0]])!;
+        var idle = Answer(frame, held);
+        check(idle.Frame == null && cache.Restore(link, path, held, idle).Frame == frame, "an idle poll confirms the held snapshot without sending it");
+        check(cache.Find(Guid.NewGuid(), path) == null && cache.Find(link, [path[0]]) == null, "a snapshot never crosses to another link or route");
+        check(cache.Restore(link, path, held, new(Error: "Removed")).Frame == null &&
+            cache.Restore(link, path, held, new(Digest: new string('0', 64))).Frame == null, "a revoked or unknown answer never returns held data");
+        foreach (var changed in new[] { frame with { Offline = ["C"] }, frame with { Revisions = new() { [node] = 2 } },
+            frame with { Points = [frame.Points[0] with { Services = 0, MayForward = !frame.Points[0].MayForward }] }, frame with { Points = [] } })
+            check(Answer(changed, held).Frame == changed, "any change in the answer sends the new snapshot");
+        var next = Frame(2);
+        cache.Restore(link, path, held, Answer(next, held));
+        check(cache.Find(link, path)!.Frame == next && cache.Restore(link, path, held, idle).Frame == frame,
+            "a new snapshot replaces the old one without breaking a poll already in progress");
+        for (var i = 0; i < 6; i++) cache.Restore(link, [Guid.NewGuid()], null, Answer(frame, null));
+        check(cache.Find(link, path) == null, "held snapshots are bounded per link");
+        cache.Restore(link, path, null, Answer(frame, null));
+        clock.Now += 601;
+        cache.Restore(Guid.NewGuid(), path, null, Answer(frame, null));
+        check(cache.Find(link, path) == null, "snapshots of an unused link expire");
     }
 
     private static void StoreIsolation(SyncStore store, string folder, Guid healthy, Action<bool, string> check)
@@ -293,7 +344,10 @@ internal static class SyncChecks
             return store.Update(healthy, a => ++commits, current);
         });
         check(scans == 2 && result == 1 && commits == 1, "overlapping refreshes may replan but cannot repeat side effects");
-        store.Update(healthy, a => ++a.PolicyRevision);
+        store.Progress(healthy, a => { a.Revision++; return true; });
+        check(store.Reconcile(healthy, basis, current => current.Revision) == basis.Revision + 1,
+            "playback during a slow poll does not discard the poll and is part of the comparison");
+        store.Update(healthy, a => { a.Revision--; return ++a.PolicyRevision; });
         try { store.Reconcile(healthy, basis, current => ++commits); }
         catch (InvalidOperationException) { }
         check(commits == 1, "a policy change invalidates the entire gathered frame");

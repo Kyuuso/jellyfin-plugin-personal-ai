@@ -43,16 +43,21 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
         return parent + "|" + string.Join("|", (ids ?? []).OrderBy(k => k.Key).Select(k => k.Key + "=" + k.Value));
     }
 
-    private static bool Matches(ImportInput input, BaseItem item)
+    private static bool Matches(ImportInput input, BaseItem item, bool partial = false)
     {
         if (input.Type != item.GetType().Name) return false;
         if (input.Title != null) return input.MatchesTitle(item.Name, item.OriginalTitle, item.ProductionYear);
         if (input.ProviderIds == null) return true;
         var ids = Recommendations.ExternalIds(item.ProviderIds);
-        return ids != null && Recommendations.ExternalIds(input.ProviderIds)!.All(k => ids.GetValueOrDefault(k.Key) == k.Value);
+        if (ids == null) return false;
+        var wanted = Recommendations.ExternalIds(input.ProviderIds)!;
+        if (!partial) return wanted.All(k => ids.GetValueOrDefault(k.Key) == k.Value);
+        var shared = wanted.Where(k => ids.ContainsKey(k.Key)).ToArray();
+        return shared.Length > 0 && shared.All(k => ids[k.Key] == k.Value);
     }
 
-    internal (MatchResult[] Results, ImportRow[] Rows) Resolve(ImportInput[] inputs, bool edit)
+    // Services list every ID they know. With partial, a title missing some of them still matches if the shared IDs agree.
+    internal (MatchResult[] Results, ImportRow[] Rows) Resolve(ImportInput[] inputs, bool edit, bool partial = false)
     {
         var ids = inputs.Where(i => i.Id != null).Select(i => Guid.Parse(i.Id!)).ToHashSet();
         var titles = inputs.Where(i => i.Title != null).Select(i => (i.Year, ImportInput.TitleKey(i.Title))).ToHashSet();
@@ -88,7 +93,7 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
                 return visible.TryGetValue(Guid.Parse(input.Id), out var local) && Matches(input, local)
                     ? new MatchResult(index, "Matched", local.Id.ToString("N"), Title(local))
                     : new MatchResult(index, "Unmatched");
-            var found = visible.Values.Where(item => Matches(input, item)).Take(2).ToArray();
+            var found = visible.Values.Where(item => Matches(input, item, partial)).Take(2).ToArray();
             return found.Length switch
             {
                 1 => new MatchResult(index, "Matched", found[0].Id.ToString("N"), Title(found[0])),

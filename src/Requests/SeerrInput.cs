@@ -85,7 +85,8 @@ internal sealed record SeerrMatch(string Type, int Tmdb, string Title, int? Year
     internal SeerrInput AsInput()
     {
         var ids = new Dictionary<string, string> { ["Tmdb"] = Tmdb.ToString() };
-        if (Imdb != null) ids.Add("Imdb", Imdb);
+        // TMDB can return an empty IMDb ID.
+        if (!string.IsNullOrEmpty(Imdb)) ids.Add("Imdb", Imdb);
         if (Tvdb > 0) ids.Add("Tvdb", Tvdb.Value.ToString());
         return new(Type, Title, Year, ProviderIds: ids, Seasons: Type == "Series" ? Seasons : null);
     }

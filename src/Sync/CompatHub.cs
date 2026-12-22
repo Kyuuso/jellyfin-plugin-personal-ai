@@ -154,7 +154,11 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var link = store.Update(owner, a =>
             {
                 var old = a.Jellyfin.Single(c => c.Server == server && c.Node == session);
-                if (rules == null) a.Jellyfin.Remove(old);
+                if (rules == null)
+                {
+                    a.Jellyfin.Remove(old);
+                    a.ForgetRemote();
+                }
                 else
                 {
                     if (Find(server)?.Url != old.Url) throw new InvalidOperationException();
@@ -254,10 +258,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         }
         foreach (var (id, group) in groups)
         {
-            var heads = ProgressPoint.Heads(group);
             var item = byId[id];
-            if (heads.Length != 1) { conflicts++; continue; }
-            var p = heads[0];
+            if (ProgressPoint.Agreed(ProgressPoint.Heads(group)) is not { } p) { conflicts++; continue; }
             if (item.Same(p) || c.Delivered.GetValueOrDefault(id) == p.Id) continue;
             var previous = c.Seen.GetValueOrDefault(id)?.Point;
             if (item.Played || (item.Value != 0 && (previous == null || !p.Dominates(previous))))

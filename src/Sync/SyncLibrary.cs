@@ -10,7 +10,6 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Entities;
 using Microsoft.EntityFrameworkCore;
-using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
@@ -31,12 +30,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var ep = item as Episode;
         var ids = Recommendations.ExternalIds(item.ProviderIds) ?? [];
         var showIds = Recommendations.ExternalIds(ep?.Series?.ProviderIds);
-        // Never put file names, paths or untrusted metadata in a remote frame.
-        var edition = Regex.Match(Path.GetFileNameWithoutExtension(item.Path) ?? "",
-            @"\b(director['’]?s cut|extended|theatrical|final cut|unrated|uncut|remastered)\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Value.ToLowerInvariant();
         var key = new MediaKey(ep == null ? "Movie" : "Episode", ids, showIds, ep?.ParentIndexNumber,
-            ep?.IndexNumber, item.RunTimeTicks.Value, edition);
+            ep?.IndexNumber, item.RunTimeTicks.Value, MediaKey.EditionOf(item.Path));
         return key.Keys().Any() ? key : null;
     }
 
@@ -89,7 +84,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var catalog = Catalog(user);
         var source = entries.DistinctBy(e => e.Kind + "/" + string.Join("/", e.Ids.OrderBy(p => p.Key))).ToArray();
         if (source.Length == 0) return ([], 0);
-        var matches = catalog.Resolve(source.Select(e => new ImportInput(e.Kind, ProviderIds: e.Ids)).ToArray(), false).Results;
+        var matches = catalog.Resolve(source.Select(e => new ImportInput(e.Kind, ProviderIds: e.Ids)).ToArray(), false, partial: true).Results;
         var series = matches.Where(m => m.Id != null && source[m.Index] is { Kind: "Series", Score: null })
             .GroupBy(m => Guid.Parse(m.Id!)).ToDictionary(g => g.Key, g => g.Max(m => source[m.Index].Episodes));
         IEnumerable<Guid> EpisodeIds()
@@ -256,10 +251,11 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var current = account.Applied.GetValueOrDefault(id) ?? account.Local.GetValueOrDefault(id);
             if (current != null) candidates.Add(current);
             var heads = ProgressPoint.Heads(candidates);
+            var head = ProgressPoint.Agreed(heads, current);
             var state = states[id];
-            if (heads.Length == 0 || (heads.Length == 1 && heads[0].Id == current?.Id)) continue;
-            if (heads.Length > 1 || Playing(user.Id, id) || (state.Played && !heads[0].Played && !heads[0].ValidClear())
-                || (current != null && !Same(current, state)) || (current == null && (state.Played || state.PlaybackPositionTicks > 0)))
+            if (heads.Length == 0 || (head != null && head.Id == current?.Id)) continue;
+            if (head == null || Playing(user.Id, id) || (!Same(head, state) && ((state.Played && !head.Played && !head.ValidClear())
+                || (current != null && !Same(current, state)) || (current == null && (state.Played || state.PlaybackPositionTicks > 0)))))
             {
                 var local = (state.Played || state.PlaybackPositionTicks > 0) &&
                     (current == null || !Same(current, state) || !heads.Any(h => h.Id == current.Id) ||
@@ -267,14 +263,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 conflicts.Add(new(id, items[id].Name, heads, local));
                 continue;
             }
-            if (!Same(heads[0], state)) changes++;
+            if (!Same(head, state)) changes++;
             if (!preview)
             {
                 // Save against Jellyfin's canonical item so its user-data cache also sees the change.
                 var target = library.GetItemById(id);
-                if (target == null || Describe(target) is not { } media || !media.Compatible(heads[0].Media))
-                    pending.Add(heads[0]);
-                else writes.Add((target, heads[0], Playback(state)));
+                if (target == null || Describe(target) is not { } media || !media.Compatible(head.Media))
+                    pending.Add(head);
+                else writes.Add((target, head, Playback(state)));
             }
         }
         var digest = !preview ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(

@@ -234,7 +234,8 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
                 query = "query($id:Int!){Media(id:$id,type:ANIME){episodes mediaListEntry{progress status}}}", variables = new { id } }, ct);
         }
         catch (Exception ex) when (!reconcile && !ct.IsCancellationRequested &&
-            ex is HttpRequestException or TaskCanceledException or InvalidDataException or JsonException)
+            ex is HttpRequestException { StatusCode: not (HttpStatusCode.Unauthorized or HttpStatusCode.NotFound) }
+                or TaskCanceledException or InvalidDataException or JsonException)
         {
             // Only a read was attempted. Retrying cannot duplicate a mutation.
             return "Retry";

@@ -40,6 +40,46 @@ internal sealed class SyncWalk
     }
 }
 
+// Most polls find nothing new. The caller names the snapshot it already holds and the origin still
+// builds the current one, but only sends it if it changed. Without that live answer nothing is reused.
+internal sealed class FrameCache(TimeProvider? clock = null)
+{
+    internal sealed record Held(Guid Link, string Path, string Digest, SyncFrame Frame, long Used);
+
+    // The same link returns a different frame for each set of accounts the walk has already visited.
+    internal const int Limit = 4;
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly List<Held> _rows = [];
+
+    internal static string Digest(SyncFrame frame) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(frame)));
+
+    private static string Key(Guid[] path) => string.Join(',', path.Order());
+
+    internal Held? Find(Guid link, Guid[] path)
+    {
+        var key = Key(path);
+        lock (_rows) return _rows.Find(r => r.Link == link && r.Path == key);
+    }
+
+    // Uses the row named in the request, since another poll may have replaced it meanwhile.
+    internal SyncReply Restore(Guid link, Guid[] path, Held? named, SyncReply reply)
+    {
+        if (reply is not { Error: null, Digest.Length: 64 }) return reply;
+        var frame = reply.Frame ?? (named?.Digest == reply.Digest ? named.Frame : null);
+        if (frame == null) return reply;
+        var key = Key(path);
+        lock (_rows)
+        {
+            var now = _clock.GetTimestamp();
+            _rows.RemoveAll(r => (r.Link == link && r.Path == key) || _clock.GetElapsedTime(r.Used, now) > TimeSpan.FromMinutes(10));
+            _rows.Add(new(link, key, reply.Digest, frame, now));
+            if (_rows.Count(r => r.Link == link) > Limit) _rows.Remove(_rows.First(r => r.Link == link));
+        }
+        return reply with { Frame = frame };
+    }
+}
+
 internal sealed class ManualSyncLimit(TimeProvider? time = null, int capacity = 4, int refillSeconds = 3)
 {
     private readonly TimeProvider _clock = time ?? TimeProvider.System;

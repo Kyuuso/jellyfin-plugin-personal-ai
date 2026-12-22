@@ -365,6 +365,18 @@ def run():
     assert read("c")["Played"] and not status("c")["Conflicts"]
     assert read("a")["PlaybackPositionTicks"] == 26400000000 and not read("a")["Played"]
     print("PASS - stale choice rejected, pre-link watched state kept locally without re-export", flush=True)
+    for scope in ("Merge", "Future"):
+        reset()
+        for site in "ac": update(site, 0, True)
+        pair = preview("a", "c", scope)
+        assert all(r["Conflicts"] == r["Changes"] == 0 for r in pair["Counts"]), pair
+        sync("c", "Confirm", Id=pair["Id"])
+        if scope == "Future":
+            update("a", 26300000000)
+            update("a", 0, True)
+        for site in "aca": sync(site, "Now")
+        for site in "ac": assert read(site)["Played"] and not status(site)["Conflicts"], (scope, site, status(site)["Conflicts"])
+    print("PASS - a title already watched on both servers is not a conflict", flush=True)
     reset()
     ab = preview("a", "b", "Merge")
     sync("b", "Confirm", Id=ab["Id"])

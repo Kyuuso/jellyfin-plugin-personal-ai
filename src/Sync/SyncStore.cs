@@ -17,6 +17,8 @@ internal sealed class SyncStore
     private readonly ConcurrentDictionary<Guid, byte> _dirty = new();
     private readonly ConcurrentDictionary<Guid, byte> _cleanup = new();
     internal bool Unavailable(Guid owner) => _unavailable.Contains(owner);
+    // A link may belong to an account file we could not read. Its absence does not prove a revocation.
+    internal bool Damaged => _unavailable.Count > 0;
 
     internal SyncStore(string folder)
     {
@@ -136,14 +138,15 @@ internal sealed class SyncStore
 
     private sealed class StaleSnapshot() : InvalidOperationException("Changed");
 
-    // A concurrent poll can replace the snapshot without invalidating the gathered frame.
+    // A concurrent poll or new local playback can replace the snapshot without invalidating the gathered
+    // frame, since apply compares it with the current clocks.
     // Only the pre-commit guard can request another scan, before any Jellyfin writes.
     internal T Reconcile<T>(Guid owner, SyncAccount source, Func<SyncAccount, T> apply)
     {
         for (var attempt = 0; ; attempt++)
         {
             if (!_accounts.TryGetValue(owner, out var current) || current.Node != source.Node ||
-                current.Revision != source.Revision || current.PolicyRevision != source.PolicyRevision ||
+                current.PolicyRevision != source.PolicyRevision ||
                 !current.Links.Select(l => l.Id).SequenceEqual(source.Links.Select(l => l.Id)))
                 throw new InvalidOperationException("Changed");
             try { return apply(current); }
@@ -241,13 +244,7 @@ internal sealed class SyncStore
             account.Pending = [];
             account.Conflicts.Clear();
             account.Offline = [];
-            if (account.Links.Count == 0 && account.Jellyfin.Count == 0)
-            {
-                foreach (var (item, point) in account.Applied)
-                    account.Baseline[item] = point.Played ? -1 : point.Position;
-                account.Applied.Clear();
-                account.LastSync = null;
-            }
+            account.ForgetRemote();
             if (account.Links.Count == 0 && account.Jellyfin.Count == 0 && account.Providers.Count == 0)
             {
                 account.Local.Clear();

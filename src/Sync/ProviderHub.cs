@@ -174,6 +174,10 @@ internal sealed class ProviderHub : IDisposable
         finally { Gate(owner).Release(); }
     }
 
+    private const int BatchSize = 5;
+    // Trakt accepts one write per second and account.
+    internal TimeSpan TraktPause { get; init; } = TimeSpan.FromSeconds(1.1);
+
     internal async Task Dispatch(Guid owner, SyncFrame frame, long revision, bool manual,
         Func<LinkRules,SyncFrame,SyncFrame> restrict, CancellationToken ct)
     {
@@ -194,34 +198,46 @@ internal sealed class ProviderHub : IDisposable
                     (!p.Deliveries.TryGetValue(q.Id, out var state) ||
                     (state.State == "Retry" && state.At.AddMinutes(15) <= now) ||
                     (state.State == "Uncertain" && state.Checks < 3 && state.At.AddMinutes(10) <= now)))
-                    .DistinctBy(q => q.Id).OrderBy(q => q.Sequence).ThenBy(q => q.Origin).Take(5).ToArray();
+                    .DistinctBy(q => q.Id).OrderBy(q => q.Sequence).ThenBy(q => q.Origin).Take(BatchSize).ToArray();
                 if (jobs.Length == 0) continue;
                 try
                 {
                     var token = await Token(owner, p, ct);
                     foreach (var point in jobs)
                     {
+                        // Wait before the claim. Shutting down here must not leave an uncertain delivery.
+                        if (p.Provider == 1 && point != jobs[0]) await Task.Delay(TraktPause, ct);
                         var claim = _store.Update(owner, a =>
                         {
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id);
                             if (a.PolicyRevision != revision || current == null || !current.Allowed(a.Node, point)) return null;
-                            current.Next = now.AddMinutes(current.Minutes);
+                            // A full batch may leave a backlog. Continue on the next cycle, not after the whole interval.
+                            current.Next = jobs.Length < BatchSize ? now.AddMinutes(current.Minutes) : now;
                             return current.Claim(point, now);
                         });
                         if (claim == null) continue;
                         string result;
+                        var denied = false;
                         try { result = await _api.Send(p.Provider, token, point, claim == "Check", ct); }
                         catch (HttpRequestException ex) when (claim == "Send" &&
                             ex.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Unauthorized)
                         {
                             result = "Retry";
+                            denied = ex.StatusCode == HttpStatusCode.Unauthorized;
+                        }
+                        catch (HttpRequestException ex) when (claim == "Send" &&
+                            ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity)
+                        {
+                            // The service does not know this title. Retrying would hold back every later one.
+                            result = "Skipped";
                         }
                         _store.Update(owner, a =>
                         {
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                             if (current == null) return false;
                             current.Finish(point.Id, result, DateTimeOffset.UtcNow);
-                            current.Error = result == "Retry" ? "Envío aplazado. Se reintentará en 15 minutos." : null;
+                            current.Error = result != "Retry" ? null : denied ? "Vuelve a autorizar la cuenta."
+                                : "Envío aplazado. Se reintentará en 15 minutos.";
                             if (result == "Retry") current.RetryAfter = now.AddMinutes(15);
                             return true;
                         });

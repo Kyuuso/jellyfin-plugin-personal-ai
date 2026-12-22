@@ -23,6 +23,8 @@ internal static class SeerrChecks
             var propose = keys.Lookup(p!.Key)!;
             var send = keys.Lookup(s!.Key)!;
             check(!propose.Permissions.Allows("Context") && !send.Permissions.CanPropose, "no implicit history or imports");
+            check(AvailabilityQuery.From(new SeerrMatch("Movie", 42, "Film", 2020, "", null, [])).Ids.Single().Value == "42",
+                "an empty IMDb ID does not block a request");
             var stub = new FakeSeerr(owner);
             SeerrHub Open(string url = "https://seerr.test/sub") =>
                 new(root, keys, url, "fixture", stub);

@@ -1,6 +1,5 @@
 using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
@@ -79,7 +78,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             while (true)
             {
                 var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=false&enableImages=false" +
-                    "&isVirtualItem=false&fields=ProviderIds" + (streams ? ",MediaStreams" : "") +
+                    "&excludeLocationTypes=Virtual&fields=ProviderIds" + (streams ? ",MediaStreams" : "") +
                     $"&includeItemTypes={type}&sortBy=SortName&startIndex={rows.Count}&limit=250" + extra, ct);
                 var total = page.GetProperty("TotalRecordCount").GetInt32();
                 var batch = page.GetProperty("Items").EnumerateArray().ToArray();
@@ -126,7 +125,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
         var rows = new List<JsonElement>();
         while (true)
         {
-            var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=true&enableImages=false&fields=ProviderIds" +
+            var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=true&enableImages=false&excludeLocationTypes=Virtual&fields=ProviderIds,Path" +
                 $"&includeItemTypes={types}&sortBy=SortName&startIndex={rows.Count}&limit=250", ct);
             var total = page.GetProperty("TotalRecordCount").GetInt32();
             var items = page.GetProperty("Items");
@@ -152,9 +151,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             var kind = row.GetProperty("Type").GetString();
             if (kind is not ("Movie" or "Episode")) continue;
             var series = row.TryGetProperty("SeriesId", out var parent) ? shows.GetValueOrDefault(Guid.Parse(parent.GetString()!)) : null;
-            var edition = Regex.Match(row.TryGetProperty("VersionName", out var version) ? version.ToString() : "",
-                @"\b(director['’]?s cut|extended|theatrical|final cut|unrated|uncut|remastered)\b",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Value.ToLowerInvariant();
+            var edition = MediaKey.EditionOf(row.TryGetProperty("Path", out var path) ? path.ToString() : null);
             var key = new MediaKey(kind, Ids(row), series,
                 row.TryGetProperty("ParentIndexNumber", out var season) ? season.GetInt32() : null,
                 row.TryGetProperty("IndexNumber", out var episode) ? episode.GetInt32() : null, duration, edition);

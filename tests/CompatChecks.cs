@@ -4,6 +4,23 @@ internal static class CompatChecks
 {
     internal static void Run(Action<bool,string> check)
     {
+        var last = new SyncAccount();
+        var applied = Guid.NewGuid();
+        last.Applied[applied] = ProgressPoint.New(Guid.NewGuid(), 1, new("Movie", new() { ["Tmdb"] = "900" }, null, null, null,
+            60000000000, ""), 0, true, DateTimeOffset.UtcNow, []);
+        last.Jellyfin.Add(new());
+        last.ForgetRemote();
+        check(last.Applied.Count == 1, "remaining sessions keep remote state");
+        last.Jellyfin.Clear();
+        last.ForgetRemote();
+        check(last.Applied.Count == 0 && last.Baseline[applied] == -1, "last Quick Connect session leaves only a local baseline");
+        var plain = new Plain();
+        var films = new CompatApi(new HttpClient(plain), "https://d.test", Guid.NewGuid()).Catalog(plain.User, default).GetAwaiter().GetResult();
+        check(films.Select(f => f.Media.Edition).SequenceEqual(["extended", "director's cut", "", ""]),
+            "a plain Jellyfin reports its edition only through the file name");
+        check(!System.Text.Json.JsonSerializer.Serialize(films).Contains("media"), "remote paths are not kept");
+        check(plain.Queries.All(q => q.Contains("excludeLocationTypes=Virtual") && !q.Contains("isVirtualItem")),
+            "missing episodes are excluded with a parameter Jellyfin knows");
         check(!new CompatServer("D", "http://example.test/").Valid(), "plain Jellyfin always requires https");
         check(!new CompatServer("D", "https://foo@example.test/").Valid(), "no credentials in server url");
         var key = new MediaKey("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, "");
@@ -51,5 +68,29 @@ internal static class CompatChecks
         c.Observe([first with { Position = 0 }],false);
         check(CompatHub.SelectWrites(c,[first with { Position = 0 }],new([sent.Origin],[sent],[],null)).Jobs.Count == 0,
             "do not reapply a confirmed progress change after a remote reset");
+    }
+
+    private sealed class Plain : HttpMessageHandler
+    {
+        internal readonly Guid User = Guid.NewGuid();
+        internal readonly List<string> Queries = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            object body;
+            if (request.RequestUri!.AbsolutePath == "/Users/Me") body = new { Id = User };
+            else
+            {
+                Queries.Add(request.RequestUri.Query);
+                var paths = new[] { "/media/Film (2020)/Film - Extended.mkv", @"D:\media\Film\Film - Director's Cut.mkv", "/media/Extended Family/Film.mkv", null };
+                body = new { TotalRecordCount = paths.Length, Items = paths.Select((p, n) =>
+                {
+                    var row = new Dictionary<string, object> { ["Id"] = Guid.NewGuid(), ["Type"] = "Movie", ["RunTimeTicks"] = 60000000000,
+                        ["ProviderIds"] = new { Tmdb = (900 + n).ToString() }, ["UserData"] = new { PlaybackPositionTicks = 0, Played = false } };
+                    if (p != null) row["Path"] = p;
+                    return row;
+                }).ToArray() };
+            }
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(body, options: new()) });
+        }
     }
 }

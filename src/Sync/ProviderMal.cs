@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -107,7 +108,8 @@ internal sealed partial class ProviderApi
         JsonElement anime;
         try { anime = await MalCall($"anime/{id}?fields=my_list_status,num_episodes,media_type", token, null, ct); }
         catch (Exception ex) when (!reconcile && !ct.IsCancellationRequested &&
-            ex is HttpRequestException or TaskCanceledException or InvalidDataException or JsonException)
+            ex is HttpRequestException { StatusCode: not (HttpStatusCode.Unauthorized or HttpStatusCode.NotFound) }
+                or TaskCanceledException or InvalidDataException or JsonException)
         { return "Retry"; }
         if (anime.GetProperty("id").GetInt32() != id || anime.GetProperty("media_type").GetString() == "movie") return "Skipped";
         var has = anime.TryGetProperty("my_list_status", out var status) && status.ValueKind == JsonValueKind.Object;

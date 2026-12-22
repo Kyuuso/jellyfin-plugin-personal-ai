@@ -109,7 +109,7 @@ http {
    '~^[{]"Nonce":"[A-Za-z0-9+/=]+","Data":"[A-Za-z0-9+/=]+","Tag":"[A-Za-z0-9+/=]+"[}]$' WRAPPED;
    default UNEXPECTED;
  }
- log_format secure '$ssl_protocol $uri $status legacy:$legacy payload:$payload';
+ log_format secure '$ssl_protocol $uri $status legacy:$legacy payload:$payload bytes:$body_bytes_sent';
  server {
    listen 8443 ssl; ssl_protocols TLSv1.3;
    ssl_certificate /tls/cert.pem;
