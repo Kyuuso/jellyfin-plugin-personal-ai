@@ -819,7 +819,9 @@
                     }
                     if (state === 'Undone') return;
                     const label = pending ? 'Confirmar cambios' : 'Deshacer cambios';
-                    if (interrupted) line(details, 'small', 'Se restaurarán los cambios que llegaron a aplicarse.');
+                    const kept = t(preview, 'Kept');
+                    if (interrupted) line(details, 'small', 'Se restaurarán los cambios que llegaron a aplicarse.' +
+                        (kept ? ' Se dejarán como están ' + kept + ' títulos eliminados o modificados después.' : ''));
                     button(details, label, async () => {
                         if (!confirm('¿' + label + ' de ' + t(batch, 'Agent') + ' en tu cuenta?')) return;
                         await imports('POST', path + (pending ? '/Confirm' : '/Undo'));

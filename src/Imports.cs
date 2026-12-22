@@ -178,9 +178,7 @@ public sealed class ImportStore(string directory)
     internal void Save(Guid owner, ImportBatch batch)
     {
         Directory.CreateDirectory(Folder(owner));
-        var file = Filename(owner, batch.Id);
-        File.WriteAllBytes(file + ".tmp", JsonSerializer.SerializeToUtf8Bytes(batch));
-        File.Move(file + ".tmp", file, true);
+        SafeFile.Write(Filename(owner, batch.Id), JsonSerializer.SerializeToUtf8Bytes(batch));
     }
 
     internal void Remove(Guid owner, Guid id) => File.Delete(Filename(owner, id));

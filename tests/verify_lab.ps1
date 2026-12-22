@@ -32,6 +32,17 @@ function Invoke-OfflinePhase([ValidateSet('b','c')] [string]$Site, [string]$Phas
         Start-Sleep -Seconds 2
     }
 }
+function Edit-LabA([ValidateSet('break','restore')] [string]$Step) {
+    docker compose -f $compose stop jf-a
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stop lab Jellyfin A' }
+    try {
+        python -I tests/lab_damage.py $Step
+        if ($LASTEXITCODE -ne 0) { throw "Could not $Step the lab account" }
+    } finally {
+        docker compose -f $compose start jf-a
+        if ($LASTEXITCODE -ne 0) { throw 'Could not restart lab Jellyfin A' }
+    }
+}
 Invoke-LabPhase setup
 Invoke-LabPhase seerr
 Invoke-LabPhase run
@@ -68,6 +79,14 @@ Invoke-LabPhase check_revoked
 Invoke-LabPhase clear_prepare
 Invoke-OfflinePhase b clear_offline -Restart
 Invoke-LabPhase clear_back
+Invoke-LabPhase backup
+python -I tests/lab_damage.py save
+if ($LASTEXITCODE -ne 0) { throw 'Could not save the lab account' }
+Invoke-LabPhase advance
+Edit-LabA break
+Invoke-LabPhase damaged
+Edit-LabA restore
+Invoke-LabPhase restored
 Invoke-LabPhase load
 Invoke-LabPhase anime
 Invoke-LabPhase prepare

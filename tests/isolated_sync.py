@@ -34,7 +34,8 @@ def login():
                         if m.get("ProviderIds",{}).get("Tmdb") == "67890"]
         if site in ("a", "c"):
             assert movies[site][0]["ProviderIds"]["Tmdb"] == "67890"
-        assert status(site)["Enabled"]
+        state = status(site)
+        assert state["Enabled"] or (site == "a" and sys.argv[1:] == ["damaged"] and state["RecoveryRequired"])
 
 
 def status(site):
@@ -378,6 +379,18 @@ def run():
         for site in "ac": assert read(site)["Played"] and not status(site)["Conflicts"], (scope, site, status(site)["Conflicts"])
     print("PASS - a title already watched on both servers is not a conflict", flush=True)
     reset()
+    update("a", 18000000000)
+    update("c", 30000000000)
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    sync("a", "Now")
+    choice, = status("a")["Conflicts"]
+    mine = next(o for o in choice["Options"] if o["Position"] == 18000000000)
+    sync("a", "Resolve", Item=choice["Item"], Choice=mine["Id"], Version=choice["Version"])
+    for site in "ca": sync(site, "Now")
+    assert read("c")["PlaybackPositionTicks"] == read("a")["PlaybackPositionTicks"] == 18000000000, read("c")
+    assert not status("a")["Conflicts"] and not status("c")["Conflicts"]
+    print("PASS - a decision about merged history reaches the other server", flush=True)
+    reset()
     ab = preview("a", "b", "Merge")
     sync("b", "Confirm", Id=ab["Id"])
     bc = preview("b", "c", "Future")
@@ -591,6 +604,45 @@ def provider_order_lab():
     assert sent == [50.0], sent
     assert sync("b","Services/Disconnect",Provider=1,Session=session)["Revoked"]
     print("PASS - A at 10%, C continues to 50%, B submits only 50% to Trakt across two polls",flush=True)
+
+
+def restore_lab(step):
+    login()
+    absent = dict(Type="Movie", ProviderIds={"Tmdb":"86754"})
+    if step == "backup":
+        reset()
+        rated = call("a", "/AI/Letterboxd/Import", "POST", {"Items":[{"Title":"Synthetic","Year":2026,"Rating":7.5}]})
+        call("a", "/AI/Imports/" + rated["Id"] + "/Confirm", "POST", {})
+        update("a", 9000000000)
+        sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+        update("a", 10000000000)
+        sync("c", "Now")
+        assert read("c")["PlaybackPositionTicks"] == 10000000000
+    elif step == "advance":
+        for minute in range(20, 28): update("a", minute * 600000000)
+        sync("c", "Now")
+        assert read("c")["PlaybackPositionTicks"] == 16200000000
+    elif step == "damaged":
+        sync("c", "Now")
+        assert status("c")["Offline"] == ["A"] and [l["Peer"] for l in status("c")["Links"]] == ["A"], status("c")
+        with agent("a", Availability=True) as lookup:
+            result = lookup("Availability", absent)
+            assert result["Status"] == "AvailabilityUnknown", result
+        stuck = next(b for b in call("a", "/AI/Imports") if b["Status"] == "Undoing")
+        rows = call("a", "/AI/Imports/" + stuck["Id"])
+        assert len(rows["Rows"]) == 1 and rows["Kept"] == 1, rows
+        assert call("a", "/AI/Imports/" + stuck["Id"] + "/Undo", "POST", {})["Kept"] == 1
+        assert read("a").get("Rating") != 7.5
+        assert not any(b["Status"] == "Undoing" for b in call("a", "/AI/Imports"))
+    else:
+        assert [l["Peer"] for l in status("a")["Links"]] == ["C"]
+        sync("a", "Now")
+        update("a", 21000000000)
+        sync("c", "Now")
+        assert read("c")["PlaybackPositionTicks"] == 21000000000, read("c")
+        assert not status("c")["Offline"] and not status("c")["Conflicts"]
+        reset()
+    print("PASS - damaged file and restored backup", step, flush=True)
 
 
 def plain_lab():
@@ -883,14 +935,13 @@ def outage(step):
                 assert error.code == expected, error.code
                 if expected == 428: peer["X-Sync-Session"] = error.headers["X-Sync-Session"]
         print("PASS - manual rate limit and small peer control body limit", flush=True)
-        for operation, expected in (("Plan",401), ("Compare",401), ("Activate",401), ("Plan",401), ("Compare",429)):
+        for operation, expected in (("Plan",401), ("Compare",401), ("Activate",401), ("Plan",401), ("Compare",401)):
             try:
                 urllib.request.urlopen(urllib.request.Request(endpoint+"Peer/"+operation,data=b'{}',headers=peer),timeout=5)
                 raise AssertionError("invalid peer packet accepted")
             except urllib.error.HTTPError as error:
                 assert error.code == expected, (operation, error.code)
-                if expected == 429: assert error.headers.get("Retry-After") == "3"
-        print("PASS - shared large operation budget rejects unauthenticated messages before parsing", flush=True)
+        print("PASS - large operations without the shared key are rejected and do not use up the peer's turns", flush=True)
         use("b")
         admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
         query = urllib.parse.urlencode(dict(name="Late",collectionType="movies",refreshLibrary="false",paths="/later"))
@@ -943,6 +994,8 @@ if __name__ == "__main__":
         service_lab(sys.argv[1] == "services_skew")
     elif sys.argv[1] == "plain":
         plain_lab()
+    elif sys.argv[1] in ("backup", "advance", "damaged", "restored"):
+        restore_lab(sys.argv[1])
     elif sys.argv[1] == "provider_order":
         provider_order_lab()
     elif sys.argv[1] == "anime":

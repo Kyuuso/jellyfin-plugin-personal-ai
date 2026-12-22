@@ -208,7 +208,8 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
                 if (point.Played ? (row.GetProperty("watched_at").GetDateTimeOffset() - point.At).Duration().TotalSeconds < 2
                     : Math.Abs(row.GetProperty("progress").GetDouble() - percent) < 0.1) return "Confirmed";
             }
-            return "Uncertain";
+            // Only a complete history page proves an absence. A pause disappears once the title is finished.
+            return point.Played && history.GetArrayLength() < 100 ? "Missing" : "Uncertain";
         }
         if (!point.Played)
         {
@@ -244,7 +245,7 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         var entry = media.GetProperty("mediaListEntry");
         int progress = entry.ValueKind == JsonValueKind.Null ? 0 : entry.GetProperty("progress").GetInt32();
         if (progress >= m.Episode) return "Confirmed";
-        if (reconcile) return "Uncertain";
+        if (reconcile) return "Missing";
         var count = media.GetProperty("episodes");
         if (progress + 1 != m.Episode || (count.ValueKind == JsonValueKind.Number && m.Episode > count.GetInt32()) ||
             (entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() is "DROPPED" or "PAUSED" or "COMPLETED"))

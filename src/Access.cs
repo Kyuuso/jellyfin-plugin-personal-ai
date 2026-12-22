@@ -106,9 +106,7 @@ public sealed class AccessStore
     private void Save(Grant[] next)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temp = _path + ".tmp";
-        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(next));
-        File.Move(temp, _path, overwrite: true);
+        SafeFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(next));
         _grants = next;
     }
 }

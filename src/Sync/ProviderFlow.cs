@@ -1,3 +1,5 @@
+using System.Net;
+
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 internal sealed record DeliveryState(string State, DateTimeOffset At, int Checks = 0, Guid Origin = default, long Sequence = 0);
@@ -63,13 +65,22 @@ internal sealed class ProviderAccount : DeliveryLog
         if (!Deliveries.TryGetValue(id, out var previous) || (previous.State == "Retry" && previous.At.AddMinutes(15) <= now))
         {
             if (previous == null && Covers(point)) return null;
-            Deliveries[id] = new("Uncertain", now, Origin: point.Origin, Sequence: point.Sequence);
+            // Keep the checks already made. They limit how often a verified absence can lead to another attempt.
+            Deliveries[id] = new("Uncertain", now, previous?.Checks ?? 0, point.Origin, point.Sequence);
             Compact(id);
             return "Send";
         }
         if (previous.State != "Uncertain" || previous.Checks >= 3 || previous.At.AddMinutes(10) > now) return null;
         Deliveries[id] = previous with { At = now, Checks = previous.Checks + 1 };
         return "Check";
+    }
+
+    // The service could not be asked, so that check does not count.
+    internal bool Unasked(Guid id)
+    {
+        if (Deliveries.GetValueOrDefault(id) is not { State: "Uncertain", Checks: > 0 } claim) return false;
+        Deliveries[id] = claim with { Checks = claim.Checks - 1 };
+        return true;
     }
 
     internal void Finish(Guid id, string state, DateTimeOffset now)
@@ -81,6 +92,15 @@ internal sealed class ProviderAccount : DeliveryLog
 
 internal static class ProviderFlow
 {
+    // The write certainly did not happen: there was no connection, or the service was not taking requests.
+    // Any other failure may hide a write that did arrive.
+    internal static bool NotSent(HttpRequestException ex) => ex.StatusCode == HttpStatusCode.ServiceUnavailable ||
+        ex.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
+            or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError;
+
+    internal static bool Transient(Exception ex) => ex is TaskCanceledException or HttpRequestException
+        { StatusCode: null or HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError };
+
     // An origin missing at authorization (or from a pre-revision account file) needs a
     // baseline before we can distinguish new activity from its existing history.
     internal static void Observe(SyncAccount account, Dictionary<Guid, long>? revisions)

@@ -99,6 +99,15 @@ public sealed partial class PersonalAIController
             var rows = batch.Affected;
             var catalog = new ImportCatalog(library, userData, database, owner);
             var items = catalog.Visible(rows.Select(r => r.Id).ToArray());
+            var kept = 0;
+            if (recovering)
+            {
+                // An interrupted batch must always be closable. Leave alone the titles deleted or changed since then.
+                var open = rows.Where(r => items.TryGetValue(r.Id, out var item) && ImportCatalog.SameItem(r, item)
+                    && catalog.Transition(r, item, true, false, true)).ToArray();
+                kept = rows.Length - open.Length;
+                rows = open;
+            }
             if (rows.Any(r => !items.TryGetValue(r.Id, out var item) || !ImportCatalog.SameItem(r, item)))
                 return Conflict("Library access or title changed.");
             if (action == "Confirm" && batch.ServiceAuthorization is { } auth)
@@ -108,7 +117,7 @@ public sealed partial class PersonalAIController
                     library.GetCollectionFolders(i).Any(folder => provider.Exclude.Contains(folder.Id)))) return Conflict();
             }
             if (action == "Preview")
-                return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped,
+                return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped, Kept = kept,
                     Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Before.ChangesFrom(r.After),
                         After = r.After.ChangesFrom(r.Before) }).ToArray() });
 
@@ -139,7 +148,7 @@ public sealed partial class PersonalAIController
                     sync.RecordImport(owner.Id, row.Id, undo ? row.Before : row.After);
             }
             imports.Save(owner.Id, batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
-            return NoContent();
+            return undo ? Ok(new { Kept = kept }) : NoContent();
         }
     }
 }

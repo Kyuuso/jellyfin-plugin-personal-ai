@@ -31,7 +31,7 @@ internal static class MalChecks
         var p = ProgressPoint.New(owner,1,media,0,true,DateTimeOffset.UtcNow,[]);
         try { await api.Send(4,token,p with { Media=media with { Series=new() { ["Mal"]="404404" } } },false,default); throw new Exception("unknown MAL title"); }
         catch (HttpRequestException ex) { check(ex.StatusCode==System.Net.HttpStatusCode.NotFound && handler.Writes==0,"MAL reports an unknown title instead of retrying forever"); }
-        check(await api.Send(4,token,p,true,default)=="Uncertain" && handler.Writes==0,"MAL reconcile read only");
+        check(await api.Send(4,token,p,true,default)=="Missing" && handler.Writes==0,"MAL reconcile read only");
         check(await api.Send(4,token,p with { Media=media with { Episode=5 } },false,default)=="Skipped","MAL no episode gaps");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL sequential PATCH");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL suppress duplicate");

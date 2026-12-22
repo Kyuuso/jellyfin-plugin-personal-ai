@@ -43,18 +43,19 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             {
                 store.Expire(stoppingToken, ex =>
                     logger.LogWarning("Personal Sync deferred account cleanup ({Kind})", ex.GetType().Name));
-                foreach (var owner in store.Active())
+                // A peer that does not answer takes the whole network budget. Do not make every account wait for it in turn.
+                await Parallel.ForEachAsync(store.Active(), new ParallelOptions
+                    { MaxDegreeOfParallelism = 4, CancellationToken = stoppingToken }, async (owner, token) =>
                 {
-                    stoppingToken.ThrowIfCancellationRequested();
                     try
                     {
-                        if (catalog.Owner(owner) is { } user) await Refresh(user, stoppingToken).ConfigureAwait(false);
+                        if (catalog.Owner(owner) is { } user) await Refresh(user, token).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                     {
                         logger.LogWarning("Personal Sync deferred a refresh ({Kind})", ex.GetType().Name);
                     }
-                }
+                }).ConfigureAwait(false);
             }
         }
         finally { data.UserDataSaved -= OnSave; Flush(); }
@@ -83,6 +84,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 using var request = new HttpRequestMessage(HttpMethod.Post, peer.Url.TrimEnd('/') + "/AI/Sync/Peer/" + action);
                 request.Headers.Add("X-Sync-Peer", store.Config.Name);
                 request.Headers.Add("X-Sync-Session", session.ToString("N"));
+                if (session != Guid.Empty && PeerChannel.Large(action))
+                    request.Headers.Add("X-Sync-Proof", channel.Proof(action, session));
                 var packet = session == Guid.Empty ? null : channel.Request(action, session, wire);
                 request.Content = packet == null ? JsonContent.Create(new { }) :
                     JsonContent.Create(packet, options: JsonSerializerOptions.Default);
@@ -152,10 +155,12 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         (await Gather(user, [], true, ct)).Revisions;
 
     private async Task<SyncFrame> Gather(User user, Guid[] visited, bool metadataOnly, CancellationToken ct,
-        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null)
+        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, Dictionary<Guid, long>? counters = null)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return new([], [], []);
+        counters ??= [];
+        foreach (var node in visited) counters[node] = account.Highest(node);
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         var frames = new List<SyncFrame> { catalog.Export(user, account, metadataOnly) };
         if (account.Jellyfin.Count > 0) frames.Add(compat.Export(account, metadataOnly, (rules, data) => catalog.Restrict(user, rules, data)));
@@ -173,12 +178,17 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 frames.Add(new([], [], [link.Peer]));
                 continue;
             }
+            foreach (var node in visited.Append(account.Node))
+                if (answer.Counters?.GetValueOrDefault(node) is > 0 and <= ProgressPoint.MaxRevision and var seenThere)
+                    counters[node] = Math.Max(counters.GetValueOrDefault(node), seenThere);
             // Frame nodes also list Quick Connect sessions, which must not use up the account limit.
             walk.Include(answer.Seen is { Length: > 0 and <= 8 } seen && seen.Contains(link.Other) ? seen : remote.Nodes);
             if (store.Read(user.Id, a => a.Links.Any(l => l.Id == link.Id))) frames.Add(In(user, link.Policy, remote.Filter(link)));
         }
         if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Node == account.Node))
             throw new InvalidOperationException("Rules changed");
+        // After restoring a backup, continue from the counter the others know. They would ignore lower ones.
+        if (counters.Remove(account.Node, out var own) && own > account.Revision) store.Update(user.Id, a => a.CatchUp(own));
         reached?.UnionWith(walk.Reached);
         return SyncFrame.Join(frames);
     }
@@ -526,12 +536,14 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         }
         if (action != "Read") return new(Error: "Invalid");
         var visited = new HashSet<Guid>();
-        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited);
+        var counters = new Dictionary<Guid, long>();
+        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters);
         var source = store.Read(target.Value, a => a);
         if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
         var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears),
             (r, f) => catalog.Restrict(local, r, f), providers.Ready);
         var digest = wire.MetadataOnly ? null : FrameCache.Digest(result);
-        return new(Frame: digest != null && wire.Known == digest ? null : result, Seen: visited.ToArray(), Digest: digest);
+        return new(Frame: digest != null && wire.Known == digest ? null : result, Seen: visited.ToArray(), Digest: digest,
+            Counters: counters);
     }
 }

@@ -105,6 +105,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
         }
         var large = PeerChannel.Large(operation);
         if (!large && operation is not ("Read" or "Availability" or "Claim" or "Offer" or "Linked" or "Cancel" or "Remove")) return BadRequest();
+        if (large && !channel.Proven(operation, session, Request.Headers["X-Sync-Proof"].ToString())) return Unauthorized();
         var limit = large ? PeerChannel.MaxEnvelope : 8192;
         if (Request.ContentLength > limit) return StatusCode(413);
         var feature = HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();

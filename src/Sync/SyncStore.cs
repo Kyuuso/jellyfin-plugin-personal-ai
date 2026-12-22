@@ -212,9 +212,7 @@ internal sealed class SyncStore
     private void Persist(Guid owner, byte[] bytes)
     {
         Directory.CreateDirectory(_folder);
-        var file = Path.Combine(_folder, owner.ToString("N") + ".json");
-        File.WriteAllBytes(file + ".tmp", bytes);
-        File.Move(file + ".tmp", file, true);
+        SafeFile.Write(Path.Combine(_folder, owner.ToString("N") + ".json"), bytes);
         _dirty.TryRemove(owner, out _);
     }
 

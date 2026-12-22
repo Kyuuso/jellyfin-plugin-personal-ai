@@ -157,7 +157,19 @@ internal sealed class ProviderHub : IDisposable
         if (!Ready(p.Provider)) throw new InvalidOperationException();
         var token = _vault!.Unlock(owner, p.Provider, p.Encrypted);
         if (p.Provider is not (1 or 4) || token.Expires > DateTimeOffset.UtcNow.AddMinutes(5)) return token;
-        var next = p.Provider == 4 ? await _api.MalToken(null, null, token.Refresh, ct) : await _api.Refresh(token, ct);
+        ProviderToken next;
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            // The service replaces the old token at once. Closing the page now must not lose the new one.
+            next = p.Provider == 4 ? await _api.MalToken(null, null, token.Refresh, CancellationToken.None)
+                : await _api.Refresh(token, CancellationToken.None);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.BadRequest)
+        {
+            // OAuth answers 400 when the refresh token is no longer valid.
+            throw new HttpRequestException(null, ex, HttpStatusCode.Unauthorized);
+        }
         _store.Update(owner, a => a.Providers.Single(c => c.Authorization == p.Authorization).Encrypted = _vault.Lock(owner, p.Provider, next));
         return next;
     }
@@ -207,6 +219,7 @@ internal sealed class ProviderHub : IDisposable
                     {
                         // Wait before the claim. Shutting down here must not leave an uncertain delivery.
                         if (p.Provider == 1 && point != jobs[0]) await Task.Delay(TraktPause, ct);
+                        ct.ThrowIfCancellationRequested();
                         var claim = _store.Update(owner, a =>
                         {
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id);
@@ -218,7 +231,14 @@ internal sealed class ProviderHub : IDisposable
                         if (claim == null) continue;
                         string result;
                         var denied = false;
-                        try { result = await _api.Send(p.Provider, token, point, claim == "Check", ct); }
+                        // Once claimed, closing the page must not cut the request. HttpClient limits its duration.
+                        try { result = await _api.Send(p.Provider, token, point, claim == "Check", CancellationToken.None); }
+                        catch (Exception ex) when (claim == "Check" && ProviderFlow.Transient(ex))
+                        {
+                            _store.Update(owner, a => a.Providers.SingleOrDefault(x => x.Id == p.Id)?.Unasked(point.Id));
+                            throw;
+                        }
+                        catch (HttpRequestException ex) when (claim == "Send" && ProviderFlow.NotSent(ex)) { result = "Retry"; }
                         catch (HttpRequestException ex) when (claim == "Send" &&
                             ex.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Unauthorized)
                         {
@@ -231,6 +251,7 @@ internal sealed class ProviderHub : IDisposable
                             // The service does not know this title. Retrying would hold back every later one.
                             result = "Skipped";
                         }
+                        if (result == "Missing") result = "Retry";
                         _store.Update(owner, a =>
                         {
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);

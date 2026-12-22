@@ -38,6 +38,9 @@ internal sealed partial class SyncEngine
         try { sites.Add(Catalog.Lookup(user, query, name, incoming?.Policy.Exclude) with { Local = local }); }
         catch (Exception) when (!ct.IsCancellationRequested) { sites.Add(new(name, "Unknown", local)); }
 
+        // The links of this account are in a file that could not be read. Nobody has asked the other servers.
+        if (local && Store.Unavailable(user.Id)) sites.Add(new(name + " (vínculos)", "Unknown"));
+
         foreach (var link in links.Where(l => walk.Targets.Contains(l.Other)))
         {
             if (!walk.TryVisit(link.Other, out var path)) { sites.Add(new(link.Peer, "Unknown")); continue; }

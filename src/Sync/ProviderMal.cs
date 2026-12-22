@@ -115,7 +115,7 @@ internal sealed partial class ProviderApi
         var has = anime.TryGetProperty("my_list_status", out var status) && status.ValueKind == JsonValueKind.Object;
         int progress = has ? status.GetProperty("num_episodes_watched").GetInt32() : 0;
         if (progress >= m.Episode) return "Confirmed";
-        if (reconcile) return "Uncertain";
+        if (reconcile) return "Missing";
         var count = anime.GetProperty("num_episodes").GetInt32();
         if (progress + 1 != m.Episode || (count > 0 && m.Episode > count) ||
             (has && status.GetProperty("status").GetString() is "on_hold" or "dropped" or "completed")) return "Skipped";

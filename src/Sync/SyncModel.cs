@@ -206,6 +206,20 @@ internal sealed record SyncAccount
             Revision = Math.Max(Revision, seen);
         }
     }
+    // The highest counter of another account seen here. That server may have lost it by restoring a backup.
+    internal long Highest(Guid node) =>
+        Local.Values.Concat(Applied.Values).Concat(Pending).Concat(Conflicts.SelectMany(c => c.Options))
+            .Select(p => p.Clock.GetValueOrDefault(node))
+            .Concat(Links.Select(l => l.Floors?.GetValueOrDefault(node) ?? 0))
+            .Concat(Providers.Select(p => Math.Max(p.Starts.GetValueOrDefault(node), p.Retired.GetValueOrDefault(node))))
+            .Append(0).Max();
+    internal bool CatchUp(long seen)
+    {
+        // The same limit as for clocks received inside an event.
+        if (seen <= Revision || seen > ProgressPoint.MaxRevision || seen - Revision > 10_000_000) return false;
+        Revision = seen;
+        return true;
+    }
     // After the last Jellyfin connection closes, remote state becomes a plain local baseline.
     internal void ForgetRemote()
     {
@@ -239,7 +253,10 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
         return this with { Points = Points.Where(p => approved.Contains(p.Id)
             || (p.ClearedCategory == 0 && edge.MergeNodes != null && !edge.MergeNodes.Contains(p.Origin))
             || (!p.Historical && (edge.Floors != null && edge.Floors.TryGetValue(p.Origin, out var floor)
-                ? p.Sequence > floor : p.AllowedAfter(edge.Start)))).ToArray() };
+                ? p.Sequence > floor : p.AllowedAfter(edge.Start)))
+            // A decision about merged history is itself historical, but the other side is waiting for it.
+            || (edge.MergeNodes != null && p.DecisionOrigin != null && p.ClearedCategory == 0
+                && p.Sequence > (edge.Floors?.GetValueOrDefault(p.Origin) ?? 0))).ToArray() };
     }
     internal static SyncFrame Join(IEnumerable<SyncFrame> frames)
     {
@@ -268,4 +285,5 @@ internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visi
     AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
-    bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null);
+    bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null,
+    Dictionary<Guid, long>? Counters = null);

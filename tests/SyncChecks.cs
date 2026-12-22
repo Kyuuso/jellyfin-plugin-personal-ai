@@ -177,6 +177,24 @@ internal static class SyncChecks
         var secret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         check(!new SyncConfig().Enabled && !new SyncPeer("A", "http://localhost/", secret).Valid(),
             "network opt-in and HTTPS only");
+        var pastA = ProgressPoint.New(a, 1, movie, 100, false, t.AddYears(-1), [], historical: true);
+        var pastB = ProgressPoint.New(b, 1, movie, 200, false, t.AddYears(-1), [], historical: true);
+        var choice = new SyncFrame([a], [ProgressPoint.Decide(a, 2, pastA, [pastA, pastB])], []);
+        var merged = edge with { Reviewed = [pastA.Id, pastB.Id], Floors = new() { [a] = 1, [b] = 1 } };
+        check(choice.Filter(merged).Points.Length == 1 && choice.Points[0].Dominates(pastB), "a decision about merged history reaches the other side");
+        check(choice.Filter(merged with { MergeNodes = null }).Points.Length == 0, "a decision about old history does not cross a future-only link");
+        check(choice.Filter(merged with { Floors = new() { [a] = 2 } }).Points.Length == 0, "a decision left out of the review stays out");
+        var before = new SyncAccount { Node = a, Revision = 30 };
+        var witness = new SyncAccount { Node = b, Applied = new() { [Guid.NewGuid()] = ProgressPoint.New(a, 50, movie, 100, false, t, []) } };
+        var ignored = ProgressPoint.New(a, before.Revision + 1, movie, 300, false, t, []);
+        check(ProgressPoint.Heads([witness.Applied.Values.Single(), ignored]).Single().Position == 100 && witness.Highest(a) == 50 &&
+            witness.Highest(c) == 0, "a restored counter would be ignored, and the other server knows the highest one");
+        var caught = before.CatchUp(witness.Highest(a));
+        var heard = ProgressPoint.New(a, ++before.Revision, movie, 300, false, t, []);
+        check(caught && ProgressPoint.Heads([witness.Applied.Values.Single(), heard]).Single().Id == heard.Id,
+            "a restored server continues from the counter the others know");
+        check(!before.CatchUp(40) && !before.CatchUp(before.Revision + 10_000_001) && !before.CatchUp(-1) && before.Revision == 51,
+            "a peer cannot lower the counter or push it too far");
         check(!new SyncPeer("A", "https://x@y/", secret).Valid(), "no credentials in peer URLs");
         var ab = new SyncPeer("B", "https://b.test/", secret);
         var ba = new SyncPeer("A", "https://a.test/", secret);
@@ -200,6 +218,12 @@ internal static class SyncChecks
         check(middle.Accept("Plan", session, received with { Data = null! }) == null, "missing ciphertext");
         check(middle.Accept("Plan", session, received with { Data = [1, 2, 3] }) == null, "modified ciphertext");
         var wrong = new PeerChannel("A", ab with { Secret = bc.Secret });
+        var proof = sender.Proof("Plan", session);
+        check(middle.Proven("Plan", session, proof) && !middle.Proven("Compare", session, proof) &&
+            !middle.Proven("Plan", Guid.NewGuid(), proof) && !middle.Proven("Plan", session, wrong.Proof("Plan", session)) &&
+            !middle.Proven("Plan", session, middle.Proof("Plan", session)), "only the peer that holds the key can use its large message turns");
+        check(new[] { "", "x", new string('z', 64), new string('0', 64), proof + "00" }.All(p => !middle.Proven("Plan", session, p)),
+            "a missing or malformed proof is rejected");
         check(middle.Accept("Plan", session, wrong.Request("Plan", session, wire)) == null, "different pair key");
         check(middle.Accept("Plan", session, new PeerChannel("C", ab).Request("Plan", session, wire)) == null,
             "sender binding");

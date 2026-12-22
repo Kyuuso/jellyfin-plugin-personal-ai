@@ -41,7 +41,10 @@ internal static class ProviderChecks
         fake.RejectNext = true;
         check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Retry", "AniList read failure before writing");
         var writes = fake.Writes;
-        check(await api.Send(1, tok, played, true, ct) == "Uncertain" && writes == fake.Writes, "unknown outcome never resent");
+        check(await api.Send(1, tok, played, true, ct) == "Missing" && writes == fake.Writes, "a check only reads and reports a verified absence");
+        fake.History = 100;
+        check(await api.Send(1, tok, played, true, ct) == "Uncertain", "a full history page cannot prove an absence");
+        fake.History = 0;
         check((await api.Read(1, tok, "42", "Watched", 1, ct)).Single().Ids["Tmdb"] == "900", "Trakt imports");
         check((await api.Read(2, tok, "123", "Ratings", 1, ct)).Single().Score == 8.5, "AniList rating scale");
         check(fake.NoLeaks, "Trakt credentials never sent to AniList");
@@ -139,6 +142,7 @@ internal static class ProviderChecks
             var store = new SyncStore(root.FullName);
             using var hub = new ProviderHub(store, client, vault) { TraktPause = TimeSpan.FromMilliseconds(120) };
             await CheckMissing(check, store, hub, fake, tok, ct);
+            await CheckOutage(check, store, hub, fake, vault, tok, ct);
             await CheckHeads(check, store, hub, fake, tok, movie, ct);
             await hub.Connect(owner, 1, tok, ct);
             var saved = store.Read(owner, a => a.Providers.Single());
@@ -266,6 +270,105 @@ internal static class ProviderChecks
         }
     }
 
+    private static async Task CheckOutage(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
+        ProviderVault vault, ProviderToken token, CancellationToken ct)
+    {
+        var owner = Guid.NewGuid();
+        await hub.Connect(owner, 1, token, ct);
+        hub.Configure(owner, 1, store.Read(owner, a => a.Providers.Single().Authorization), 1, false, 15, []);
+        var account = store.Read(owner, a => a);
+        var sequence = 0;
+        ProgressPoint Watched() => ProgressPoint.New(account.Node, ++sequence,
+            new("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, ""), 0, true, DateTimeOffset.UtcNow, []);
+        Task Send(ProgressPoint point, CancellationToken stop = default) =>
+            hub.Dispatch(owner, new([account.Node], [point], []), account.PolicyRevision, true, (_, f) => f, stop);
+        string State(ProgressPoint point) => store.Read(owner, a => a.Providers.Single().Deliveries[point.Id].State);
+        void Wait(ProgressPoint point) => store.Update(owner, a =>
+        {
+            var p = a.Providers.Single();
+            p.RetryAfter = default;
+            p.Deliveries[point.Id] = p.Deliveries[point.Id] with { At = DateTimeOffset.UtcNow.AddMinutes(-16) };
+            return true;
+        });
+
+        foreach (var (failure, name) in new (Exception, string)[] {
+            (new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable), "503"),
+            (new HttpRequestException(HttpRequestError.ConnectionError), "refused connection"),
+            (new HttpRequestException(HttpRequestError.NameResolutionError), "DNS failure") })
+        {
+            var point = Watched();
+            var writes = fake.Writes;
+            fake.Fail = failure;
+            await Send(point);
+            check(State(point) == "Retry" && fake.Writes == writes, name + " is known not to have been delivered");
+            Wait(point);
+            await Send(point);
+            check(State(point) == "Confirmed" && fake.Writes == writes + 1, name + " is sent once the service returns");
+        }
+
+        var lost = Watched();
+        var before = fake.Writes;
+        fake.Fail = new HttpRequestException(HttpRequestError.ResponseEnded);
+        await Send(lost);
+        check(State(lost) == "Uncertain", "a lost reply is not resent blindly");
+        for (var i = 0; i < 5; i++)
+        {
+            Wait(lost);
+            fake.Fail = new HttpRequestException(null, null, HttpStatusCode.BadGateway);
+            await Send(lost);
+        }
+        check(store.Read(owner, a => a.Providers.Single().Deliveries[lost.Id]) is { State: "Uncertain", Checks: 0 } && fake.Writes == before,
+            "checks that cannot reach the service are not used up");
+        Wait(lost);
+        await Send(lost);
+        check(State(lost) == "Retry" && fake.Writes == before, "a verified absence schedules another attempt");
+        Wait(lost);
+        await Send(lost);
+        check(State(lost) == "Confirmed" && fake.Writes == before + 1, "a verified absence is delivered");
+        var hopeless = Watched();
+        for (var i = 0; i < 12; i++)
+        {
+            fake.Fail = i % 2 == 0 ? new HttpRequestException(HttpRequestError.ResponseEnded) : null;
+            await Send(hopeless);
+            if (i < 11) Wait(hopeless);
+        }
+        check(store.Read(owner, a => a.Providers.Single().Deliveries[hopeless.Id]) is { State: "Uncertain", Checks: 3 },
+            "verified absences lead to a limited number of attempts");
+        fake.Fail = null;
+
+        using var closed = new CancellationTokenSource();
+        var closing = Watched();
+        store.Update(owner, a => { a.Providers.Single().RetryAfter = default; return true; });
+        fake.OnRequest = closed.Cancel;
+        try { await Send(closing, closed.Token); } catch (OperationCanceledException) { }
+        fake.OnRequest = null;
+        check(State(closing) == "Confirmed", "closing the page does not cut a claimed delivery");
+        using var gone = new CancellationTokenSource();
+        gone.Cancel();
+        var untouched = Watched();
+        try { await Send(untouched, gone.Token); } catch (OperationCanceledException) { }
+        check(!store.Read(owner, a => a.Providers.Single().Deliveries.ContainsKey(untouched.Id)), "a closed page does not claim anything new");
+
+        void Expire() => store.Update(owner, a =>
+        {
+            var p = a.Providers.Single();
+            p.RetryAfter = default;
+            p.Encrypted = vault.Lock(owner, 1, token with { Refresh = "old", Expires = DateTimeOffset.UtcNow });
+            return true;
+        });
+        using var rotating = new CancellationTokenSource();
+        Expire();
+        fake.OnRequest = rotating.Cancel;
+        try { await Send(Watched(), rotating.Token); } catch (OperationCanceledException) { }
+        fake.OnRequest = null;
+        check(vault.Unlock(owner, 1, store.Read(owner, a => a.Providers.Single().Encrypted)).Refresh == "rotated",
+            "closing the page during a renewal keeps the new token");
+        Expire();
+        fake.Fail = new HttpRequestException(null, null, HttpStatusCode.BadRequest);
+        await Send(Watched());
+        check(store.Read(owner, a => a.Providers.Single().Error) == "Vuelve a autorizar la cuenta.", "a rejected renewal asks to authorize again");
+    }
+
     private static async Task CheckHeads(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
         ProviderToken token, MediaKey movie, CancellationToken ct)
     {
@@ -370,9 +473,15 @@ internal static class ProviderChecks
         public HttpStatusCode Missing = HttpStatusCode.NotFound;
         public readonly List<long> Sent = [];
         public Action? OnWrite;
+        public Action? OnRequest;
+        public Exception? Fail;
+        public int History;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var uri = req.RequestUri!;
+            OnRequest?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            if (Fail is { } failure) { Fail = null; throw failure; }
             if (DenyNext) { DenyNext = false; return new HttpResponseMessage(HttpStatusCode.Unauthorized); }
             if (RejectNext) { RejectNext = false; return new HttpResponseMessage(HttpStatusCode.TooManyRequests); }
             var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
@@ -387,7 +496,8 @@ internal static class ProviderChecks
                 "auth.trakt.tv/oauth/device/token" or "auth.trakt.tv/oauth/token" => """{"access_token":"only-this-user","refresh_token":"rotated","expires_in":3600}""",
                 "api.trakt.tv/users/settings" => """{"user":{"username":"Tester","ids":{"uuid":"42"}}}""",
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Post && body.Contains("watched_at") && body.Contains("900") => Ack("""{"added":{"movies":1,"episodes":0}}"""),
-                "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get && uri.Query.Contains("start_at") => "[]",
+                "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get && uri.Query.Contains("start_at") =>
+                    JsonSerializer.Serialize(Enumerable.Repeat(new { type = "episode" }, History)),
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get => """[{"type":"movie","movie":{"ids":{"tmdb":900}}}]""",
                 "api.trakt.tv/scrobble/pause" => Pause(body),
                 "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":3}}}"""),

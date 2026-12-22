@@ -95,12 +95,31 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
     internal SyncReply? ReadReply(string operation, Guid session, PeerPacket request, PeerPacket packet) =>
         Open<SyncReply>(operation, session, request.Nonce, packet);
 
+    // Shows that the caller holds the shared key before its large body is read. Without it, anyone who knows
+    // the peer's name could use up its turns.
+    internal string Proof(string operation, Guid session) => Convert.ToHexString(Prove(operation, session, true));
+
+    internal bool Proven(string operation, Guid session, string proof)
+    {
+        if (proof.Length != 64 || !proof.All(char.IsAsciiHexDigit)) return false;
+        return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(proof), Prove(operation, session, false));
+    }
+
+    private byte[] Prove(string operation, Guid session, bool sending)
+    {
+        var proof = new byte[32];
+        Derive(proof, session, operation, sending, "proof");
+        return proof;
+    }
+
+    private void Derive(Span<byte> key, Guid session, string operation, bool sending, string purpose) =>
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, _key, key, session.ToByteArray(), JsonSerializer.SerializeToUtf8Bytes(
+            new[] { "personal-sync/1", sending ? local : peer.Name, sending ? peer.Name : local, operation, purpose }));
+
     private AesGcm Cipher(Guid session, string operation, bool sending, bool response)
     {
-        var context = JsonSerializer.SerializeToUtf8Bytes(new[] { "personal-sync/1", sending ? local : peer.Name,
-            sending ? peer.Name : local, operation, response ? "reply" : "request" });
         Span<byte> key = stackalloc byte[32];
-        HKDF.DeriveKey(HashAlgorithmName.SHA256, _key, key, session.ToByteArray(), context);
+        Derive(key, session, operation, sending, response ? "reply" : "request");
         try { return new AesGcm(key, 16); }
         finally { CryptographicOperations.ZeroMemory(key); }
     }

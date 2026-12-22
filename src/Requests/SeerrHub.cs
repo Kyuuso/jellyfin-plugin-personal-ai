@@ -56,9 +56,7 @@ public sealed class SeerrHub : IDisposable
         var closed = 0;
         var keep = entries.Where(e => e.Item.Status is "Pending" or "Uncertain" || ++closed <= 30).ToArray();
         Directory.CreateDirectory(_root);
-        var path = FileName(owner);
-        File.WriteAllBytes(path + ".tmp", JsonSerializer.SerializeToUtf8Bytes(keep));
-        File.Move(path + ".tmp", path, true);
+        SafeFile.Write(FileName(owner), JsonSerializer.SerializeToUtf8Bytes(keep));
     }
 
     internal async Task<SeerrItem[]> List(Guid owner, CancellationToken token)
