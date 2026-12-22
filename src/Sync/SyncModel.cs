@@ -136,7 +136,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     }
 
     internal bool AllowedAfter(DateTimeOffset? cutoff) => !cutoff.HasValue || (!Historical && At > cutoff.Value);
-    internal bool Valid() => Id != Guid.Empty && Origin != Guid.Empty && Sequence > 0 && Clock is { Count: <= 64 }
+    internal bool Valid() => Id != Guid.Empty && Origin != Guid.Empty && Sequence > 0 && Clock is { Count: <= 512 }
         && Clock.GetValueOrDefault(Origin) == Sequence && At <= DateTimeOffset.UtcNow.AddMinutes(10)
         && Clock.All(pair => pair.Key != Guid.Empty && pair.Value is > 0 and <= MaxRevision)
         && (Chosen == null || (Chosen.Id != Guid.Empty && Chosen.Origin == DecisionOrigin && !Historical
@@ -186,8 +186,9 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
         && LastSend is >= 0 and <= 15 && LastReceive is >= 0 and <= 15
         && (Exclude == null || (Exclude.Length <= 64 && !Exclude.Contains(Guid.Empty)));
 
+    // The other side rejects the whole message if one event is not valid. Leave that one out, so that the others arrive.
     internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0, bool clears = false) =>
-        Limit(frame, Send & wanted, Services & services, node, clears && Clears);
+        Limit(frame with { Points = frame.Points.Where(p => p.Valid()).ToArray() }, Send & wanted, Services & services, node, clears && Clears);
 
     internal SyncFrame Inbound(SyncFrame frame) => Limit(frame, Receive, Services, null, Clears);
 
@@ -375,6 +376,8 @@ internal sealed record SyncAccount
 internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null)
 {
     internal const int Limit = 30000;
+    // Up to eight accounts, each with sixteen peers and sixteen Jellyfin servers without the plugin.
+    internal const int MaxNodes = 256;
     // The other server answers, but its history does not fit in one message. Retrying does not help, so say why.
     internal static string TooLarge(string server) => $"{server} (más de {Limit / 1000}.000 eventos)";
 

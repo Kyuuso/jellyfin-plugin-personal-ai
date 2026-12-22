@@ -121,6 +121,13 @@ internal static class SyncChecks
         check((first with { Media = new("Episode", new() { ["Tvdb"] = "5" }, [], 1, 1, 60000000000, "") }).Valid(),
             "an episode with its own ID is valid when its series has none");
         check(ProgressPoint.Heads([later, rival]).Length == 2, "independent changes conflict");
+        // Every new link or Quick Connect session is another origin, and an event keeps those of the ones before it.
+        ProgressPoint Relinked(int times) => Enumerable.Range(0, times).Aggregate(first, (last, i) =>
+            ProgressPoint.New(Guid.NewGuid(), 1, movie, 12000000000 + i, false, t, [last]));
+        var crowded = Relinked(1000);
+        check(Relinked(100).Valid() && !crowded.Valid(), "a title linked many times keeps syncing, within a limit");
+        check(new LinkRules().Outbound(new([a, crowded.Origin], [first, crowded], []), a).Points.Single().Id == first.Id,
+            "an event that the other side would reject does not stop the others");
         check(!(later with { Clock = new() { [c] = 1, [a] = long.MaxValue } }).Valid() &&
             !(later with { Clock = new() { [c] = 1, [a] = -1 } }).Valid() &&
             !(later with { Clock = new() { [c] = 1, [Guid.Empty] = 1 } }).Valid(), "invalid vector components rejected");

@@ -120,10 +120,10 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         }
     }
 
-    private static bool Valid(SyncFrame? frame) => frame == null || (frame.Nodes is { Length: <= 64 }
-        && (frame.Revisions == null || (frame.Revisions.Count <= 64 && frame.Revisions.All(r =>
+    private static bool Valid(SyncFrame? frame) => frame == null || (frame.Nodes is { Length: <= SyncFrame.MaxNodes }
+        && (frame.Revisions == null || (frame.Revisions.Count <= SyncFrame.MaxNodes && frame.Revisions.All(r =>
             r.Key != Guid.Empty && frame.Nodes.Contains(r.Key) && r.Value is >= 0 and <= ProgressPoint.MaxRevision)))
-        && frame.Offline is { Length: <= 64 } && frame.Points is { Length: <= SyncFrame.Limit }
+        && frame.Offline is { Length: <= SyncFrame.MaxNodes } && frame.Points is { Length: <= SyncFrame.Limit }
         && frame.Points.All(p => p != null && p.Valid() && frame.Nodes.Contains(p.Origin)
             && (frame.Revisions == null || p.Sequence <= frame.Revisions.GetValueOrDefault(p.Origin))));
 

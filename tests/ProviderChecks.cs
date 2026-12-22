@@ -85,7 +85,7 @@ internal static class ProviderChecks
             check(!service.Allowed(owner, late with { Historical = true }) && !service.Allowed(owner, played with { Media = ep }),
                 $"provider {bit} cannot export initial history or unknown origins");
         }
-        var activity = played with { Origin = local.Node };
+        var activity = played with { Origin = local.Node, Clock = new() { [local.Node] = played.Sequence } };
         var frame = new SyncFrame([local.Node], [activity], []);
         var pass = new LinkRules(Services: 1);
         var forwarded = pass.Outbound(frame, local.Node, 15, 1);
