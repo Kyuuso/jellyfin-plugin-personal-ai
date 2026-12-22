@@ -103,8 +103,7 @@ internal sealed partial class SyncLibrary
         var ids = db.Set<BaseItemProvider>().AsNoTracking().Where(p => values.Contains(p.ProviderValue))
             .Select(p => p.ItemId).Distinct().Take(5001).ToArray();
         if (ids.Length > 5000) return new(server, "Unknown");
-        bool Included(BaseItem item) => exclude is not { Length: > 0 } ||
-            !library.GetCollectionFolders(item).Any(f => exclude.Contains(f.Id));
+        bool Included(BaseItem item) => !Excluded(item, exclude ?? []);
         var catalog = Catalog(user);
         var titles = catalog.Visible(ids).Values.Where(i => (query.Type == "Movie" ? i is Movie : i is Series) && Included(i)).ToArray();
         var matches = titles.Where(i => query.Matches(Recommendations.ExternalIds(i.ProviderIds))).ToArray();

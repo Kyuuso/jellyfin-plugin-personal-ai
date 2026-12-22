@@ -31,6 +31,19 @@ internal sealed class CompatAccount
     {
         var next = new Dictionary<Guid, CompatState>();
         var empty = new HashSet<Guid>();
+        items = items.ToArray();
+        // A title whose file was replaced by one with another name has another ID there.
+        var present = items.Select(i => i.Id).ToHashSet();
+        var replaced = Seen.Where(s => s.Value.Point != null && !present.Contains(s.Key)).ToList();
+        foreach (var item in items.Where(i => !Seen.ContainsKey(i.Id) && !Empty.Contains(i.Id)))
+            if (replaced.FindIndex(s => item.Media.Compatible(s.Value.Point!.Media)) is >= 0 and var at)
+            {
+                var (from, state) = replaced[at];
+                Seen.Remove(from);
+                Seen[item.Id] = state;
+                if (Delivered.Remove(from, out var delivered)) Delivered[item.Id] = delivered;
+                replaced.RemoveAt(at);
+            }
         foreach (var item in items)
         {
             if (InFlight.TryGetValue(item.Id, out var intent) && item.Media.Compatible(intent.Media) && item.Same(intent))

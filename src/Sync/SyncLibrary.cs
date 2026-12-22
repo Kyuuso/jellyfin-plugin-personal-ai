@@ -138,12 +138,56 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             else inputs.Add((Guid.Parse(m.Id), entry.Kind, entry.Score));
         }
         var changed = ProviderImport.Changes(inputs, chunk => catalog.Resolve(chunk, true).Rows, id => excluded.Length == 0 ||
-            (library.GetItemById(id) is { } item && !library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id))));
+            (library.GetItemById(id) is { } item && !Excluded(item, excluded)));
         return (changed, skipped + inputs.Count - changed.Length);
     }
 
-    internal Dictionary<Guid, string> Folders(User user) => library.GetUserRootFolder().GetChildren(user, true)
-        .OfType<Folder>().DistinctBy(f => f.Id).ToDictionary(f => f.Id, f => f.Name);
+    // Before the user can choose one of them.
+    internal Dictionary<Guid, string> Folders(User user)
+    {
+        RememberLibraries();
+        return library.GetUserRootFolder().GetChildren(user, true).OfType<Folder>().DistinctBy(f => f.Id).ToDictionary(f => f.Id, f => f.Name);
+    }
+
+    private void RememberLibraries()
+    {
+        try { store.Libraries.Remember(library.GetUserRootFolder().Children.OfType<CollectionFolder>().Select(f => (f.Id, f.PhysicalLocations))); }
+        // It stays in memory and the next poll saves it.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    // An administrator may have renamed an excluded library, which gives it another ID.
+    internal void FollowLibraries()
+    {
+        RememberLibraries();
+        foreach (var owner in store.Owners())
+            if (store.Read(owner, a => a.Excluded()) is { Length: > 0 } ids && !store.Libraries.Follow(ids).SequenceEqual(ids))
+                store.UpdateExisting(owner, a => a.Exclude(store.Libraries.Follow));
+    }
+
+    internal bool Excluded(BaseItem item, Guid[] excluded) => excluded.Length > 0 &&
+        (library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id)) || store.Libraries.Covers(excluded, item.Path));
+
+    // What is known about a title whose file was replaced by one with another name passes to its new ID.
+    internal void FollowFiles(User user)
+    {
+        var account = store.Read(user.Id, a => a);
+        var known = account.Local.Concat(account.Applied).ToArray();
+        if (known.Length == 0) return;
+        HashSet<Guid> present;
+        using (var db = database.CreateDbContext())
+            present = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(known.Select(k => k.Key).Distinct().ToArray(), e => e.Id).Select(e => e.Id).ToHashSet();
+        var gone = known.Where(k => !present.Contains(k.Key)).ToArray();
+        if (gone.Length == 0) return;
+        var titles = Candidates(user, gone.Select(g => g.Value).ToArray()).Values.Where(i => account.Known(i.Id, null) == null).ToArray();
+        if (titles.Length == 0) return;
+        var values = Shown(user, account, titles, data.GetUserDataBatch(titles, user));
+        var items = titles.Select(i => (i.Id, Media: Describe(i))).Where(i => i.Media != null && values.ContainsKey(i.Id)).ToArray();
+        // Jellyfin keeps the state of a replaced file. Another copy of the title has its own.
+        var moves = gone.OrderByDescending(g => g.Value.At).Select(g => (From: g.Key, g.Value, To: items.Where(i => i.Media!.Compatible(g.Value.Media)).ToArray()))
+            .Where(m => m.To.Length == 1 && Same(m.Value, values[m.To[0].Id])).ToArray();
+        if (moves.Length > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To[0].Id)));
+    }
 
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
     {
@@ -156,7 +200,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 ItemIds = ids, IsVirtualItem = false, EnableTotalRecordCount = false,
                 IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
             })
-            .Where(item => library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id)))
+            .Where(item => Excluded(item, excluded))
             .Select(Describe).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
         return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
     }

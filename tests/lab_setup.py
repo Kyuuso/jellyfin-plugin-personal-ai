@@ -41,7 +41,7 @@ nets = {k: {'internal': True} for k in ['a', 'b', 'c', 'd', 'wan', 'control', 'c
 services = {
     'tester': {'image': 'python:3.12-slim', 'pull_policy': 'never', 'networks': ['wan', 'control', 'controlc'],
                'working_dir': '/lab', 'volumes': ['../../tests:/lab/tests:ro', './fake-password:/lab/.work/cluster/fake-password:ro',
-                                                  './mock:/mock:ro', './faults:/faults', './a/keys:/accounts:ro'], 'entrypoint': ['python','-I','tests/lab_services.py','serve']}}
+                                                  './mock:/mock:ro', './faults:/faults', './a/keys:/accounts:ro', './c/media:/replace'], 'entrypoint': ['python','-I','tests/lab_services.py','serve']}}
 (w/'load').mkdir()
 (w/'faults').mkdir()
 show = w/'anime/Fixture (2026) [tvdbid-77521]'

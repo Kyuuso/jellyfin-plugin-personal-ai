@@ -413,6 +413,37 @@ internal sealed record SyncAccount
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
+    // Jellyfin gives a title another ID when its file is replaced by one with another name.
+    internal bool Move(Guid from, Guid to)
+    {
+        if (Known(from) == null || Known(to) != null) return false;
+        void Rekey<T>(Dictionary<Guid, T> values) { if (values.Remove(from, out var value)) values[to] = value; }
+        Rekey(Local);
+        Rekey(Applied);
+        Rekey(Baseline);
+        Rekey(Imported);
+        Rekey(Restarted);
+        Conflicts = [.. Conflicts.Where(c => c.Item != to).Select(c => c.Item == from ? c with { Item = to } : c)];
+        return true;
+    }
+
+    internal Guid[] Excluded() => Links.Select(l => l.Rules).Concat(Invites.Select(i => i.Rules)).Concat(Jellyfin.Select(c => c.Rules))
+        .Concat(Drafts.SelectMany(d => new[] { d.Rules, d.Prepared?.Rules })).SelectMany(r => r?.Exclude ?? [])
+        .Concat(Providers.SelectMany(p => p.Exclude)).Distinct().ToArray();
+
+    // Updates the excluded libraries that have another ID now. Nothing else about the rules changes.
+    internal bool Exclude(Func<Guid[], Guid[]> follow)
+    {
+        LinkRules? Rules(LinkRules? rules) => rules?.Exclude is { Length: > 0 } ids ? rules with { Exclude = follow(ids) } : rules;
+        SyncLink Link(SyncLink link) => link with { Rules = Rules(link.Rules) };
+        Links = [.. Links.Select(Link)];
+        Invites = [.. Invites.Select(i => i with { Rules = Rules(i.Rules) })];
+        Drafts = [.. Drafts.Select(d => d with { Rules = Rules(d.Rules), Prepared = d.Prepared is { } link ? Link(link) : null })];
+        foreach (var c in Jellyfin) c.Rules = Rules(c.Rules)!;
+        foreach (var p in Providers) p.Exclude = follow(p.Exclude);
+        return true;
+    }
+
     // After the last Jellyfin connection closes, remote state becomes a plain local baseline.
     internal void ForgetRemote()
     {

@@ -58,6 +58,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             {
                 store.Expire(stoppingToken, ex =>
                     logger.LogWarning("Personal Sync deferred account cleanup ({Kind})", ex.GetType().Name));
+                try { catalog.FollowLibraries(); }
+                catch (Exception ex) { logger.LogWarning("Personal Sync could not check the libraries ({Kind})", ex.GetType().Name); }
                 polls.Start(store.Active(), stoppingToken);
             }
         }
@@ -286,6 +288,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     {
         var pending = store.Read(user.Id, a => a.Drafts.Where(d => d.Prepared != null).ToArray());
         foreach (var draft in pending) await Recover(user, draft, ct);
+        catalog.FollowFiles(user);
         return store.Read(user.Id, a => a.Jellyfin.Count > 0)
             ? await compat.Refresh(user.Id, manual, () => Inspect(user, ct, manual), (r, f) => catalog.Restrict(user, r, f), ct)
             : (await Inspect(user, ct, manual)).Preview;

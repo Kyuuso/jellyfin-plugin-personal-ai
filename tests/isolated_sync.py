@@ -1,6 +1,7 @@
 """Runs only against the disposable three-server Personal AI lab on loopback."""
 import json
 import runpy
+import shutil
 import sys
 import time
 import urllib.error
@@ -940,6 +941,105 @@ def versions_lab():
     settled(9000000000)
     assert progress("a", main) == (9000000000, False), progress("a", main)
     print("PASS - what was recorded for the wrong film does not conflict with the right one", flush=True)
+    reset()
+    forget()
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    call("a", "/UserPlayedItems/" + main, "POST", {})
+    settled(0, True)
+    call("c", "/UserPlayedItems/" + copy, "DELETE")
+    sync("c", "Now")
+
+    def scan(done):
+        use("c")
+        token = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
+        api("/Library/Refresh", "POST", token=token)
+        for _ in range(60):
+            found = [m["Id"] for m in call("c", "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
+                     if m.get("ProviderIds", {}).get("Tmdb") == "87001" and m.get("RunTimeTicks")]
+            if done(found):
+                return found
+            time.sleep(1)
+        raise AssertionError(("the library was not updated", found))
+    file = next(Path("/replace").glob("Versions*/*.mp4"))
+    other = file.with_name(file.stem + " - 2160p.mp4")
+    file.rename(other)
+    try:
+        upgraded = scan(lambda found: len(found) == 1 and found != [copy])[0]
+        for site in "ac":
+            sync(site, "Now")
+        assert progress("a", main) == (0, True) and progress("c", upgraded) == (0, False), (progress("a", main), progress("c", upgraded))
+        assert not status("a")["Conflicts"] and not status("c")["Conflicts"], (status("a")["Conflicts"], status("c")["Conflicts"])
+    finally:
+        other.rename(file)
+        scan(lambda found: found == [copy])
+    print("PASS - a mark removed here does not come back when the file is replaced", flush=True)
+    reset()
+    forget()
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    # Only another copy of the film is left. Jellyfin gives it the same state.
+    second = file.parent.with_name("Copy " + file.parent.name)
+    shutil.copytree(file.parent, second)
+    aside = Path("/replace/.aside")
+    try:
+        both = scan(lambda found: len(found) == 2 and copy in found)
+        call("c", "/UserPlayedItems/" + copy, "POST", {})
+        for site in "ca":
+            sync(site, "Now")
+        assert progress("a", main) == (0, True), progress("a", main)
+        file.parent.rename(aside)
+        left = scan(lambda found: len(found) == 1 and found != [copy])[0]
+        assert left in both and progress("c", left) == (0, True), (left, both, progress("c", left))
+        for site in "ca":
+            sync(site, "Now")
+        call("a", "/UserPlayedItems/" + main, "DELETE")
+        seek("a", main, 9000000000)
+        for site in "ca":
+            sync(site, "Now")
+        assert not status("c")["Conflicts"] and progress("c", left) == (9000000000, False), (status("c")["Conflicts"], progress("c", left))
+    finally:
+        if aside.exists():
+            aside.rename(file.parent)
+        shutil.rmtree(second)
+        scan(lambda found: found == [copy])
+    print("PASS - the only copy left of a film goes on without asking", flush=True)
+    reset()
+    forget()
+    use("a")
+    folders = {f["Name"]: f["ItemId"] for f in api("/Library/VirtualFolders", token=admin)}
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    def exclude(*ids):
+        sync("a", "Rules", Id=status("a")["Links"][0]["Id"], Rules=dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=ids, Services=0))
+    exclude(folders["Local"])
+
+    def rename(name, new):
+        """Jellyfin keeps the library with its old ID in memory until it restarts."""
+        use("a")
+        api("/Library/VirtualFolders/Name?" + urllib.parse.urlencode(dict(name=name, newName=new, refreshLibrary="true")), "POST", token=admin)
+        time.sleep(5)
+        api("/System/Restart", "POST", token=admin)
+        time.sleep(5)
+        for _ in range(60):
+            try:
+                now = {f["Name"]: f.get("ItemId") for f in api("/Library/VirtualFolders", token=admin)}
+                if now.get(new):
+                    return now[new]
+            except (OSError, ValueError):
+                pass
+            time.sleep(1)
+        raise AssertionError("the library was not renamed")
+    try:
+        new = rename("Local", "Private")
+        call("a", "/UserPlayedItems/" + main, "POST", {})
+        for _ in range(9):
+            sync("c", "Now")
+            assert not progress("c", copy)[1], "an excluded library that was renamed is shared"
+            time.sleep(5)
+        saved = status("a")["Links"][0]["Rules"]["Exclude"]
+        assert saved == [new] != [folders["Local"]], (saved, new, folders)
+    finally:
+        assert rename("Private", "Local") == folders["Local"]
+    exclude()
+    print("PASS - a renamed library stays excluded", flush=True)
     forget()
     ticket = sync("a", "Services/Start", Provider=1)
     time.sleep(ticket["Interval"] + 0.1)

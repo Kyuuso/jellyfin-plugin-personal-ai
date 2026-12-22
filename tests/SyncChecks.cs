@@ -278,6 +278,7 @@ internal static class SyncChecks
         Continued(check, movie);
         Relabelled(check, movie);
         Handovers(check, movie);
+        Renamed(check, movie);
         AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
@@ -609,6 +610,83 @@ internal static class SyncChecks
         check(!remote.Points().Single().Dominates(stopped), "a server without the plugin that is still behind keeps the question");
         remote.Observe([new(item, movie, 24300000000, false, now)], false, asked);
         check(remote.Points().Single() is var more && more.Dominates(stopped) && more.Dominates(away), "it also continues what another server stopped");
+    }
+
+    // Jellyfin changes the ID of a library when it is renamed, and of a title when its file has another name.
+    private static void Renamed(Action<bool, string> check, MediaKey movie)
+    {
+        var folder = Directory.CreateTempSubdirectory("jellyfin-libraries-").FullName;
+        try
+        {
+            var file = Path.Combine(folder, "libraries.json");
+            var (secret, films, renamed) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            var map = new LibraryMap(file);
+            map.Remember([(secret, ["/media/private", "/more/private/"]), (films, ["/media/films"])]);
+            check(!File.ReadAllText(file).Contains("media"), "the folders of a library are not stored in clear");
+            map = new LibraryMap(file);
+            check(map.Covers([secret], "/media/private/Film (2020)/film.mkv") && map.Covers([secret], "/more/private/film.mkv") &&
+                !map.Covers([secret], "/media/films/film.mkv") && !map.Covers([secret], "/media/private films/film.mkv") &&
+                !map.Covers([Guid.NewGuid()], "/media/private/film.mkv") && !map.Covers([secret], null), "a file is recognized by the folders of its library");
+            map.Remember([(secret, []), (films, ["/media/films"])]);
+            check(map.Covers([secret], "/media/private/film.mkv"), "a library that does not know its folders for a moment stays excluded");
+            var shared = Guid.NewGuid();
+            map.Remember([(secret, ["/media/private", "/more/private/"]), (films, ["/media/films"]), (shared, ["/media/films", "/media/other"])]);
+            check(map.Follow([films]).SequenceEqual([films]), "an exclusion does not extend to a library that shares a folder");
+            map.Remember([(renamed, []), (films, ["/media/films"])]);
+            check(map.Follow([secret, films]).SequenceEqual([secret, films]) && map.Covers([secret], "/media/private/film.mkv"),
+                "a library that is being renamed stays excluded");
+            map.Remember([(renamed, ["/media/private"]), (films, ["/media/films"])]);
+            var unknown = Guid.NewGuid();
+            check(map.Follow([secret, films, unknown]).SequenceEqual([renamed, films, unknown]), "a renamed library keeps its exclusion with its new ID");
+            var rules = new LinkRules(Exclude: [secret, films]);
+            var link = new SyncLink(Guid.NewGuid(), "B", "t", Guid.NewGuid(), DateTimeOffset.UtcNow, [], Rules: rules);
+            var account = new SyncAccount { Links = [link], Invites = [new("C", "code", "Future", DateTimeOffset.UtcNow, Rules: rules)],
+                Drafts = [new(link.Id, "B", "t", link.Other, "Future", "", "", DateTimeOffset.UtcNow, rules, Prepared: link)],
+                Jellyfin = [new() { Rules = rules }], Providers = [new() { Provider = 1, Exclude = [secret] }] };
+            check(account.Excluded().SequenceEqual([secret, films]), "every exclusion of the account is checked");
+            account.Exclude(map.Follow);
+            check(account.Excluded().ToHashSet().SetEquals([renamed, films]) && account.Links[0].Policy.Exclude!.Length == 2
+                && account.Links[0] with { Rules = null } == link with { Rules = null }, "every exclusion follows the library and the rest does not change");
+            map.Remember([(renamed, ["/media/private"]), (films, ["/media/films", "/more/private"])]);
+            check(!map.Covers([renamed], "/more/private/film.mkv"), "a folder moved to another library belongs to it");
+        }
+        finally { Directory.Delete(folder, true); }
+
+        var (old, item, now) = (Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow);
+        var there = ProgressPoint.New(Guid.NewGuid(), 1, movie, 0, true, now, []);
+        var upgraded = new SyncAccount();
+        upgraded.Accept(old, there);
+        upgraded.Observe(old, movie, new(false, 0, now), LocalChange.Mark);
+        upgraded.Conflicts.Add(new(old, "Film", [there]));
+        var cleared = upgraded.Local[old];
+        check(upgraded.Move(old, item) && upgraded.Local[item] == cleared && upgraded.Conflicts.Single().Item == item
+            && !upgraded.Recorded().Contains(old) && ProgressPoint.Heads([there, upgraded.Known(item, movie)!]).Single() == cleared,
+            "a mark removed here does not come back when the file is replaced");
+        upgraded.Local[old] = there;
+        check(!upgraded.Move(old, item) && upgraded.Local[item] == cleared && !upgraded.Move(Guid.NewGuid(), Guid.NewGuid()),
+            "a title that already has its own events keeps them");
+        var remote = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15) };
+        remote.Observe([new(old, movie, 24000000000, false, now)], false);
+        var first = remote.Points().Single();
+        remote.Observe([new(item, movie, 24000000000, false, now)], false);
+        check(remote.Points().Single().Id == first.Id && remote.Seen.Count == 1, "a replaced file on a server without the plugin is not new activity");
+        remote.Observe([new(old, movie, 25000000000, false, now)], false);
+        check(remote.Points().Single() is var next && next.Dominates(first), "and its next progress follows the known event");
+        var (sent, cut) = (Guid.NewGuid(), Guid.NewGuid());
+        var refused = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15), LastSync = now };
+        refused.Seen[old] = new(0, there);
+        refused.Delivered[old] = there.Id;
+        refused.Delivered[sent] = cut;
+        refused.Observe([new(item, movie, 0, false, DateTimeOffset.UnixEpoch)], false);
+        check(refused.Delivered.GetValueOrDefault(item) == there.Id && refused.Delivered[sent] == cut && !refused.Delivered.ContainsKey(old),
+            "a mark removed on a server without the plugin is not sent again when the file is replaced");
+        var copies = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15), Since = now.AddDays(-1) };
+        CompatItem[] two = [new(old, movie, 0, true, now), new(item, movie, 0, false, DateTimeOffset.UnixEpoch)];
+        copies.Observe(two, false);
+        var seen = copies.Points().Single();
+        copies.Observe(two[1..], false);
+        copies.Observe(two, false);
+        check(copies.Points().Single().Id == seen.Id, "another copy does not take the place of one that is unavailable for a while");
     }
 
     // Every short sequence of playback and polls between two servers, also while one of them does not answer.

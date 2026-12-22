@@ -26,6 +26,7 @@ internal sealed class SyncStore
     {
         _folder = Path.Combine(folder, "sync");
         Config = SyncConfig.Load(folder);
+        Libraries = new(Path.Combine(folder, "libraries.json"));
         if (!(Config.Enabled || Config.Broken) || !Directory.Exists(_folder)) return;
         foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
         {
@@ -59,6 +60,7 @@ internal sealed class SyncStore
     }
 
     internal SyncConfig Config { get; }
+    internal LibraryMap Libraries { get; }
     internal static string Secret() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
     internal static bool Equal(string? a, string? b) => !string.IsNullOrEmpty(a) && b != null &&
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
@@ -67,6 +69,7 @@ internal sealed class SyncStore
     // Whether the current call comes from a change that this account is applying.
     internal bool Applying(Guid owner) => Monitor.IsEntered(Gate(owner));
 
+    internal Guid[] Owners() => _accounts.Keys.ToArray();
     internal Guid[] Active()
     {
         return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)

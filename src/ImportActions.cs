@@ -117,8 +117,8 @@ public sealed partial class PersonalAIController
             if (action == "Confirm" && batch.ServiceAuthorization is { } auth)
             {
                 var provider = sync.Read(owner.Id, a => a.Providers.SingleOrDefault(p => p.Authorization == auth));
-                if (provider == null || items.Values.Any(i =>
-                    library.GetCollectionFolders(i).Any(folder => provider.Exclude.Contains(folder.Id)))) return Conflict();
+                var libraries = HttpContext.RequestServices.GetRequiredService<Sync.SyncLibrary>();
+                if (provider == null || items.Values.Any(i => libraries.Excluded(i, provider.Exclude))) return Conflict();
             }
             if (action == "Preview")
                 return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped, Kept = kept, Hidden = hidden.Length,
