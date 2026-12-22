@@ -125,7 +125,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
         var rows = new List<JsonElement>();
         while (true)
         {
-            var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=true&enableImages=false&excludeLocationTypes=Virtual&fields=ProviderIds,Path" +
+            var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=true&enableImages=false&excludeLocationTypes=Virtual&fields=ProviderIds,Path,OriginalTitle" +
                 $"&includeItemTypes={types}&sortBy=SortName&startIndex={rows.Count}&limit=250", ct);
             var total = page.GetProperty("TotalRecordCount").GetInt32();
             var items = page.GetProperty("Items");
@@ -151,7 +151,8 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             var kind = row.GetProperty("Type").GetString();
             if (kind is not ("Movie" or "Episode")) continue;
             var series = row.TryGetProperty("SeriesId", out var parent) ? shows.GetValueOrDefault(Guid.Parse(parent.GetString()!)) : null;
-            var edition = MediaKey.EditionOf(row.TryGetProperty("Path", out var path) ? path.ToString() : null);
+            string? Text(string field) => row.TryGetProperty(field, out var value) ? value.ToString() : null;
+            var edition = MediaKey.EditionOf(Text("Path"), Text("Name"), Text("OriginalTitle"));
             var key = new MediaKey(kind, Ids(row), series,
                 row.TryGetProperty("ParentIndexNumber", out var season) ? season.GetInt32() : null,
                 row.TryGetProperty("IndexNumber", out var episode) ? episode.GetInt32() : null, duration, edition);

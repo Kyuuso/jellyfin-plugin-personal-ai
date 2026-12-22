@@ -174,6 +174,13 @@ internal static class SyncChecks
         check(ep.SameTitle(ep with { Ids = new() { ["Tmdb"] = "4" } }) && !ep.SameTitle(ep with { Episode = 4 }),
             "episode fallback needs same show and numbering");
         check(!ep.SameTitle(ep with { Series = null }) && !movie.SameTitle(ep), "orphan and media kinds");
+        foreach (var (file, titles, label) in new (string, string?[], string)[] {
+            ("Uncut Gems (2019).mkv", ["Diamantes en bruto", "Uncut Gems"], ""), ("Uncut.Gems.2019.1080p.mkv", ["Uncut Gems", null], ""),
+            ("Uncut Gems (2019).mkv", ["Diamantes en bruto", null], ""), ("The Final Cut (2004).mkv", ["The Final Cut", null], ""),
+            ("Uncut Gems (2019) - Extended.mkv", ["Uncut Gems", null], "extended"), ("Show S02E03 Uncut.mkv", ["Uncut", null], ""),
+            ("Blade.Runner.The.Final.Cut.1982.mkv", ["Blade Runner", null], "final cut"), ("Film - Director's Cut.mkv", ["Film", null], "director's cut"),
+            ("Film.2020.Directors.Cut.mkv", ["Película", "Film"], "director's cut"), ("Film - Extended.mkv", [], "extended") })
+            check(MediaKey.EditionOf("/media/" + file, titles) == label, "edition label in " + file);
         var secret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         check(!new SyncConfig().Enabled && !new SyncPeer("A", "http://localhost/", secret).Valid(),
             "network opt-in and HTTPS only");

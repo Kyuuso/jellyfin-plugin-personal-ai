@@ -32,7 +32,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var ids = Recommendations.ExternalIds(item.ProviderIds) ?? [];
         var showIds = Recommendations.ExternalIds(ep?.Series?.ProviderIds);
         var key = new MediaKey(ep == null ? "Movie" : "Episode", ids, showIds, ep?.ParentIndexNumber,
-            ep?.IndexNumber, item.RunTimeTicks.Value, MediaKey.EditionOf(item.Path));
+            ep?.IndexNumber, item.RunTimeTicks.Value, Edition(item));
         return key.Keys().Any() ? key : null;
     }
 
@@ -41,8 +41,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     private BaseItem? Main(BaseItem item) => item is not Video { PrimaryVersionId: { } id } ? item
         : library.GetItemById(id) is { } main && SameCut(main, item) ? main : null;
 
-    private static bool SameCut(BaseItem a, BaseItem b) => MediaKey.SameCut(MediaKey.EditionOf(a.Path), a.RunTimeTicks ?? 0,
-        MediaKey.EditionOf(b.Path), b.RunTimeTicks ?? 0);
+    private static string Edition(BaseItem item) => MediaKey.EditionOf(item.Path, item.Name, item.OriginalTitle);
+
+    private static bool SameCut(BaseItem a, BaseItem b) =>
+        MediaKey.SameCut(Edition(a), a.RunTimeTicks ?? 0, Edition(b), b.RunTimeTicks ?? 0);
 
     // Like Jellyfin, show the progress of the version played last, unless the main one already holds the known state.
     private Dictionary<Guid, UserItemData> Shown(User user, SyncAccount account, BaseItem[] items, Dictionary<Guid, UserItemData> own)

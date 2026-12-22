@@ -235,18 +235,10 @@ internal sealed class ProviderHub : IDisposable
                             _store.Update(owner, a => a.Providers.SingleOrDefault(x => x.Id == p.Id)?.Unasked(point.Id));
                             throw;
                         }
-                        catch (HttpRequestException ex) when (claim == "Send" && ProviderFlow.NotSent(ex)) { result = "Retry"; }
-                        catch (HttpRequestException ex) when (claim == "Send" &&
-                            ex.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Unauthorized)
+                        catch (Exception ex) when (claim == "Send" && ProviderFlow.Refused(ex) != null)
                         {
-                            result = "Retry";
-                            denied = ex.StatusCode == HttpStatusCode.Unauthorized;
-                        }
-                        catch (HttpRequestException ex) when (claim == "Send" &&
-                            ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity)
-                        {
-                            // The service does not know this title. Retrying would hold back every later one.
-                            result = "Skipped";
+                            result = ProviderFlow.Refused(ex)!;
+                            denied = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized };
                         }
                         if (result == "Missing") result = "Retry";
                         _store.Update(owner, a =>

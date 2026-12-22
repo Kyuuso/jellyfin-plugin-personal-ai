@@ -51,10 +51,18 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
 {
     // Keep only a known label. File names and paths never leave this server or reach its sync file.
     // The path can come from another Jellyfin on a different operating system.
-    internal static string EditionOf(string? path) => Regex.Match(
-        Path.GetFileNameWithoutExtension((path ?? "").Split('/', '\\')[^1]),
-        @"\b(director['’]?s cut|extended|theatrical|final cut|unrated|uncut|remastered)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Value.ToLowerInvariant();
+    internal static string EditionOf(string? path, params string?[] titles)
+    {
+        static string Words(string? text) =>
+            " " + Regex.Replace((text ?? "").Replace("'", "").Replace("’", ""), @"[\W_]+", " ").Trim().ToLowerInvariant() + " ";
+        var name = Words(Path.GetFileNameWithoutExtension((path ?? "").Split('/', '\\')[^1]));
+        var rest = name;
+        // Words of the title are not a label, as in Uncut Gems. Neither is the start of a name in another language.
+        foreach (var title in titles.Select(Words).Where(t => t.Length > 2).OrderByDescending(t => t.Length))
+            if (rest.IndexOf(title, StringComparison.Ordinal) is >= 0 and var at) rest = rest.Remove(at, title.Length - 1);
+        var label = Regex.Match(rest, " (directors cut|extended|theatrical|final cut|unrated|uncut|remastered) ");
+        return label.Success && (label.Index > 0 || rest != name) ? label.Value.Trim().Replace("directors", "director's") : "";
+    }
 
     private static bool Agree(Dictionary<string, string>? a, Dictionary<string, string>? b)
     {

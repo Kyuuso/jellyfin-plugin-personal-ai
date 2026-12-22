@@ -155,7 +155,7 @@ public sealed partial class PersonalAIController
             imports.Save(owner.Id, hidden.Length > 0
                 ? batch with { Rows = hidden, Attempted = hidden.Length, Status = "Applied", Reviewed = DateTimeOffset.UtcNow }
                 : batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
-            return undo ? Ok(new { Kept = kept, Hidden = hidden.Length }) : NoContent();
+            return NoContent();
         }
     }
 }

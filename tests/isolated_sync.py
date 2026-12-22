@@ -745,7 +745,9 @@ def restore_lab(step):
 
         access(False)
         try:
-            assert call("a", path + "/Undo", "POST", {}) == dict(Kept=1, Hidden=1)
+            rows = call("a", path)
+            assert not rows["Rows"] and rows["Kept"] == 1 and rows["Hidden"] == 1, rows
+            call("a", path + "/Undo", "POST", {})
         finally:
             access(True)
         assert read("a").get("Rating") == 7.5

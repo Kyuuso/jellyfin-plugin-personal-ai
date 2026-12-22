@@ -92,12 +92,18 @@ internal sealed class ProviderAccount : DeliveryLog
 
 internal static class ProviderFlow
 {
-    // The write certainly did not happen: there was no connection, or the service refused the request.
-    // Any other failure may hide a write that did arrive.
-    internal static bool NotSent(HttpRequestException ex) =>
-        ex.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.Forbidden ||
-        ex.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
-            or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError;
+    // The state after a failed write that certainly did not happen: there was no connection, or the service refused it.
+    // Null for any other failure, which may hide a write that did arrive.
+    internal static string? Refused(Exception ex) => ex switch
+    {
+        // The service does not know this title. Retrying would not help.
+        HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity } => "Skipped",
+        HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+            or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable } => "Retry",
+        HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
+            or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError } => "Retry",
+        _ => null
+    };
 
     internal static bool Transient(Exception ex) => ex is TaskCanceledException or HttpRequestException
         { StatusCode: null or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests
