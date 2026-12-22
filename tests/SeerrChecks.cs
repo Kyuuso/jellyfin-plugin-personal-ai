@@ -127,7 +127,11 @@ internal static class SeerrChecks
             check((await Act(send, "Send", new("Movie", Title: "Dune"))).Status == "Ambiguous", "homonyms");
             check((await Act(send, "Search", new("Movie", Title: " dune ", Year: 2021))).Match?.Tmdb == 42, "title and year");
             check((await Act(send, "Send", film with { Year = 1984 })).Status == "Mismatch", "mismatched year");
-            check((await Act(send, "Send", film with { ProviderIds = new() { ["Tvdb"] = "5" } })).Status == "Mismatch", "contradictory providers");
+            check((await Act(send, "Send", show with { Url = null, ProviderIds = new() { ["Tmdb"] = "73", ["Tvdb"] = "5" } })).Status == "Mismatch", "contradictory providers");
+            check((await Act(send, "Search", film with { ProviderIds = new() { ["Tvdb"] = "5" } })).Status == "Matched",
+                "Seerr has no TVDB ID for films, so it does not contradict the others");
+            check((await Act(send, "Search", film with { Url = "https://www.imdb.com/title/tt7654321/", ProviderIds = new() { ["Tmdb"] = "42", ["Tvdb"] = "5" } })).Status == "Mismatch",
+                "a film with a wrong IMDb ID is still rejected");
             check((await Act(send, "Send", show with { Seasons = [1] })).Status == "Unavailable", "existing season");
             check((await Act(send, "Send", show with { Seasons = [3] })).Status == "InvalidSeasons", "unknown season");
             async Task<string> Finished(int tmdb, int season) => (await Act(send, "Search",

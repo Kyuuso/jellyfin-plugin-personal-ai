@@ -35,7 +35,11 @@ internal static class MalChecks
         check(await api.Send(4,token,p with { Media=media with { Episode=5 } },false,default)=="Skipped","MAL no episode gaps");
         var both = p with { Media=media with { Series=new() { ["Mal"]="78" }, Last=4 } };
         check(await api.Send(4,token,both,false,default)=="Confirmed" && handler.Writes==0,"MAL receives the last episode of a file");
+        var finale = p with { Media=media with { Series=new() { ["Mal"]="79" } } };
+        check(await api.Send(4,token,finale,false,default)=="Confirmed","MAL completes a planned series with its last episode");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL sequential PATCH");
+        await api.Read(4,token,"987","Watched",1,default);
+        check(handler.List.Contains("nsfw=true"),"MAL returns the whole list");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL suppress duplicate");
         var frame = new SyncFrame([owner],[p with { Handled=4, Confirmed=4 }],[]);
         var denied = new LinkRules(Services:3).Outbound(frame,owner,services:7);
@@ -47,6 +51,7 @@ internal static class MalChecks
     private sealed class Mock : HttpMessageHandler
     {
         internal int Writes;
+        internal string List = "";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
@@ -58,15 +63,24 @@ internal static class MalChecks
             else if (req.Headers.Authorization?.Parameter!="mal-fixture") throw new Exception("MAL authorization");
             else if (req.Method==HttpMethod.Get && req.RequestUri.AbsolutePath=="/v2/anime/77")
                 result = new { id=77, media_type="tv", num_episodes=12, my_list_status=new { status="watching", num_episodes_watched=2+Writes } };
-            else if (req.Method==HttpMethod.Patch && req.RequestUri.AbsolutePath=="/v2/anime/77/my_list_status" && body=="num_watched_episodes=3")
+            else if (req.Method==HttpMethod.Patch && req.RequestUri.AbsolutePath=="/v2/anime/77/my_list_status" && body=="num_watched_episodes=3&status=watching")
             {
                 Writes++;
                 result = new { num_episodes_watched=3 };
             }
             else if (req.Method==HttpMethod.Get && req.RequestUri.AbsolutePath=="/v2/anime/78")
                 result = new { id=78, media_type="tv", num_episodes=12, my_list_status=new { status="watching", num_episodes_watched=2 } };
-            else if (req.Method==HttpMethod.Patch && req.RequestUri.AbsolutePath=="/v2/anime/78/my_list_status" && body=="num_watched_episodes=4")
+            else if (req.Method==HttpMethod.Patch && req.RequestUri.AbsolutePath=="/v2/anime/78/my_list_status" && body=="num_watched_episodes=4&status=watching")
                 result = new { num_episodes_watched=4 };
+            else if (req.Method==HttpMethod.Get && req.RequestUri.AbsolutePath=="/v2/anime/79")
+                result = new { id=79, media_type="tv", num_episodes=3, my_list_status=new { status="plan_to_watch", num_episodes_watched=2 } };
+            else if (req.Method==HttpMethod.Patch && req.RequestUri.AbsolutePath=="/v2/anime/79/my_list_status" && body=="num_watched_episodes=3&status=completed")
+                result = new { num_episodes_watched=3 };
+            else if (req.Method==HttpMethod.Get && req.RequestUri.AbsolutePath=="/v2/users/@me/animelist")
+            {
+                List = req.RequestUri.Query;
+                result = new { data=Array.Empty<object>() };
+            }
             else throw new Exception("Unexpected MAL request");
             return new(System.Net.HttpStatusCode.OK) { Content=System.Net.Http.Json.JsonContent.Create(result) };
         }

@@ -218,6 +218,7 @@ try
     SyncChecks.Run(Check);
     CompatChecks.Run(Check);
     await CompatChecks.Lookups(Check);
+    await CompatChecks.Writes(Check);
     LoadChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);

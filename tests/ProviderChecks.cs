@@ -38,6 +38,13 @@ internal static class ProviderChecks
         check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Confirmed", "AniList progress");
         check(await api.Send(2, tok, played with { Media = ep with { Season = 2 } }, false, ct) == "Skipped", "ambiguous season");
         check(await api.Send(2, tok, played with { Media = ep with { Episode = 7 } }, false, ct) == "Skipped", "no gap filling");
+        check(fake.Body.Contains("CURRENT"), "a planned series moves to the ones being watched");
+        fake.Status = "PLANNING";
+        fake.Episodes = 3;
+        check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Confirmed" && fake.Body.Contains("COMPLETED"), "the last episode completes a series");
+        fake.Status = "REPEATING";
+        check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Confirmed" && !fake.Body.Contains("status"), "a series being watched again keeps its status");
+        (fake.Status, fake.Episodes) = ("CURRENT", 12);
         fake.Saved = 4;
         check(await api.Send(2, tok, played with { Media = ep with { Last = 4 } }, false, ct) == "Confirmed", "AniList receives the last episode of a file");
         check(await api.Send(2, tok, played with { Media = ep with { Episode = 2, Last = 4 } }, false, ct) == "Confirmed",
@@ -620,7 +627,8 @@ internal static class ProviderChecks
         public bool RejectNext;
         public bool DenyNext;
         public HttpStatusCode Missing = HttpStatusCode.NotFound;
-        public int Saved = 3;
+        public int Saved = 3, Episodes = 12;
+        public string Status = "CURRENT", Body = "";
         public readonly List<long> Sent = [];
         public Action? OnWrite;
         public Action? OnRequest;
@@ -647,6 +655,7 @@ internal static class ProviderChecks
             if (uri.Scheme != "https") throw new Exception("non-TLS provider");
             if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;
             if (uri.Host != "auth.trakt.tv" && req.Headers.Authorization?.Parameter != "only-this-user") throw new Exception("authorization");
+            if (body.Contains("SaveMediaListEntry")) Body = body;
             var result = (uri.Host + uri.AbsolutePath) switch
             {
                 "auth.trakt.tv/oauth/device/code" => """{"device_code":"test","user_code":"ABCD","verification_url":"https://auth.trakt.tv/activate","expires_in":600,"interval":5}""",
@@ -658,7 +667,7 @@ internal static class ProviderChecks
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get => """[{"type":"movie","movie":{"ids":{"tmdb":900}}}]""",
                 "api.trakt.tv/scrobble/pause" => Pause(body),
                 "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":N}}}""".Replace("N", Saved.ToString())),
-                "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":12,"mediaListEntry":{"progress":2,"status":"CURRENT"}}}}""",
+                "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":E,"mediaListEntry":{"progress":2,"status":"S"}}}}""".Replace("E,", Episodes + ",").Replace("\"S\"", $"\"{Status}\""),
                 "graphql.anilist.co/" when body.Contains("Page") => """{"data":{"Page":{"mediaList":[{"mediaId":321,"progress":3,"score":8.5,"media":{"format":"TV"}}]}}}""",
                 "graphql.anilist.co/" when body.Contains("Viewer") => """{"data":{"Viewer":{"id":123,"name":"Tester"}}}""",
                 _ => throw new Exception("Unexpected API path " + uri.AbsolutePath)

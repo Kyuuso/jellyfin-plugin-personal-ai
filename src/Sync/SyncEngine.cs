@@ -207,23 +207,33 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     }
 
     private async Task<SyncPreview[]> Compare(User user, SyncFrame incoming, Guid[] visited, CancellationToken ct,
-        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null)
+        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, List<string>? offline = null)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return [];
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         var counts = new List<SyncPreview> { catalog.Inspect(user, account, incoming).Preview };
-        foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)))
+        foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)).OrderBy(l => _pace.Of(l.Id)))
         {
-            if (!walk.TryVisit(link.Other, out var path)) throw new InvalidOperationException("NetworkLimit");
+            if (!walk.TryVisit(link.Other, out var path))
+            {
+                if (offline == null) throw new InvalidOperationException("NetworkLimit");
+                offline.Add(link.Peer);
+                continue;
+            }
             var permission = await WalkCall(walk, link.Peer, "Linked", new(link.Id, link.Token, account.Node), ct);
             if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Links.Any(l => l.Id == link.Id)))
                 throw new InvalidOperationException("Rules changed");
+            if (offline != null && permission.Error != null) { offline.Add(link.Peer); continue; }
             var filtered = link.Policy.ForPreview(incoming.Filter(link), account.Node, permission);
             var reply = await WalkCall(walk, link.Peer, "Compare", new(link.Id, link.Token, account.Node, path,
                 Incoming: catalog.Restrict(user, link.Policy, filtered)), ct);
             if (reply.Counts == null || reply.Seen is not { Length: > 0 and <= 8 } || !reply.Seen.Contains(link.Other))
-                throw new InvalidOperationException("Offline");
+            {
+                if (offline == null) throw new InvalidOperationException("Offline");
+                offline.Add(link.Peer);
+                continue;
+            }
             walk.Include(reply.Seen);
             counts.AddRange(reply.Counts);
         }
@@ -231,28 +241,34 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         return counts.Distinct().ToArray();
     }
 
-    internal async Task<SyncPreview[]> PreviewCompat(User user, string server, Guid? session, LinkRules rules, CancellationToken ct)
+    // Names the servers that did not answer. Permissions can be changed without them, for example to stop sharing a library.
+    internal async Task<(SyncPreview[] Counts, string[] Offline)> PreviewCompat(User user, string server, Guid? session, LinkRules rules, CancellationToken ct)
     {
         // Simulate the first scan on a private copy. Preview never opens a direction or writes user data.
         var account = store.Read(user.Id, a => JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.SerializeToUtf8Bytes(a))!);
         var c = account.Jellyfin.Single(l => l.Server == server && l.Node == session);
         c.Rules = rules;
         if (c.LastSync == null && c.Mode == "Future")
-            return [new(server,0,0,0,0), new(store.Config.Name,0,0,0,0)];
-        var items = await compat.ReadCatalog(user.Id,c,ct);
+            return ([new(server,0,0,0,0), new(store.Config.Name,0,0,0,0)], []);
+        CompatItem[] items;
+        try { items = await compat.ReadCatalog(user.Id,c,ct); }
+        // A new connection does need to see the other account before it opens.
+        catch (Exception) when (c.LastSync != null && !ct.IsCancellationRequested) { return ([], [server]); }
+        var offline = new List<string>();
         c.Observe(items,c.LastSync == null);
         var imported = In(user,rules,new([c.Node],c.Points().ToArray(),[]));
-        var counts = await Compare(user,imported,[],ct);
+        var counts = await Compare(user,imported,[],ct,offline: offline);
         var frame = await Gather(user,[],false,ct);
         if (rules.Send != 0 && c.Mode == "Merge")
         {
             catalog.Prepare(user,true,account);
             frame = SyncFrame.Join([frame,catalog.Export(user,account,false)]);
         }
-        if (frame.Offline.Any(s => s != server) || !store.Read(user.Id,a => a.PolicyRevision == account.PolicyRevision))
+        if (!store.Read(user.Id,a => a.PolicyRevision == account.PolicyRevision))
             throw new InvalidOperationException("Changed");
         var changes = CompatHub.SelectWrites(c,items,Out(user,rules,account.Node,frame));
-        return [..counts, new(server,changes.Jobs.Count,changes.Missing,changes.Conflicts,changes.Ambiguous)];
+        return ([..counts, new(server,changes.Jobs.Count,changes.Missing,changes.Conflicts,changes.Ambiguous)],
+            offline.Union(frame.Offline.Where(s => s != server)).ToArray());
     }
 
     internal async Task<SyncPreview> Refresh(User user, CancellationToken ct, bool manual = false)
@@ -325,7 +341,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             else a.Invites.RemoveAt(index);
             return true;
         });
-        if (!accept) store.Cleanup(owner);
+        if (!accept) store.Tidy(owner);
     }
 
     internal async Task<object> Review(User user, Guid id, CancellationToken ct)
@@ -434,7 +450,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (result.Error == "Removed" && draft.Prepared!.Start.AddMinutes(1) < DateTimeOffset.UtcNow)
         {
             store.Update(user.Id, a => a.Drafts.RemoveAll(d => d.Id == draft.Id));
-            store.Cleanup(user.Id);
+            store.Tidy(user.Id);
         }
         return false;
     }
@@ -471,7 +487,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             if (action == "Cancel")
             {
                 store.Update(user.Id, a => a.Invites.RemoveAll(i => Pending(i)));
-                store.Cleanup(user.Id);
+                store.Tidy(user.Id);
                 return new();
             }
             if (action == "Claim")

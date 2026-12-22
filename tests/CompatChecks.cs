@@ -1,3 +1,4 @@
+using System.Net;
 using Jellyfin.Plugin.PersonalAI.Sync;
 using Jellyfin.Plugin.PersonalAI;
 
@@ -282,6 +283,77 @@ internal static class CompatChecks
         check(await Status("Series", "4", 1) == "EpisodesAvailable" && await Status("Series", "4", 2) == "NotFound",
             "a season with no files is missing");
         check(await Status("Movie", "9") == "NotFound", "a title that is not in the catalog is missing");
+    }
+
+    // One poll of a linked Jellyfin where some titles cannot be written.
+    internal static async Task Writes(Action<bool,string> check)
+    {
+        async Task Run(int films, Func<int, HttpStatusCode?> refuse, Action<Stock, CompatAccount, int> verify)
+        {
+            var root = Directory.CreateTempSubdirectory("sync-writes-");
+            try
+            {
+                File.WriteAllText(Path.Combine(root.FullName, "sync.json"), System.Text.Json.JsonSerializer.Serialize(
+                    new SyncConfig(true, "B", [], Jellyfin: [new("D", "https://d.test")])));
+                var store = new SyncStore(root.FullName);
+                var stock = new Stock(films, refuse);
+                var vault = new ProviderVault(new byte[32]);
+                using var hub = new CompatHub(store) { Http = new HttpClient(stock), Vault = vault };
+                var (owner, other) = (Guid.NewGuid(), Guid.NewGuid());
+                var link = new CompatAccount { Server = "D", Url = "https://d.test", Mode = "Merge", User = stock.User, Name = "Test", Rules = new() };
+                link.Encrypted = vault.Lock(owner, 8, new("test-token", $"{link.Node:N}/{link.User:N}/{link.Url}", DateTimeOffset.MaxValue));
+                store.Update(owner, a => { a.Jellyfin.Add(link); return true; });
+                var points = Enumerable.Range(1, films).Select(n => ProgressPoint.New(other, n, new("Movie", new() { ["Tmdb"] = n.ToString() },
+                    null, null, null, Stock.Hour, ""), 0, true, DateTimeOffset.UtcNow.AddHours(-1), [])).ToArray();
+                for (var poll = 1; poll <= 2; poll++)
+                {
+                    await hub.Refresh(owner, true, () => Task.FromResult((new SyncPreview("B", 0, 0, 0, 0), new SyncFrame([other], points, []),
+                        store.Read(owner, a => a.PolicyRevision))), (_, f) => f, default);
+                    verify(stock, store.Read(owner, a => a.Jellyfin.Single()), poll);
+                }
+            }
+            finally { root.Delete(true); }
+        }
+        await Run(4, n => n == 1 ? HttpStatusCode.InternalServerError : null, (stock, link, _) =>
+            check(stock.Played.SetEquals([2, 3, 4]) && link.Error == null && link.Conflicts == 1, "a title that cannot be written does not stop the others"));
+        await Run(5, n => n < 5 ? 0 : null, (stock, link, poll) =>
+            check(stock.Played.Contains(5) == (poll == 2) && link.Error == null, "titles without an answer go last on the next poll"));
+        await Run(3, _ => HttpStatusCode.Unauthorized, (stock, link, _) =>
+            check(stock.Posts <= 2 && link.Error == "Authorization", "an invalid session stops the writes"));
+    }
+
+    private sealed class Stock(int films, Func<int, HttpStatusCode?> refuse) : HttpMessageHandler
+    {
+        internal const long Hour = 36000000000;
+        internal readonly Guid User = Guid.NewGuid();
+        internal readonly HashSet<int> Played = [];
+        internal int Posts;
+        private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            object State(int n) => new { PlaybackPositionTicks = 0, Played = Played.Contains(n) };
+            var path = request.RequestUri!.AbsolutePath;
+            object? body = null;
+            if (path == "/Users/Me") body = new { Id = User };
+            else if (path.StartsWith("/UserItems/"))
+            {
+                var n = Enumerable.Range(1, films).Single(n => path.Contains(Id(n).ToString("N")));
+                if (request.Method == HttpMethod.Post)
+                {
+                    Posts++;
+                    if (refuse(n) is { } code) return code == 0 ? throw new TaskCanceledException() : Task.FromResult(new HttpResponseMessage(code));
+                    Played.Add(n);
+                }
+                body = State(n);
+            }
+            else
+            {
+                var rows = request.RequestUri.Query.Contains("Series") ? [] : Enumerable.Range(1, films).Select(n => (object)new { Id = Id(n), Type = "Movie",
+                    Name = "Film", ProviderIds = new { Tmdb = n.ToString() }, RunTimeTicks = Hour, UserData = State(n) }).ToArray();
+                body = new { TotalRecordCount = rows.Length, Items = rows };
+            }
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(body)) });
+        }
     }
 
     // A Jellyfin that groups films into collections unless the query says otherwise.

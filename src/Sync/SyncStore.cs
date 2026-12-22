@@ -108,6 +108,14 @@ internal sealed class SyncStore
         }
     }
 
+    // The change is already saved and Expire will try again. A file in use must not stop what comes next, such as
+    // closing the session on the other side.
+    internal void Tidy(Guid owner)
+    {
+        try { Cleanup(owner); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     internal void Expire(CancellationToken ct = default, Action<Exception>? warn = null)
     {
         foreach (var (owner, a) in _accounts)
@@ -241,7 +249,7 @@ internal sealed class SyncStore
             }
             if (a.Drafts.FirstOrDefault(d => d.Id == id) is not { } draft) return null;
             Update(owner,current => current.Drafts.RemoveAll(d => d.Id == id));
-            Cleanup(owner);
+            Tidy(owner);
             return (a.Node,draft.Peer,draft.Token,draft.Prepared == null ? "Cancel" : "Remove");
         }
     }
@@ -269,6 +277,6 @@ internal sealed class SyncStore
             }
             return true;
         });
-        Cleanup(owner);
+        Tidy(owner);
     }
 }

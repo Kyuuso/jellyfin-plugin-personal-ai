@@ -87,31 +87,33 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
 {
     private sealed record Ticket(string Url, string Secret, Guid Device, DateTimeOffset Expires, string Mode);
     private readonly ConcurrentDictionary<(Guid, string), Ticket> _pending = new();
-    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+    internal HttpClient Http { get; init; } = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 8 * 1024 * 1024 };
-    private readonly ProviderVault? _vault = ProviderHub.Vault();
+    internal ProviderVault? Vault { get; init; } = ProviderHub.Vault();
     private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1,1)).ToArray();
+    // Titles that a server did not accept. They go last on the next poll, so that they cannot hold back the others.
+    private readonly ConcurrentDictionary<(Guid Node, Guid Item), byte> _refused = new();
     private SemaphoreSlim Gate(Guid owner) => _locks[owner.GetHashCode() & 63];
     public void Dispose()
     {
-        _http.Dispose();
+        Http.Dispose();
         foreach (var gate in _locks) gate.Dispose();
     }
 
-    private CompatServer? Find(string name) => _vault == null ? null : store.Config.Jellyfin?.SingleOrDefault(s => s.Name == name);
+    private CompatServer? Find(string name) => Vault == null ? null : store.Config.Jellyfin?.SingleOrDefault(s => s.Name == name);
     private CompatApi Client(Guid owner, CompatAccount link)
     {
         if (Find(link.Server)?.Url != link.Url) throw new InvalidOperationException();
-        var token = _vault!.Unlock(owner, 8, link.Encrypted);
+        var token = Vault!.Unlock(owner, 8, link.Encrypted);
         if (token.Refresh != Binding(link)) throw new CryptographicException();
-        return new(_http, link.Url, link.Node, token.Access);
+        return new(Http, link.Url, link.Node, token.Access);
     }
     private static string Binding(CompatAccount c) => $"{c.Node:N}/{c.User:N}/{c.Url}";
     internal Task<AvailableSite> Lookup(Guid owner, CompatAccount link, AvailabilityQuery query, CancellationToken ct) =>
         Client(owner, link).Lookup(link.User, link.Server, query, ct);
     internal object Status(SyncAccount a) => new
     {
-        Servers = _vault == null ? [] : (store.Config.Jellyfin ?? []).Select(s => s.Name).ToArray(),
+        Servers = Vault == null ? [] : (store.Config.Jellyfin ?? []).Select(s => s.Name).ToArray(),
         Links = a.Jellyfin.Select(c => new { c.Server, Session = c.Node, c.Name, c.Mode, c.Rules, c.LastSync, c.Sent, c.Conflicts,
             Received = c.Points().Count(), Error = Find(c.Server)?.Url == c.Url ? c.Error : "Disabled" }).ToArray()
     };
@@ -123,7 +125,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         foreach (var pair in _pending)
             if (pair.Value.Expires <= DateTimeOffset.UtcNow) _pending.TryRemove(pair);
         var device = Guid.NewGuid();
-        var (code, secret) = await new CompatApi(_http, host.Url, device).Start(ct);
+        var (code, secret) = await new CompatApi(Http, host.Url, device).Start(ct);
         var expires = DateTimeOffset.UtcNow.AddMinutes(5);
         _pending[(owner, server)] = new(host.Url, secret, device, expires, mode);
         return new { Code = code, Expires = expires };
@@ -136,7 +138,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         {
             if (!_pending.TryGetValue((owner,server), out var t) || t.Expires <= DateTimeOffset.UtcNow ||
                 Find(server)?.Url != t.Url) throw new InvalidOperationException();
-            var result = await new CompatApi(_http, t.Url, t.Device).Poll(t.Secret, ct);
+            var result = await new CompatApi(Http, t.Url, t.Device).Poll(t.Secret, ct);
             if (result == null) return new { Connected = false };
             var (token, user, name) = result.Value;
             var link = new CompatAccount { Node = t.Device, Server = server, Url = t.Url, Mode = t.Mode, User = user, Name = name };
@@ -144,7 +146,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             {
                 if (!_pending.TryRemove(new((owner,server), t)) || user == Guid.Empty || string.IsNullOrWhiteSpace(name))
                     throw new InvalidOperationException();
-                link.Encrypted = _vault!.Lock(owner, 8, new(token, Binding(link), DateTimeOffset.MaxValue));
+                link.Encrypted = Vault!.Lock(owner, 8, new(token, Binding(link), DateTimeOffset.MaxValue));
                 store.Update(owner, a =>
                 {
                     if (a.Jellyfin.Any(c => c.Server == server)) throw new InvalidOperationException();
@@ -154,7 +156,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             }
             catch
             {
-                await new CompatApi(_http, t.Url, t.Device, token).Logout(CancellationToken.None);
+                await new CompatApi(Http, t.Url, t.Device, token).Logout(CancellationToken.None);
                 throw;
             }
             // Require explicit local confirmation of the authenticated remote identity before either direction opens.
@@ -188,7 +190,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
                 return old;
             });
             if (rules != null) return false;
-            store.Cleanup(owner);
+            store.Tidy(owner);
             try { await Client(owner,link).Logout(ct); return true; }
             catch (Exception) when (!ct.IsCancellationRequested) { return false; }
         }
@@ -298,16 +300,26 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     {
         var client = Client(owner,c);
         var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c,items,frame);
-        foreach (var (item,p) in jobs.Take(100))
+        var silent = 0;
+        foreach (var (item,p) in jobs.OrderBy(j => _refused.ContainsKey((c.Node, j.Item1.Id))).Take(100))
         {
             var id = item.Id;
+            if (silent == 3) break;
             if (!store.Update(owner, a =>
             {
                 if (a.PolicyRevision != account.PolicyRevision) return false;
                 a.Jellyfin.Single(s => s.Node == c.Node).InFlight[id] = p;
                 return true;
             })) break;
-            if (!await client.Write(item,p,ct)) { conflicts++; continue; }
+            var written = false;
+            try { written = await client.Write(item,p,ct); }
+            // One title must not stop the others, nor hide what was read before. An invalid session does stop them.
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is not HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized })
+            {
+                if (ex is not HttpRequestException { StatusCode: not null }) silent++;
+            }
+            if (!written) { _refused[(c.Node, id)] = 0; conflicts++; continue; }
+            _refused.TryRemove((c.Node, id), out _);
             store.Update(owner, a =>
             {
                 var active = a.Jellyfin.Single(s => s.Node == c.Node);

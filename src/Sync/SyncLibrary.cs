@@ -343,7 +343,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
 
     internal bool Resolve(User user, SyncAccount snapshot, Guid item, Guid choice, string version, SyncFrame frame)
     {
-        if (frame.Offline.Length != 0 || !snapshot.Conflicts.Any(c => c.Item == item && c.Version == version)) return false;
+        // The version covers every option, so a missing one is noticed. Servers that are off and have nothing to do with
+        // this title do not prevent the choice. If they bring another change later, it is a new conflict.
+        if (!snapshot.Conflicts.Any(c => c.Item == item && c.Version == version)) return false;
         var conflict = Inspect(user, snapshot, frame, preview: false).Conflicts
             .FirstOrDefault(c => c.Item == item && c.Version == version);
         if (conflict == null || library.GetItemById(item) is not { } title || !title.IsVisibleStandalone(user)

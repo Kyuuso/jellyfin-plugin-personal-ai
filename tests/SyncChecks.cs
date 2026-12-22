@@ -591,8 +591,7 @@ internal static class SyncChecks
         var file = Path.Combine(folder, blocked.ToString("N") + ".json");
         File.Delete(file);
         var badPath = Directory.CreateDirectory(file);
-        try { store.Cleanup(blocked); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        store.Tidy(blocked);
         store.Expire(default, _ => failures++);
         check(failures == 2 && store.Read(blocked, a => a.Revision) == 1, "failed deletion remains queued");
         badPath.Delete();

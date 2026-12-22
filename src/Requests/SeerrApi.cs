@@ -129,7 +129,9 @@ internal sealed class SeerrApi : IDisposable
         if (match.Tmdb != tmdb || media.MediaType != null && media.MediaType != input.MediaType
             || !query.Matches(match.Title, input.Type == "Movie" ? media.OriginalTitle : media.OriginalName, match.Year)
             || query.Ids.TryGetValue("Imdb", out var expectedImdb) && match.Imdb != expectedImdb
-            || query.Ids.TryGetValue("Tvdb", out var expectedTvdb) && match.Tvdb?.ToString() != expectedTvdb)
+            || query.Ids.TryGetValue("Tvdb", out var expectedTvdb) && match.Tvdb?.ToString() != expectedTvdb
+                // Seerr has no TVDB ID for films. Another ID or the title has to identify them.
+                && (input.Type != "Movie" || match.Tvdb != null || (query.Ids.Count == 1 && input.Title == null)))
             return new("Mismatch");
         if (input.Type == "Series" && input.Seasons == null) return new("ChooseSeasons", match);
         var seasons = input.Seasons ?? [];

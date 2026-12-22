@@ -33,8 +33,9 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
                     if (!rules.Valid()) return BadRequest();
                     if (operation == "Preview")
                     {
-                        var counts = await engine.PreviewCompat(user,request.Server,request.Session,rules,ct);
-                        return Ok(counts.Select(c => new { c.Server, c.Changes, c.Conflicts, c.Missing, c.Ambiguous }));
+                        var (counts, offline) = await engine.PreviewCompat(user,request.Server,request.Session,rules,ct);
+                        return Ok(counts.Select(object (c) => new { c.Server, c.Changes, c.Conflicts, c.Missing, c.Ambiguous })
+                            .Concat(offline.Select(s => new { Server = s, Offline = true })));
                     }
                     var mode = engine.Store.Read(id, a => a.Jellyfin.Single(c => c.Server == request.Server && c.Node == request.Session).Mode);
                     if ((rules.Send | rules.Receive) != 0) engine.Catalog.Prepare(user, mode == "Merge");

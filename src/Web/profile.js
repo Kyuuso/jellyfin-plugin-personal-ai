@@ -223,6 +223,8 @@
             if (section === 'Sync' && response.status === 429) throw Error('Espera tres segundos antes de volver a sincronizar.');
             if (section === 'Sync' && suffix === '/Review' && response.status === 409)
                 throw Error('Comprueba que has reconocido la cuenta en el otro servidor. Si la invitación caducó o los datos cambiaron, cancela el vínculo pendiente y crea otra invitación.');
+            if (section === 'Sync' && suffix === '/Resolve' && response.status === 409)
+                throw Error('El conflicto ha cambiado o el título se está reproduciendo. Sincroniza y vuelve a elegir.');
             if (!response.ok && section === 'Sync') throw Error(response.status === 409
                 ? 'Código caducado o ya utilizado, servidor desconectado o datos modificados. Actualiza la vista previa con una invitación nueva.'
                 : 'No se pudo acceder a la sincronización. Comprueba los permisos y la conexión.');
@@ -502,7 +504,8 @@
                     control(row,'Guardar permisos de ' + server,async () => {
                         const rules = current();
                         const counts = (rules.Send || rules.Receive) ? await post('Preview',{Rules:rules}) : [];
-                        const preview = counts.map(c => t(c,'Server') + ' · ' + t(c,'Changes') + ' cambios · ' +
+                        const preview = counts.map(c => t(c,'Offline') ? t(c,'Server') + ' · sin respuesta, no se pueden calcular sus cambios' :
+                            t(c,'Server') + ' · ' + t(c,'Changes') + ' cambios · ' +
                             t(c,'Missing') + ' sin copia · ' + t(c,'Conflicts') + ' conflictos · ' + t(c,'Ambiguous') + ' dudosos');
                         if (!confirm(['¿Aplicar estos permisos a ' + label + '?',
                             counts.length ? 'Cambios previstos con el historial actual' : 'Se pausará el intercambio.',...preview].join('\n'))) return;

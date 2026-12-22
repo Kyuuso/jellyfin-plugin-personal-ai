@@ -264,9 +264,14 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         if (progress + 1 < m.Episode || (count.ValueKind == JsonValueKind.Number && last > count.GetInt32()) ||
             (entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() is "DROPPED" or "PAUSED" or "COMPLETED"))
             return "Skipped";
-        var mutation = await Call(Ani, token, new {
+        // Move a planned series to the ones being watched, and complete it at the end. A second viewing keeps its status.
+        var s = count.ValueKind == JsonValueKind.Number && last == count.GetInt32() ? "COMPLETED" : "CURRENT";
+        var again = entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() == "REPEATING";
+        var mutation = await Call(Ani, token, again ? new {
             query = "mutation($id:Int!,$n:Int!){SaveMediaListEntry(mediaId:$id,progress:$n){progress}}",
-            variables = new { id, n = last } }, ct);
+            variables = new { id, n = last } } : new {
+            query = "mutation($id:Int!,$n:Int!,$s:MediaListStatus!){SaveMediaListEntry(mediaId:$id,progress:$n,status:$s){progress}}",
+            variables = new { id, n = last, s } }, ct);
         return mutation.GetProperty("SaveMediaListEntry").GetProperty("progress").GetInt32() == last ? "Confirmed" : "Uncertain";
     }
 }

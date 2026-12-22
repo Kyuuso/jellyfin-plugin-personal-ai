@@ -898,6 +898,20 @@ def plain_lab():
     assert read("a")["PlaybackPositionTicks"] == 0
     update("d",17000000000)
     settings(0,15)
+    use("a")
+    admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin",Pw=password),auth=fixture["client"])["AccessToken"]
+    account = next(u for u in api("/Users",token=admin) if u["Name"] == "Testa")
+    rules = dict(Send=0,Receive=15,Relay=True,Forward=True,Availability=True)
+    api("/Users/"+account["Id"]+"/Policy","POST",dict(account["Policy"],EnableRemoteAccess=False),token=admin)
+    try:
+        rows = sync("b","Jellyfin/Preview",Server="D",Rules=rules,Session=session)
+        assert [r["Server"] for r in rows if r.get("Offline")] == ["A"] and any(r["Server"] == "D" and "Changes" in r for r in rows), rows
+        sync("b","Jellyfin/Settings",Server="D",Rules=rules,Session=session)
+    finally:
+        use("a")
+        api("/Users/"+account["Id"]+"/Policy","POST",account["Policy"],token=admin)
+    sync("b","Now")
+    print("PASS - permissions of a plain Jellyfin can change while another server does not answer", flush=True)
     sync("a","Now")
     assert read("a")["PlaybackPositionTicks"] == 17000000000 and not movies["b"], (status("a"),status("b")["Jellyfin"])
     update("a",20000000000)
@@ -1109,6 +1123,21 @@ def outage(step):
         for _ in range(2): sync("a", "Now")
         assert status("a")["Offline"] == ["C"], status("a")["Offline"]
         print("PASS - a stalled server does not block the next one", flush=True)
+        return
+    if step == "stalled_choice":
+        for site in "ac":
+            use(site)
+            tokens[site] = api("/Users/AuthenticateByName","POST",dict(Username="Test"+site,Pw=password),auth=fixture["client"])["AccessToken"]
+            movies[site] = [film(site,"67890")]
+        update("c", 22200000000)
+        update("a", 21100000000)
+        for _ in range(2): sync("a", "Now")
+        assert status("a")["Offline"] == ["B"], status("a")["Offline"]
+        conflict, = status("a")["Conflicts"]
+        chosen, = [o for o in conflict["Options"] if o["Position"] == 22200000000]
+        sync("a", "Resolve", Item=conflict["Item"], Choice=chosen["Id"], Version=conflict["Version"])
+        assert read("a")["PlaybackPositionTicks"] == 22200000000 and not status("a")["Conflicts"]
+        print("PASS - a conflict is resolved while another server does not answer", flush=True)
         return
     login()
     if step == "stalled_prepare":

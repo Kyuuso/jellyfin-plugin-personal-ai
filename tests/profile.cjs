@@ -95,7 +95,7 @@ async function run() {
             assert.equal(JSON.parse(opts.body).Session,'session-1');
             remoteRules=JSON.parse(opts.body).Rules;
         }
-        else if (path === 'POST Sync/Jellyfin/Preview') body=[{Server:'D',Changes:0,Missing:0,Ambiguous:0,Conflicts:0}];
+        else if (path === 'POST Sync/Jellyfin/Preview') body=[{Server:'D',Changes:0,Missing:0,Ambiguous:0,Conflicts:0},{Server:'A',Offline:true}];
         else if (path === 'POST Sync/Jellyfin/Disconnect') { remote=false; body={Revoked:true}; }
         else if (path === 'POST Sync/Now') body = {};
         else if (path === 'POST Sync/Invite') {
@@ -241,6 +241,8 @@ async function run() {
     assert.equal(compatible.querySelector('.sync-direction').value,'none');
     compatible.querySelector('.sync-direction').value = 'in';
     await click('Guardar permisos de D');
+    assert.match(prompt, /A · sin respuesta/);
+    assert.ok(!prompt.includes('undefined'));
     assert.equal(remoteRules.Receive,15);
     assert.equal(remoteRules.Send,0);
     assert.equal(remoteRules.Services,0);

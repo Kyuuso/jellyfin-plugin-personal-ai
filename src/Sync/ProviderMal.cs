@@ -71,13 +71,13 @@ internal sealed partial class ProviderApi
         return ReadToken(await response.Content.ReadFromJsonAsync<JsonElement>(ct));
     }
 
-    private async Task<JsonElement> MalCall(string path, ProviderToken token, int? episode, CancellationToken ct)
+    private async Task<JsonElement> MalCall(string path, ProviderToken token, int? episode, CancellationToken ct, string? list = null)
     {
         using var request = new HttpRequestMessage(episode == null ? HttpMethod.Get : HttpMethod.Patch,
             "https://api.myanimelist.net/v2/" + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Access);
         if (episode.HasValue) request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
-            { ["num_watched_episodes"] = episode.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+            { ["num_watched_episodes"] = episode.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), ["status"] = list! });
         using var response = await http.SendAsync(request, ct);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -85,7 +85,7 @@ internal sealed partial class ProviderApi
 
     private async Task<ProviderRow[]> MalRead(ProviderToken token, string kind, int page, CancellationToken ct)
     {
-        var data = await MalCall($"users/@me/animelist?fields=list_status,media_type,num_episodes&limit=50&offset={(page-1)*50}", token, null, ct);
+        var data = await MalCall($"users/@me/animelist?fields=list_status,media_type,num_episodes&nsfw=true&limit=50&offset={(page-1)*50}", token, null, ct);
         var result = new List<ProviderRow>();
         foreach (var row in data.GetProperty("data").EnumerateArray())
         {
@@ -120,7 +120,8 @@ internal sealed partial class ProviderApi
         var count = anime.GetProperty("num_episodes").GetInt32();
         if (progress + 1 < m.Episode || (count > 0 && last > count) ||
             (has && status.GetProperty("status").GetString() is "on_hold" or "dropped" or "completed")) return "Skipped";
-        var result = await MalCall($"anime/{id}/my_list_status", token, last, ct);
+        var result = await MalCall($"anime/{id}/my_list_status", token, last, ct,
+            count > 0 && last == count ? "completed" : "watching");
         return result.GetProperty("num_episodes_watched").GetInt32() == last ? "Confirmed" : "Uncertain";
     }
 }

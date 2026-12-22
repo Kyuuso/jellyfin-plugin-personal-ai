@@ -88,7 +88,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
                     status='watching',num_episodes_watched=written('mal'))))
             if self.path.startswith('/v2/users/@me?'):
                 return self.send(dict(id=987,name='TestMAL'))
-            if self.path.startswith('/v2/users/@me/animelist?'):
+            if self.path.startswith('/v2/users/@me/animelist?') and 'nsfw=true' in self.path:
                 return self.send(dict(data=[dict(node=dict(id=52, media_type="tv",num_episodes=12),
                     list_status=dict(num_episodes_watched=2,score=8,status='watching'))]))
             return self.send({},404)
@@ -107,7 +107,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
             return self.send({},403)
         fields = urllib.parse.parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
         count = int(fields['num_watched_episodes'][0])
-        if len(fields) != 1 or count not in (1,3): return self.send({},400)
+        if fields.get('status') != ['watching'] or count not in (1,3): return self.send({},400)
         with Path('/tmp/mal-write').open('a') as log:
             print(count,file=log)
         self.send(dict(num_episodes_watched=count))
@@ -133,7 +133,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         if self.path == '/' and self.headers.get('Authorization') == 'Bearer lab-ani-token':
             if 'SaveMediaListEntry' in body['query']:
                 count = body['variables'].get('n')
-                if body['variables'] != dict(id=222,n=count) or count not in (1,3):return self.send({},400)
+                if body['variables'] != dict(id=222,n=count,s='CURRENT') or count not in (1,3):return self.send({},400)
                 with Path('/tmp/ani-write').open('a') as log:
                     print(count,file=log)
                 return self.send({"data":{"SaveMediaListEntry":{"progress":count}}})

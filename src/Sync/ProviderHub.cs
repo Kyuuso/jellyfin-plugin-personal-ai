@@ -144,7 +144,7 @@ internal sealed class ProviderHub : IDisposable
                 a.PolicyRevision++;
                 return old;
             });
-            _store.Cleanup(owner);
+            _store.Tidy(owner);
             if (provider != 1 || !Ready(provider)) return false;
             try { await _api.Revoke(_vault!.Unlock(owner, provider, removed.Encrypted), ct); return true; }
             catch (Exception) when (!ct.IsCancellationRequested) { return false; }
