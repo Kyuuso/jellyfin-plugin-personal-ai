@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed record CompatState(long Value, ProgressPoint? Point);
+internal sealed record CompatState(long Value, ProgressPoint? Point, bool Gone = false);
 internal sealed class CompatAccount
 {
     public Guid Node { get; set; } = Guid.NewGuid();
@@ -47,7 +47,7 @@ internal sealed class CompatAccount
             // Removing the mark by hand also removes the date.
             if (old?.Value == item.Value || (old?.Value == -1 && item.At > DateTimeOffset.UnixEpoch))
             {
-                next[item.Id] = old;
+                next[item.Id] = old with { Gone = false };
                 continue;
             }
             if (item.Value == 0)
@@ -56,7 +56,7 @@ internal sealed class CompatAccount
                 if (old?.Point != null) next[item.Id] = new(0, old.Point);
                 continue;
             }
-            var discovered = old == null && !Empty.Contains(item.Id);
+            var discovered = old == null ? !Empty.Contains(item.Id) : old.Gone;
             var now = DateTimeOffset.UtcNow;
             var dated = item.At > DateTimeOffset.UnixEpoch && item.At <= now;
             var baseline = Mode == "Future" && (initial || (discovered && (!dated || item.At <= Since)));
@@ -67,12 +67,15 @@ internal sealed class CompatAccount
             if (value != null) Revision = value.Sequence;
             next[item.Id] = new(item.Value, value);
         }
+        // A library may be unavailable for a while. Its titles are not exported, but what was known about them stays.
+        foreach (var (id, state) in Seen)
+            if (state.Point != null) next.TryAdd(id, state with { Gone = true });
         InFlight.Clear();
         Empty = empty;
         Seen = next;
     }
 
-    internal IEnumerable<ProgressPoint> Points() => Seen.Values.Where(v => v.Value != 0).Select(v => v.Point).OfType<ProgressPoint>()
+    internal IEnumerable<ProgressPoint> Points() => Seen.Values.Where(v => v.Value != 0 && !v.Gone).Select(v => v.Point).OfType<ProgressPoint>()
         .Where(p => p.Origin == Node && (p.Category & Rules.Receive) != 0)
         .Select(p => p with { MayForward = p.MayForward && Rules.Forward,
             Services = p.Services & Rules.Services, Handled = p.Handled & Rules.Services, Confirmed = p.Confirmed & Rules.Services });

@@ -102,6 +102,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     // Services receive the event the user chose, not the decision. Its own identity keeps its receipts valid.
     internal ProgressPoint Delivery => Chosen is not { } c ? this :
         this with { Id = c.Id, Origin = c.Origin, Sequence = c.Sequence, At = c.At, DecisionOrigin = null, Chosen = null };
+    internal long Value => Played ? -1 : Position;
     internal int Category => ClearedCategory != 0 ? ClearedCategory : (Media.Kind == "Movie" ? 1 : 4) * (Played ? 1 : 2);
     internal bool ValidClear() => !Historical && !Played && Position == 0 &&
         (Media.Kind == "Movie" ? ClearedCategory is 1 or 2 : ClearedCategory is 4 or 8);
@@ -205,7 +206,11 @@ internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTim
     string? Claimant = null, bool Approved = false);
 internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
     DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null, bool Awaiting = false);
-internal sealed record LocalPlayback(bool Played, long Position, DateTimeOffset? At);
+internal sealed record LocalPlayback(bool Played, long Position, DateTimeOffset? At)
+{
+    internal long Value => Played ? -1 : Position;
+}
+internal enum LocalChange { Playback, Mark, Edit }
 internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options, LocalPlayback? Local = null, bool Watched = false)
 {
     // Choosing another server's progress never removes a watched mark here.
@@ -251,24 +256,87 @@ internal sealed record SyncAccount
         Revision = ProgressPoint.Advance(Revision, seen);
         return Revision != before;
     }
+    private ProgressPoint? Known(Guid item) => Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item);
+
+    // Records a change made on this server. Returns whether the account changed.
+    internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change)
+    {
+        var empty = state.Value == 0;
+        // The title was already empty. This edit changed something else, such as its rating.
+        if (empty && change == LocalChange.Edit && IsRestarted(item)) return false;
+        var changed = empty && Forget(item);
+        if (empty && change == LocalChange.Playback) changed |= Restart(item);
+        else changed |= Restarted.Remove(item) | Track(item, media, state, false, change != LocalChange.Playback);
+        if (empty) changed |= Settle(Imported, item) | Settle(Baseline, item);
+        return changed;
+    }
+
+    internal bool Track(Guid item, MediaKey? media, LocalPlayback state, bool seed, bool explicitEdit = false)
+    {
+        var previous = Known(item);
+        var clear = explicitEdit && previous != null && previous.ClearedCategory == 0 && state.Value == 0;
+        if (media == null || (!clear && !state.Played && (state.Position <= 0 || state.Position >= media.Duration)))
+            return false;
+        // UpdateUserData also fires on a rating-only edit. A state that came from an import or from before
+        // the connection is not activity. Merging history does include it, but as history it never reaches external services.
+        var settled = Imported.TryGetValue(item, out var value) || Baseline.TryGetValue(item, out value);
+        if (!seed && settled && value == state.Value) return false;
+        var changed = Imported.Remove(item) | Baseline.Remove(item);
+        // Playing a watched title again keeps its mark, unless it had already lost it that way.
+        var replay = previous?.Played == true && !state.Played && !clear && !(settled && value != -1);
+        if (replay || previous?.Value == state.Value) return changed;
+        var point = ProgressPoint.New(Node, ++Revision, media, state.Position, state.Played,
+            seed ? state.At ?? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow, previous == null ? [] : [previous], seed);
+        if (clear) point = point with { ClearedCategory = previous!.Category };
+        Local[item] = point;
+        Revision = point.Sequence;
+        Applied.Remove(item);
+        Conflicts.RemoveAll(c => c.Item == item);
+        return true;
+    }
+
+    // An import changes the title without being activity of this account.
+    internal void Import(Guid item, long value)
+    {
+        if (Known(item)?.Value == value) Imported.Remove(item);
+        else Imported[item] = value;
+        Baseline.Remove(item);
+    }
+
+    // The title now holds an event from another server.
+    internal void Accept(Guid item, ProgressPoint point)
+    {
+        Applied[item] = point;
+        Local.Remove(item);
+        Imported.Remove(item);
+        Baseline.Remove(item);
+    }
+
+    private static bool Settle(Dictionary<Guid, long> states, Guid item)
+    {
+        if (states.GetValueOrDefault(item) == 0) return false;
+        states[item] = 0;
+        return true;
+    }
+
     // An empty title without known events has left behind its state from before the link or from an import.
     internal bool Forget(Guid item) => !Applied.ContainsKey(item) && !Local.ContainsKey(item)
         && (Baseline.Remove(item) | Imported.Remove(item));
     // Playback stopped at the start empties a title without clearing its known progress.
     internal bool Restart(Guid item)
     {
-        if ((Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item))?.Id is not { } known || IsRestarted(item)) return false;
+        if (Known(item)?.Id is not { } known || IsRestarted(item)) return false;
         Restarted[item] = known;
         return true;
     }
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
-        && (Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item))?.Id == known;
+        && Known(item)?.Id == known;
     // After the last Jellyfin connection closes, remote state becomes a plain local baseline.
     internal void ForgetRemote()
     {
         if (Links.Count != 0 || Jellyfin.Count != 0) return;
-        foreach (var (item, point) in Applied) Baseline[item] = point.Played ? -1 : point.Position;
+        foreach (var (item, point) in Applied) Baseline[item] = IsRestarted(item) ? 0 : point.Value;
         Applied.Clear();
         LastSync = null;
     }

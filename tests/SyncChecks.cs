@@ -124,6 +124,7 @@ internal static class SyncChecks
         check(begun.Restart(film) && begun.IsRestarted(film) && !begun.Restart(film), "a restart is recorded once");
         begun.Applied[film] = later;
         check(!begun.IsRestarted(film), "a later event ends the restart");
+        AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
         keep.KeepLocal(conflict, movie);
@@ -331,8 +332,104 @@ internal static class SyncChecks
             store.Flush();
             check(new SyncStore(directory.FullName).Read(b, acc => acc.Revision) == 51, "flush persists latest playback tick");
             StoreIsolation(store, folder.FullName, b, check);
+            var busy = Guid.NewGuid();
+            var busyFile = Path.Combine(folder.FullName, busy.ToString("N") + ".json");
+            store.Update(busy, acc => acc.Revision = 1);
+            Thread.Sleep(1100);
+            store.Record(busy, acc => { acc.Revision++; return true; });
+            var stored = File.ReadAllText(busyFile);
+            check(stored.Contains("\"Revision\":2,"), "a single change is saved at once");
+            for (var i = 0; i < 500; i++) store.Record(busy, acc => { acc.Revision++; return true; });
+            check(store.Read(busy, acc => acc.Revision) == 502 && !File.ReadAllText(busyFile).Contains("\"Revision\":502,"),
+                "marking a whole series does not rewrite the account for each episode");
+            store.Flush();
+            check(new SyncStore(directory.FullName).Read(busy, acc => acc.Revision) == 502, "the next flush saves the rest");
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    // Random sequences of what can happen to one title. Each step states what the account must know afterwards.
+    private static void AccountHistory(Action<bool, string> check, MediaKey movie)
+    {
+        var random = new Random(20261222);
+        var failures = new Dictionary<string, string>();
+        for (var run = 0; run < 40000; run++)
+        {
+            var account = new SyncAccount();
+            var item = Guid.NewGuid();
+            long state = random.Next(3) switch { 0 => 0, 1 => -1, _ => 10000000000 }, before = 0, beforeImport = 0;
+            var peer = Guid.NewGuid();
+            var peerCount = 0;
+            var log = new List<string> { "start " + state };
+            LocalPlayback Now() => new(state == -1, Math.Max(state, 0), DateTimeOffset.UtcNow.AddDays(-1));
+            ProgressPoint? Known() => account.Applied.GetValueOrDefault(item) ?? account.Local.GetValueOrDefault(item);
+            void Expect(bool ok, string rule) { if (!ok) failures.TryAdd(rule, string.Join(", ", log)); }
+            if (random.Next(2) == 0) account.Track(item, movie, Now(), true);
+            else if (state != 0) account.Baseline[item] = state;
+            for (var step = 0; step < 7; step++)
+            {
+                before = state;
+                var (known, revision) = (Known(), account.Revision);
+                var action = random.Next(8);
+                if (action == 0)
+                {
+                    log.Add("rate");
+                    account.Observe(item, movie, Now(), LocalChange.Edit);
+                    Expect(account.Revision == revision && Known()?.Id == known?.Id, "an edit that keeps the progress is not activity");
+                }
+                else if (action == 1)
+                {
+                    // Jellyfin 12.4 keeps the mark of a watched title while it is played again.
+                    if (state != -1) state = 0;
+                    log.Add("restart");
+                    account.Observe(item, movie, Now(), LocalChange.Playback);
+                    Expect(account.Revision == revision && Known()?.Id == known?.Id, "a restart is not activity");
+                }
+                else if (action is 2 or 3)
+                {
+                    if (state != -1) state = random.Next(4) == 0 ? -1 : random.Next(1, 4) * 10000000000;
+                    log.Add("play " + state);
+                    account.Observe(item, movie, Now(), LocalChange.Playback);
+                    if (state != before) Expect(Known()?.Value == state && !account.Imported.ContainsKey(item), "playback is shared");
+                }
+                else if (action == 4)
+                {
+                    state = state == -1 ? 0 : -1;
+                    log.Add("mark " + state);
+                    account.Observe(item, movie, Now(), LocalChange.Mark);
+                    if (state == -1) Expect(Known()?.Value == -1 && !account.Imported.ContainsKey(item), "a new mark is shared");
+                    else if (known != null && known.Value != 0)
+                        Expect(Known()!.ValidClear() && !account.Imported.ContainsKey(item), "removing a mark clears what was known");
+                }
+                else if (action == 5)
+                {
+                    beforeImport = state;
+                    state = state == -1 ? 0 : -1;
+                    log.Add("import " + state);
+                    account.Import(item, state);
+                    Expect(account.Revision == revision && Known()?.Id == known?.Id, "an import is not activity");
+                }
+                else if (action == 6 && log[^1].StartsWith("import"))
+                {
+                    state = beforeImport;
+                    log.Add("undo " + state);
+                    account.Import(item, state);
+                }
+                else if (action == 7)
+                {
+                    state = random.Next(3) == 0 ? -1 : random.Next(1, 4) * 10000000000;
+                    log.Add("receive " + state);
+                    var point = ProgressPoint.New(peer, ++peerCount, movie, Math.Max(state, 0), state == -1, DateTimeOffset.UtcNow,
+                        known == null ? [] : [known]);
+                    account.ObserveClocks([point]);
+                    account.Accept(item, point);
+                    Expect(!account.Imported.ContainsKey(item), "a received event replaces an import");
+                }
+            }
+        }
+        if (Environment.GetEnvironmentVariable("HISTORY") != null)
+            foreach (var (rule, steps) in failures) Console.WriteLine(rule + " | " + steps);
+        check(failures.Count == 0, failures.Count == 0 ? "random local history" : failures.First().Key + ": " + failures.First().Value);
     }
 
     private static void FrameChecks(Action<bool, string> check, MediaKey movie, Guid node)

@@ -69,33 +69,6 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     private static bool Same(ProgressPoint p, UserItemData d) =>
         p.Played == d.Played && (d.Played || p.Position == d.PlaybackPositionTicks);
 
-    private static bool Track(SyncAccount account, BaseItem item, UserItemData state, bool seed, bool explicitEdit = false)
-    {
-        var media = Describe(item);
-        var previous = account.Applied.GetValueOrDefault(item.Id) ?? account.Local.GetValueOrDefault(item.Id);
-        var clear = explicitEdit && previous != null && previous.ClearedCategory == 0 && !state.Played && state.PlaybackPositionTicks == 0;
-        if (media == null || (!clear && !state.Played && (state.PlaybackPositionTicks <= 0 || state.PlaybackPositionTicks >= media.Duration)))
-            return false;
-        // Merging history includes imported titles. As history, they never reach external services.
-        if (!seed && account.Imported.TryGetValue(item.Id, out var fromImport)
-            && fromImport == (state.Played ? -1 : state.PlaybackPositionTicks)) return false;
-        // UpdateUserData also fires on a rating-only edit. Keep a local baseline for
-        // future-only pairings so an old resume position cannot become a new event.
-        if (!seed && previous == null && account.Baseline.TryGetValue(item.Id, out var saved)
-            && saved == (state.Played ? -1 : state.PlaybackPositionTicks)) return false;
-        if (previous != null && (Same(previous, state) || (previous.Played && !state.Played && !clear))) return false;
-        var point = ProgressPoint.New(account.Node, ++account.Revision, media, state.PlaybackPositionTicks, state.Played,
-            seed ? state.LastPlayedDate ?? DateTime.UnixEpoch : DateTimeOffset.UtcNow, previous == null ? [] : [previous], seed);
-        if (clear) point = point with { ClearedCategory = previous!.Category };
-        account.Local[item.Id] = point;
-        account.Revision = point.Sequence;
-        account.Imported.Remove(item.Id);
-        account.Baseline.Remove(item.Id);
-        account.Applied.Remove(item.Id);
-        account.Conflicts.RemoveAll(c => c.Item == item.Id);
-        return true;
-    }
-
     internal void Observe(UserDataSaveEventArgs args)
     {
         if (args.SaveReason is not (UserDataSaveReason.PlaybackFinished or UserDataSaveReason.PlaybackProgress
@@ -107,18 +80,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // Rating a version that was never played must not clear the progress of another one.
         if (empty && args.SaveReason != UserDataSaveReason.TogglePlayed && data.GetResumeUserData(user, item) != null) return;
         if (args.SaveReason == UserDataSaveReason.PlaybackProgress) store.Progress(user.Id, Save);
-        else store.Update(user.Id, Save);
+        else store.Record(user.Id, Save);
 
-        bool Save(SyncAccount account)
+        bool Save(SyncAccount account) => account.Observe(item.Id, Describe(item), Playback(args.UserData), args.SaveReason switch
         {
-            if (empty && args.SaveReason is UserDataSaveReason.PlaybackProgress or UserDataSaveReason.PlaybackFinished)
-                return account.Forget(item.Id) | account.Restart(item.Id);
-            // The title was already empty. This edit changed something else, such as its rating.
-            if (empty && args.SaveReason == UserDataSaveReason.UpdateUserData && account.IsRestarted(item.Id)) return false;
-            var ended = account.Restarted.Remove(item.Id) | (empty && account.Forget(item.Id));
-            return Track(account, item, args.UserData, false,
-                args.SaveReason is UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData) || ended;
-        }
+            UserDataSaveReason.TogglePlayed => LocalChange.Mark,
+            UserDataSaveReason.UpdateUserData => LocalChange.Edit,
+            _ => LocalChange.Playback
+        });
     }
 
     private ImportCatalog Catalog(User user) => new(library, data, database, user);
@@ -201,10 +170,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var values = Shown(user, preview ?? store.Read(user.Id, a => a), titles, data.GetUserDataBatch(titles, user));
         Guid Fill(SyncAccount account)
         {
+            // What changed while every connection was paused was not recorded, and is not activity from now on.
+            if (!includeHistory) account.Baseline.Clear();
             foreach (var item in history.Values)
             {
                 if (!values.TryGetValue(item.Id, out var state)) continue;
-                if (includeHistory) Track(account, item, state, true);
+                if (includeHistory) account.Track(item.Id, Describe(item), Playback(state), true);
                 else account.Baseline[item.Id] = state.Played ? -1 : state.PlaybackPositionTicks;
             }
             return account.Node;
@@ -358,8 +329,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                     plan.Pending.Add(point);
                     continue;
                 }
-                account.Applied[item.Id] = point;
-                account.Local.Remove(item.Id);
+                account.Accept(item.Id, point);
             }
             account.Pending = plan.Pending.ToArray();
             account.Conflicts = plan.Conflicts;
@@ -393,6 +363,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             account.ObserveClocks(conflict.Options);
             account.Local[item] = ProgressPoint.Decide(account.Node, ++account.Revision, chosen, conflict.Options);
             account.Imported.Remove(item);
+            account.Baseline.Remove(item);
             account.Applied.Remove(item);
             account.Conflicts.RemoveAll(c => c.Item == item);
             return true;

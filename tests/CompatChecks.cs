@@ -111,6 +111,23 @@ internal static class CompatChecks
             Push(replay, halfway with { Position = 0 }, ProgressPoint.New(here, 1, key, 6000000000, false, DateTimeOffset.UtcNow, [])) == (0, 1),
             "a replay at its start accepts only progress that knows its watched mark");
 
+        // A library that is unavailable during one reading keeps what was known about its titles.
+        foreach (var mode in new[] { "Merge", "Future" })
+        {
+            var away = new CompatAccount { Mode = mode, Rules = new() };
+            away.Observe([halfway with { Position = 0 }], true);
+            away.Observe([halfway], false);
+            var shown = away.Points().Single();
+            away.Observe([], false);
+            check(!away.Points().Any(), "a title that is not listed is not exported");
+            away.Observe([], false);
+            away.Observe([halfway], false);
+            check(away.Points().Single().Id == shown.Id, "a title that returns unchanged is not new activity in " + mode);
+            away.Observe([], false);
+            away.Observe([halfway with { Position = 30000000000, At = DateTimeOffset.UtcNow }], false);
+            check(away.Points().Single() is { Position: 30000000000 } more && more.Dominates(shown), "new progress on it follows the known event");
+        }
+
         // Both sides had watched it. Removing the mark there is a decision of that server.
         var third = ProgressPoint.New(Guid.NewGuid(), 1, key, 0, true, DateTimeOffset.UtcNow, []);
         foreach (var state in new[] { done, halfway })

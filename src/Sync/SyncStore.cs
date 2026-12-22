@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +16,7 @@ internal sealed class SyncStore
     private readonly ConcurrentDictionary<Guid, SyncAccount> _accounts = new();
     private readonly HashSet<Guid> _unavailable = [];
     private readonly ConcurrentDictionary<Guid, byte> _dirty = new();
+    private readonly ConcurrentDictionary<Guid, long> _saved = new();
     private readonly ConcurrentDictionary<Guid, byte> _cleanup = new();
     internal bool Unavailable(Guid owner) => _unavailable.Contains(owner);
     // A link may belong to an account file we could not read. Its absence does not prove a revocation.
@@ -72,12 +74,9 @@ internal sealed class SyncStore
         lock (Gate(owner))
         {
             if (!_accounts.ContainsKey(owner)) return;
-            Update(owner, a =>
+            Record(owner, a =>
             {
-                var previous = a.Applied.GetValueOrDefault(item) ?? a.Local.GetValueOrDefault(item);
-                var value = state.Played ? -1 : state.Position;
-                if (previous != null && (previous.Played ? -1 : previous.Position) == value) a.Imported.Remove(item);
-                else a.Imported[item] = value;
+                a.Import(item, state.Played ? -1 : state.Position);
                 return true;
             });
         }
@@ -194,6 +193,17 @@ internal sealed class SyncStore
         }
     }
 
+    // Marking a whole series changes hundreds of titles in a row. Save the first at once and the rest with the next flush.
+    internal void Record(Guid owner, Func<SyncAccount, bool> change)
+    {
+        lock (Gate(owner))
+        {
+            Progress(owner, change);
+            if (_dirty.ContainsKey(owner) && Stopwatch.GetElapsedTime(_saved.GetValueOrDefault(owner)) >= TimeSpan.FromSeconds(1))
+                Persist(owner, JsonSerializer.SerializeToUtf8Bytes(_accounts[owner]));
+        }
+    }
+
     internal void Flush(Action<Exception>? warn = null)
     {
         foreach (var owner in _dirty.Keys)
@@ -216,6 +226,7 @@ internal sealed class SyncStore
         Directory.CreateDirectory(_folder);
         SafeFile.Write(Path.Combine(_folder, owner.ToString("N") + ".json"), bytes);
         _dirty.TryRemove(owner, out _);
+        _saved[owner] = Stopwatch.GetTimestamp();
     }
 
     internal (Guid Node, string Peer, string Token, string Operation)? Revoke(Guid owner, Guid id)

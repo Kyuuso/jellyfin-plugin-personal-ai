@@ -923,6 +923,20 @@ def plain_lab():
     print("PASS - a mark removed on D does not come back from another server", flush=True)
     assert sync("b","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
     reset()
+    update("a",0,True)
+    ticket = sync("a","Jellyfin/Start",Server="D",Mode="Future")
+    call("d","/QuickConnect/Authorize?code="+ticket["Code"],"POST")
+    assert sync("a","Jellyfin/Poll",Server="D")["Connected"]
+    session = status("a")["Jellyfin"]["Links"][0]["Session"]
+    sync("a","Jellyfin/Settings",Server="D",Rules=dict(Send=0,Receive=15),Session=session)
+    mine = movies["a"][0]["Id"]
+    call("a","/UserItems/"+mine+"/UserData","POST",{"ItemId":mine,"Rating":7})
+    sync("a","Jellyfin/Settings",Server="D",Rules=dict(Send=15,Receive=15),Session=session)
+    sync("a","Now")
+    assert read("a")["Played"] and not read("d")["Played"], (read("a"), read("d"))
+    print("PASS - rating an old title on a receive-only link is not activity", flush=True)
+    assert sync("a","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
+    reset()
     print("PASS - stock Jellyfin D, Quick Connect, opt-in, D ↔ empty B ↔ A, account isolation, permissions, logout and Future")
 
 

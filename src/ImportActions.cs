@@ -151,6 +151,7 @@ public sealed partial class PersonalAIController
                 if (row.Before.Played != row.After.Played)
                     sync.RecordImport(owner.Id, row.Id, undo ? row.Before : row.After);
             }
+            sync.Flush();
             // What could not be reached stays as an applied import, which can be undone or deleted.
             imports.Save(owner.Id, hidden.Length > 0
                 ? batch with { Rows = hidden, Attempted = hidden.Length, Status = "Applied", Reviewed = DateTimeOffset.UtcNow }

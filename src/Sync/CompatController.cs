@@ -37,7 +37,7 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
                         return Ok(counts.Select(c => new { c.Server, c.Changes, c.Conflicts, c.Missing, c.Ambiguous }));
                     }
                     var mode = engine.Store.Read(id, a => a.Jellyfin.Single(c => c.Server == request.Server && c.Node == request.Session).Mode);
-                    if (rules.Send != 0) engine.Catalog.Prepare(user, mode == "Merge");
+                    if ((rules.Send | rules.Receive) != 0) engine.Catalog.Prepare(user, mode == "Merge");
                     await hub.Manage(id, request.Server, request.Session, rules, ct);
                     return NoContent();
                 case "Disconnect":

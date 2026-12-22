@@ -52,6 +52,9 @@ internal static class SeerrChecks
             }
 
             var lookup = AvailabilityQuery.From(film);
+            foreach (var odd in new SeerrMatch[] { new("Movie", 42, new string('x', 300), 2020, null, null, []), new("Movie", 42, "Tab\there", 2020, null, null, []),
+                new("Movie", 42, "Film", 1, null, null, []), new("Movie", 42, "Film", 2020, "tt1", null, []) })
+                check(AvailabilityQuery.From(odd).Ids["Tmdb"] == "42", "unusual metadata from TMDB does not block a request that has its ID");
             check(lookup.Ids.Single().Value == "tt1234567" && lookup.Matches(new() { ["Imdb"] = "tt1234567" }),
                 "canonical external IDs, not user supplied URLs, travel to peers");
             check(!lookup.Matches(new() { ["Tmdb"] = "1234567" }) &&

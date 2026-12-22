@@ -88,7 +88,9 @@ internal sealed record SeerrMatch(string Type, int Tmdb, string Title, int? Year
         // TMDB can return an empty IMDb ID.
         if (!string.IsNullOrEmpty(Imdb)) ids.Add("Imdb", Imdb);
         if (Tvdb > 0) ids.Add("Tvdb", Tvdb.Value.ToString());
-        return new(Type, Title, Year, ProviderIds: ids, Seasons: Type == "Series" ? Seasons : null);
+        // The ID identifies the title. Leave out metadata that a request could not contain.
+        return new(Type, Title.Length > 250 || Title.Any(char.IsControl) ? null : Title, Year is < 1870 or > 2200 ? null : Year,
+            ProviderIds: Recommendations.ExternalIds(ids), Seasons: Type == "Series" ? Seasons : null);
     }
 
     public string Url => $"https://www.themoviedb.org/{(Type == "Movie" ? "movie" : "tv")}/{Tmdb}";
