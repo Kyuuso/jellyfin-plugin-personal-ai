@@ -278,6 +278,14 @@ internal static class CompatChecks
             && shelf.Saved!.LastPlayedDate == seen, "a plain Jellyfin receives the date of the activity");
         await api.Write(target with { Position = 9000000000, At = seen }, ProgressPoint.New(Guid.NewGuid(), 1, target.Media, 9100000000, false, DateTimeOffset.UnixEpoch, []), default);
         check(shelf.Saved is { PlaybackPositionTicks: 9100000000, LastPlayedDate: null }, "an unknown date does not replace the one it has");
+        foreach (var historical in new[] { false, true })
+        {
+            var option = ProgressPoint.New(Guid.NewGuid(), 1, target.Media, 9200000000 + (historical ? 1 : 0), false, seen, [], historical);
+            var decision = ProgressPoint.Decide(Guid.NewGuid(), 1, option, [option]);
+            await api.Write(target with { Position = shelf.Saved!.PlaybackPositionTicks, At = shelf.Saved.LastPlayedDate ?? DateTimeOffset.UnixEpoch }, ProgressPoint.Decide(Guid.NewGuid(), 1, decision, [decision]), default);
+            check(decision.Valid() && shelf.Saved!.PlaybackPositionTicks == option.Position && shelf.Saved.LastPlayedDate == seen,
+                "resolving a conflict keeps the date of the chosen activity");
+        }
         check(await Status("Movie", "2") == "Unknown", "a film without a known duration is not reported as missing");
         check(await Status("Series", "3", 1) == "Unknown", "a series whose files have no season is not reported as missing");
         check(await Status("Series", "4", 1) == "EpisodesAvailable" && await Status("Series", "4", 2) == "NotFound",

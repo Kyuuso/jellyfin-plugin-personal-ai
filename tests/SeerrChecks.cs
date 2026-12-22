@@ -294,7 +294,8 @@ internal static class SeerrChecks
                 object dune = new { id = 42, mediaType = "movie", title = "Dune", releaseDate = "2021-09-10" };
                 object tv = new { id = 73, mediaType = "tv", name = "Dune", firstAirDate = "2000-01-01" };
                 object[] results = query.Contains("imdb:tt1234567") ? [dune] : query.Contains("tvdb:900") ? [tv] : query.Contains("tvdb:") ? [] :
-                    [tv, dune, new { id = 43, mediaType = "movie", title = "Dune", releaseDate = "1984-12-01" }];
+                    [tv, dune, new { id = 43, mediaType = "movie", title = "Dune", releaseDate = "1984-12-01" },
+                        new { id = 44, mediaType = "movie", title = "", releaseDate = "" }];
                 return Reply(new { totalPages = 1, results });
             }
             if (path.StartsWith("/sub/api/v1/movie/")) return Reply(new { id = int.Parse(path.Split('/').Last()), title = "Dune",

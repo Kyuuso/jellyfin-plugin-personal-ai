@@ -28,13 +28,14 @@ internal sealed class SeerrApi : IDisposable
         string? OriginalName, string? ReleaseDate, string? FirstAirDate, External? ExternalIds, string? ImdbId,
         Season[]? Seasons, Info? MediaInfo)
     {
+        internal bool Named(string type) => Id > 0 && (type == "Movie" ? Title : Name) is { Length: <= 500 } title && !string.IsNullOrWhiteSpace(title);
+
         internal SeerrMatch Describe(string type)
         {
             var date = type == "Movie" ? ReleaseDate : FirstAirDate;
             int? year = date?.Length >= 4 && int.TryParse(date.AsSpan(0, 4), out var y) ? y : null;
-            var title = type == "Movie" ? Title : Name;
-            if (Id <= 0 || string.IsNullOrWhiteSpace(title) || title.Length > 500) throw BadResponse();
-            return new(type, Id, title, year, ExternalIds?.ImdbId ?? ImdbId, ExternalIds?.TvdbId,
+            if (!Named(type)) throw BadResponse();
+            return new(type, Id, (type == "Movie" ? Title : Name)!, year, ExternalIds?.ImdbId ?? ImdbId, ExternalIds?.TvdbId,
                 (Seasons ?? []).Where(s => s.SeasonNumber > 0 && s.EpisodeCount != 0).Select(s => s.SeasonNumber).ToArray());
         }
 
@@ -115,7 +116,7 @@ internal sealed class SeerrApi : IDisposable
                 : query.Hint ?? input.Title!.Trim();
             var page = await Call<SearchPage>("search?query=" + Uri.EscapeDataString(term) + "&page=1", user, token);
             if (page.Results == null) throw BadResponse();
-            var candidates = page.Results.Where(c => c.MediaType == input.MediaType).DistinctBy(c => c.Id).Take(20).ToArray();
+            var candidates = page.Results.Where(c => c?.MediaType == input.MediaType && c.Named(input.Type)).DistinctBy(c => c.Id).Take(20).ToArray();
             var choices = candidates.Select(c => c.Describe(input.Type)).ToArray();
             if (query.Hint != null) return new("ChooseMatch", Candidates: choices);
             var exact = candidates.Where(c => query.Matches(input.Type == "Movie" ? c.Title : c.Name,

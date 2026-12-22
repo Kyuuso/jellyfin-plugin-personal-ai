@@ -105,6 +105,8 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     // Services receive the event the user chose, not the decision. Its own identity keeps its receipts valid.
     internal ProgressPoint Delivery => Chosen is not { } c ? this :
         this with { Id = c.Id, Origin = c.Origin, Sequence = c.Sequence, At = c.At, DecisionOrigin = null, Chosen = null };
+    // When it was played, not when the user resolved the conflict.
+    internal DateTimeOffset PlayedAt => Chosen?.At ?? At;
     internal long Value => Played ? -1 : Position;
     internal int Category => ClearedCategory != 0 ? ClearedCategory : (Media.Kind == "Movie" ? 1 : 4) * (Played ? 1 : 2);
     internal bool ValidClear() => !Historical && !Played && Position == 0 &&
@@ -117,7 +119,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
             selected.Historical) with { DecisionOrigin = selected.DecisionOrigin ?? selected.Origin,
                 MayForward = selected.MayForward, ClearedCategory = selected.ClearedCategory,
                 Services = selected.Services, Handled = selected.Handled, Confirmed = selected.Confirmed,
-                Chosen = selected.DecisionOrigin != null ? selected.Chosen : selected.Historical ? null
+                Chosen = selected.DecisionOrigin != null ? selected.Chosen
                     : new(selected.Id, selected.Origin, selected.Sequence, selected.At) };
 
     // After restoring a backup, a counter continues from the value the others know.
@@ -139,7 +141,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     internal bool Valid() => Id != Guid.Empty && Origin != Guid.Empty && Sequence > 0 && Clock is { Count: <= 512 }
         && Clock.GetValueOrDefault(Origin) == Sequence && At <= DateTimeOffset.UtcNow.AddMinutes(10)
         && Clock.All(pair => pair.Key != Guid.Empty && pair.Value is > 0 and <= MaxRevision)
-        && (Chosen == null || (Chosen.Id != Guid.Empty && Chosen.Origin == DecisionOrigin && !Historical
+        && (Chosen == null || (Chosen.Id != Guid.Empty && Chosen.Origin == DecisionOrigin
             && Chosen.Sequence is > 0 and <= MaxRevision && Chosen.At <= DateTimeOffset.UtcNow.AddMinutes(10)))
         && Services is >= 0 and <= 7 && (Handled & ~Services) == 0 && (Confirmed & ~Handled) == 0
         && Media is { Kind: "Movie" or "Episode", Ids.Count: <= 6, Duration: > 0, Edition.Length: <= 128 }

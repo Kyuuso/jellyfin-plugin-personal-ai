@@ -467,7 +467,21 @@ def run():
     for site in "ca": sync(site, "Now")
     assert read("c")["PlaybackPositionTicks"] == read("a")["PlaybackPositionTicks"] == 18000000000, read("c")
     assert not status("a")["Conflicts"] and not status("c")["Conflicts"]
+    assert read("c")["LastPlayedDate"].startswith("2026-01-03"), read("c")
     print("PASS - a decision about merged history reaches the other server", flush=True)
+    reset()
+    update("a", 18000000000)
+    update("c", 30000000000)
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    sync("a", "Now")
+    choice, = status("a")["Conflicts"]
+    theirs = next(o for o in choice["Options"] if o["Position"] == 30000000000)
+    sync("a", "Resolve", Item=choice["Item"], Choice=theirs["Id"], Version=choice["Version"])
+    for site in "ca": sync(site, "Now")
+    for site in "ac":
+        state = read(site)
+        assert state["PlaybackPositionTicks"] == 30000000000 and state["LastPlayedDate"].startswith("2026-01-03"), (site, state)
+    print("PASS - resolving a conflict keeps the date of the chosen activity", flush=True)
     reset()
     ab = preview("a", "b", "Merge")
     sync("b", "Confirm", Id=ab["Id"])
@@ -769,6 +783,11 @@ def versions_lab():
     settled(0)
     assert progress("a", main) == progress("a", alternate) == (0, False), (progress("a", main), progress("a", alternate))
     print("PASS - clearing a film elsewhere clears all its versions", flush=True)
+    for method, played in (("POST", True), ("DELETE", False)):
+        call("c", "/UserPlayedItems/" + copy, method)
+        settled(0, played)
+        assert progress("a", main) == progress("a", alternate) == (0, played), (played, progress("a", main), progress("a", alternate))
+    print("PASS - marks made elsewhere reach all versions, even if none was started", flush=True)
     forget()
     reset()
 

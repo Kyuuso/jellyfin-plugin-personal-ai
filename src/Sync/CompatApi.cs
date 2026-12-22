@@ -186,7 +186,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
         if (before.Same(point)) return true;
         if (before.Played || before.Value != item.Value || before.At != item.At) return false;
         await Call(HttpMethod.Post, path, ct, new { ItemId = item.Id, point.Played, PlaybackPositionTicks = point.Position,
-            LastPlayedDate = point.At == DateTimeOffset.UnixEpoch ? (DateTime?)null : point.At.UtcDateTime });
+            LastPlayedDate = point.PlayedAt == DateTimeOffset.UnixEpoch ? (DateTime?)null : point.PlayedAt.UtcDateTime });
         return Parse(item.Id, item.Media, await Call(HttpMethod.Get, path, ct)).Same(point);
     }
 }

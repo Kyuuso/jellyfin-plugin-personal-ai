@@ -225,16 +225,17 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     {
         if (Playing(user.Id, item.Id) || !item.IsVisibleStandalone(user) ||
             point.Position >= item.RunTimeTicks.GetValueOrDefault()) return false;
-        // Go on even if the main version already holds this state, because the user may have played another one.
         if (state.Played && !point.Played && !point.ValidClear()) return false;
         var updated = new UserItemData
         {
             Key = state.Key, AudioStreamIndex = state.AudioStreamIndex, SubtitleStreamIndex = state.SubtitleStreamIndex,
             IsFavorite = state.IsFavorite, Rating = state.Rating, PlayCount = state.PlayCount,
             Played = point.Played, PlaybackPositionTicks = point.Position,
-            LastPlayedDate = point.ValidClear() || point.At == DateTimeOffset.UnixEpoch ? state.LastPlayedDate : point.At.UtcDateTime
+            LastPlayedDate = point.ValidClear() || point.PlayedAt == DateTimeOffset.UnixEpoch ? state.LastPlayedDate : point.PlayedAt.UtcDateTime
         };
-        data.SaveUserData(user, item, updated, UserDataSaveReason.Import, CancellationToken.None);
+        // A title that already holds this state keeps its own date, unless the user played another version later.
+        if (!Same(point, state) || data.GetResumeUserData(user, item) is { } last && last.VersionId != item.Id)
+            data.SaveUserData(user, item, updated, UserDataSaveReason.Import, CancellationToken.None);
         // Like Jellyfin, finishing or clearing a title applies to all its versions. Otherwise an old one would still ask to resume.
         if ((point.Played || point.ValidClear()) && item is Video video && data.GetResumeUserData(user, item) != null)
             foreach (var version in video.GetAllVersions())
