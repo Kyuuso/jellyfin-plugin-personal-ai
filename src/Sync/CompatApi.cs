@@ -88,8 +88,8 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
                 if (rows.Count == total) return rows;
             }
         }
-        var matches = (await Items(query.Type, "", false)).Where(r => r.GetProperty("Type").GetString() == query.Type
-            && query.Matches(Ids(r))).Select(r => Guid.Parse(r.GetProperty("Id").GetString()!)).Distinct().ToArray();
+        var titles = (await Items(query.Type, "", false)).Where(r => r.GetProperty("Type").GetString() == query.Type).ToArray();
+        var matches = titles.Where(r => query.Matches(Ids(r))).Select(r => Guid.Parse(r.GetProperty("Id").GetString()!)).Distinct().ToArray();
         if (matches.Length > 10) return new(server, "Unknown");
         var videos = new List<AvailableVideo>();
         static int? Number(JsonElement item, string key) =>
@@ -123,7 +123,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
                 }
             }
         }
-        return AvailableSite.Describe(server, query.Type, videos);
+        return AvailableSite.Describe(server, query.Type, videos, titles.Any(r => query.Doubtful(Ids(r))));
     }
 
     private async Task<List<JsonElement>> Pages(string types, CancellationToken ct)

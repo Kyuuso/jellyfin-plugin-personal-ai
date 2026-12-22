@@ -130,6 +130,10 @@ internal static class SeerrChecks
             check((await Act(send, "Send", show with { Url = null, ProviderIds = new() { ["Tmdb"] = "73", ["Tvdb"] = "5" } })).Status == "Mismatch", "contradictory providers");
             check((await Act(send, "Search", film with { ProviderIds = new() { ["Tvdb"] = "5" } })).Status == "Matched",
                 "Seerr has no TVDB ID for films, so it does not contradict the others");
+            var byTvdb = new SeerrInput("Movie", Url: "https://thetvdb.com/movies/5");
+            check((await Act(send, "Search", byTvdb with { Title = "Dune", Year = 2021 })).Match?.Tmdb == 42,
+                "a film with a TVDB link is found by its title, because Seerr cannot search films by that ID");
+            check((await Act(send, "Search", byTvdb)).Status == "NotFound", "a film with only a TVDB ID is not guessed");
             check((await Act(send, "Search", film with { Url = "https://www.imdb.com/title/tt7654321/", ProviderIds = new() { ["Tmdb"] = "42", ["Tvdb"] = "5" } })).Status == "Mismatch",
                 "a film with a wrong IMDb ID is still rejected");
             check((await Act(send, "Send", show with { Seasons = [1] })).Status == "Unavailable", "existing season");
@@ -289,7 +293,7 @@ internal static class SeerrChecks
                 var query = Uri.UnescapeDataString(path);
                 object dune = new { id = 42, mediaType = "movie", title = "Dune", releaseDate = "2021-09-10" };
                 object tv = new { id = 73, mediaType = "tv", name = "Dune", firstAirDate = "2000-01-01" };
-                object[] results = query.Contains("imdb:tt1234567") ? [dune] : query.Contains("tvdb:900") ? [tv] :
+                object[] results = query.Contains("imdb:tt1234567") ? [dune] : query.Contains("tvdb:900") ? [tv] : query.Contains("tvdb:") ? [] :
                     [tv, dune, new { id = 43, mediaType = "movie", title = "Dune", releaseDate = "1984-12-01" }];
                 return Reply(new { totalPages = 1, results });
             }

@@ -225,7 +225,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     {
         if (Playing(user.Id, item.Id) || !item.IsVisibleStandalone(user) ||
             point.Position >= item.RunTimeTicks.GetValueOrDefault()) return false;
-        if (Same(point, state)) return true;
+        // Go on even if the main version already holds this state, because the user may have played another one.
         if (state.Played && !point.Played && !point.ValidClear()) return false;
         var updated = new UserItemData
         {

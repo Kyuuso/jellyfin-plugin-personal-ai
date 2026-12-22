@@ -78,6 +78,21 @@ def availability_lab():
         versions = sites(lookup("Availability",dict(Type="Movie",ProviderIds={"Tmdb":"87001"})))["A"]
         assert versions["Status"] == "Available" and versions["Qualities"] == ["720p","SD"], versions
         print("PASS - every version of a film counts for its quality", flush=True)
+        use("a")
+        admin = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
+        address = "/Items/" + film("a")["Id"]
+        saved = api(address, token=admin)
+        api(address, "POST", dict(saved, ProviderIds=dict(saved["ProviderIds"], Imdb="tt0087001")), admin)
+        try:
+            for imdb, expected in (("tt0087001","Available"), ("tt0087002","Unknown")):
+                found = sites(lookup("Availability",dict(Type="Movie",ProviderIds={"Tmdb":"87001","Imdb":imdb})))["A"]
+                assert found["Status"] == expected, (imdb, found)
+        finally:
+            use("a")
+            api(address, "POST", saved, admin)
+        assert film("a")["ProviderIds"] == saved["ProviderIds"]
+        time.sleep(2)  # give back the two checks to the account's allowance
+        print("PASS - a copy with one outdated ID is not reported as missing", flush=True)
         rules("a","b",Send=1,Receive=4)
         for _ in range(2): rules("a","b",Send=0,Receive=0)
         saved = next(l for l in status("a")["Links"] if l["Peer"] == "B")["Rules"]
@@ -744,6 +759,16 @@ def versions_lab():
     sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
     settled(9000000000)
     print("PASS - merged history includes the version played last", flush=True)
+    forget()
+    reset()
+    sync("c", "Confirm", Id=preview("a", "c", "Merge", Rules=dict(Clears=True))["Id"])
+    play(alternate, 24000000000)
+    settled(24000000000)
+    assert progress("a", main) == (0, False)
+    call("c", "/UserPlayedItems/" + copy, "DELETE")
+    settled(0)
+    assert progress("a", main) == progress("a", alternate) == (0, False), (progress("a", main), progress("a", alternate))
+    print("PASS - clearing a film elsewhere clears all its versions", flush=True)
     forget()
     reset()
 

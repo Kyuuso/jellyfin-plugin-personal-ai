@@ -41,6 +41,10 @@ internal sealed record AvailabilityQuery(string Type, Dictionary<string,string> 
         return found;
     }
 
+    // An ID agrees and another one does not, for example because it is outdated. It may be the same title.
+    internal bool Doubtful(Dictionary<string,string>? actual) =>
+        actual != null && !Matches(actual) && Ids.Any(p => actual.TryGetValue(p.Key, out var value) && value == p.Value);
+
     internal bool Includes(int? season) => season is > 0 and <= 9999 && (Seasons.Length == 0 || Seasons.Contains(season.Value));
 }
 
@@ -71,10 +75,10 @@ internal sealed record AvailableSite(string Server, string Status, bool Local = 
         return hdr ? label + " HDR" : label;
     }
 
-    internal static AvailableSite Describe(string server, string type, IEnumerable<AvailableVideo> videos)
+    internal static AvailableSite Describe(string server, string type, IEnumerable<AvailableVideo> videos, bool doubtful = false)
     {
         var copies = videos.Take(10001).ToArray();
-        if (copies.Length == 0) return new(server, "NotFound");
+        if (copies.Length == 0) return new(server, doubtful ? "Unknown" : "NotFound");
         if (copies.Length > 10000) return new(server, "Unknown");
         // A file Jellyfin could not probe or number says nothing about the others, but is not a missing title either.
         copies = copies.Where(c => c.Timed).ToArray();

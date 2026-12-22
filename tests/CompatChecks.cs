@@ -283,12 +283,17 @@ internal static class CompatChecks
         check(await Status("Series", "4", 1) == "EpisodesAvailable" && await Status("Series", "4", 2) == "NotFound",
             "a season with no files is missing");
         check(await Status("Movie", "9") == "NotFound", "a title that is not in the catalog is missing");
+        async Task<string> Both(string tmdb, string imdb) => (await api.Lookup(shelf.User, "D",
+            AvailabilityQuery.From(new SeerrInput("Movie", ProviderIds: new() { ["Tmdb"] = tmdb, ["Imdb"] = imdb })), default)).Status;
+        check(await Both("8", "tt0000008") == "Available" && await Both("9", "tt0000009") == "NotFound", "two IDs identify a film");
+        check(await Both("8", "tt0000009") == "Unknown" && await Both("9", "tt0000008") == "Unknown",
+            "a copy that only shares one of the IDs is not reported as missing");
     }
 
     // One poll of a linked Jellyfin where some titles cannot be written.
     internal static async Task Writes(Action<bool,string> check)
     {
-        async Task Run(int films, Func<int, HttpStatusCode?> refuse, Action<Stock, CompatAccount, int> verify)
+        async Task Run(int films, Func<int, HttpStatusCode?> refuse, Action<Stock, CompatAccount, int> verify, int polls = 2)
         {
             var root = Directory.CreateTempSubdirectory("sync-writes-");
             try
@@ -305,7 +310,7 @@ internal static class CompatChecks
                 store.Update(owner, a => { a.Jellyfin.Add(link); return true; });
                 var points = Enumerable.Range(1, films).Select(n => ProgressPoint.New(other, n, new("Movie", new() { ["Tmdb"] = n.ToString() },
                     null, null, null, Stock.Hour, ""), 0, true, DateTimeOffset.UtcNow.AddHours(-1), [])).ToArray();
-                for (var poll = 1; poll <= 2; poll++)
+                for (var poll = 1; poll <= polls; poll++)
                 {
                     await hub.Refresh(owner, true, () => Task.FromResult((new SyncPreview("B", 0, 0, 0, 0), new SyncFrame([other], points, []),
                         store.Read(owner, a => a.PolicyRevision))), (_, f) => f, default);
@@ -318,6 +323,17 @@ internal static class CompatChecks
             check(stock.Played.SetEquals([2, 3, 4]) && link.Error == null && link.Conflicts == 1, "a title that cannot be written does not stop the others"));
         await Run(5, n => n < 5 ? 0 : null, (stock, link, poll) =>
             check(stock.Played.Contains(5) == (poll == 2) && link.Error == null, "titles without an answer go last on the next poll"));
+        // Three titles never answer. Another one fails once and is accepted from then on.
+        var asked = new List<int>();
+        var once = true;
+        await Run(4, n =>
+        {
+            if (!asked.Contains(n)) asked.Add(n);
+            if (asked.IndexOf(n) < 3) return 0;
+            if (!once) return null;
+            once = false;
+            return HttpStatusCode.InternalServerError;
+        }, (stock, link, poll) => check(poll < 4 || (stock.Played.Count == 1 && link.Error == null), "refused titles take turns"), 4);
         await Run(3, _ => HttpStatusCode.Unauthorized, (stock, link, _) =>
             check(stock.Posts <= 2 && link.Error == "Authorization", "an invalid session stops the writes"));
     }
@@ -368,7 +384,8 @@ internal static class CompatChecks
             object Row(int id, string type, string? tmdb, long? ticks, int? parent = null, int? season = null, int? episode = null)
             {
                 var row = new Dictionary<string, object> { ["Id"] = Id(id), ["Type"] = type, ["Name"] = "Title " + id,
-                    ["ProviderIds"] = tmdb == null ? new() : new Dictionary<string, string> { ["Tmdb"] = tmdb },
+                    ["ProviderIds"] = tmdb == null ? new() : id == 8 ? new Dictionary<string, string> { ["Tmdb"] = tmdb, ["Imdb"] = "tt0000008" }
+                        : new Dictionary<string, string> { ["Tmdb"] = tmdb },
                     ["UserData"] = new { PlaybackPositionTicks = 0, Played = false } };
                 if (ticks != null) row["RunTimeTicks"] = ticks;
                 if (parent is { } show) row["SeriesId"] = Id(show);
@@ -397,7 +414,7 @@ internal static class CompatChecks
                 ("Episode", { } parent) when parent == Id(3).ToString("N") => [Row(31, "Episode", null, hour, 3)],
                 ("Episode", _) => [Row(41, "Episode", null, hour, 4, 1, 1)],
                 ("Movie,Episode", _) when query["collapseBoxSetItems"] == "false" => [Row(1, "Movie", "1", hour), Row(51, "Episode", "51", hour, 5, 1, 1)],
-                _ => [query["collapseBoxSetItems"] == "false" ? Row(1, "Movie", "1", hour) : Row(7, "BoxSet", null, null), Row(2, "Movie", "2", null)]
+                _ => [query["collapseBoxSetItems"] == "false" ? Row(1, "Movie", "1", hour) : Row(7, "BoxSet", null, null), Row(2, "Movie", "2", null), Row(8, "Movie", "8", hour)]
             };
             if (query["ids"] is { } only) rows = rows.Where(r => ((Dictionary<string, object>)r)["Id"].Equals(Guid.Parse(only))).ToArray();
             object body = request.RequestUri.AbsolutePath == "/Users/Me" ? new { Id = User } : new { TotalRecordCount = rows.Length, Items = rows };

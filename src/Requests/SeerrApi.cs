@@ -110,7 +110,9 @@ internal sealed class SeerrApi : IDisposable
         else
         {
             string term = query.Ids.TryGetValue("Imdb", out var imdb) ? "imdb:" + imdb :
-                query.Ids.TryGetValue("Tvdb", out var tvdb) ? "tvdb:" + tvdb : query.Hint ?? input.Title!.Trim();
+                // Seerr only finds series by their TVDB ID.
+                query.Ids.TryGetValue("Tvdb", out var tvdb) && (input.Type != "Movie" || input.Title == null) ? "tvdb:" + tvdb
+                : query.Hint ?? input.Title!.Trim();
             var page = await Call<SearchPage>("search?query=" + Uri.EscapeDataString(term) + "&page=1", user, token);
             if (page.Results == null) throw BadResponse();
             var candidates = page.Results.Where(c => c.MediaType == input.MediaType).DistinctBy(c => c.Id).Take(20).ToArray();

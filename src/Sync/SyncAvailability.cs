@@ -106,8 +106,8 @@ internal sealed partial class SyncLibrary
         bool Included(BaseItem item) => exclude is not { Length: > 0 } ||
             !library.GetCollectionFolders(item).Any(f => exclude.Contains(f.Id));
         var catalog = Catalog(user);
-        var matches = catalog.Visible(ids).Values.Where(i => (query.Type == "Movie" ? i is Movie : i is Series)
-            && Included(i) && query.Matches(Recommendations.ExternalIds(i.ProviderIds))).ToArray();
+        var titles = catalog.Visible(ids).Values.Where(i => (query.Type == "Movie" ? i is Movie : i is Series) && Included(i)).ToArray();
+        var matches = titles.Where(i => query.Matches(Recommendations.ExternalIds(i.ProviderIds))).ToArray();
         IEnumerable<BaseItem> videos = matches;
         if (query.Type == "Series" && matches.Length > 0)
         {
@@ -129,6 +129,6 @@ internal sealed partial class SyncLibrary
             var stream = i.GetMediaStreams().FirstOrDefault(s => s.Type == MediaStreamType.Video && !s.IsExternal);
             var quality = AvailableSite.Quality(stream?.Width, stream?.Height, stream?.VideoRange.ToString() == "HDR");
             return new AvailableVideo(quality, ep?.ParentIndexNumber, ep?.IndexNumber, ep?.IndexNumberEnd, i.RunTimeTicks > 0);
-        }));
+        }), titles.Any(i => query.Doubtful(Recommendations.ExternalIds(i.ProviderIds))));
     }
 }

@@ -91,8 +91,10 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 8 * 1024 * 1024 };
     internal ProviderVault? Vault { get; init; } = ProviderHub.Vault();
     private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1,1)).ToArray();
-    // Titles that a server did not accept. They go last on the next poll, so that they cannot hold back the others.
-    private readonly ConcurrentDictionary<(Guid Node, Guid Item), byte> _refused = new();
+    // Titles that a server did not accept, with the order of their last attempt. They go last on the next poll and take
+    // turns, so that they cannot hold back the others.
+    private readonly ConcurrentDictionary<(Guid Node, Guid Item), long> _refused = new();
+    private long _attempts;
     private SemaphoreSlim Gate(Guid owner) => _locks[owner.GetHashCode() & 63];
     public void Dispose()
     {
@@ -301,7 +303,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         var client = Client(owner,c);
         var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c,items,frame);
         var silent = 0;
-        foreach (var (item,p) in jobs.OrderBy(j => _refused.ContainsKey((c.Node, j.Item1.Id))).Take(100))
+        foreach (var (item,p) in jobs.OrderBy(j => _refused.GetValueOrDefault((c.Node, j.Item1.Id))).Take(100))
         {
             var id = item.Id;
             if (silent == 3) break;
@@ -318,7 +320,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             {
                 if (ex is not HttpRequestException { StatusCode: not null }) silent++;
             }
-            if (!written) { _refused[(c.Node, id)] = 0; conflicts++; continue; }
+            if (!written) { _refused[(c.Node, id)] = Interlocked.Increment(ref _attempts); conflicts++; continue; }
             _refused.TryRemove((c.Node, id), out _);
             store.Update(owner, a =>
             {
