@@ -1222,6 +1222,27 @@ def outage(step):
         sync("a", "Resolve", Item=conflict["Item"], Choice=chosen["Id"], Version=conflict["Version"])
         assert read("a")["PlaybackPositionTicks"] == 22200000000 and not status("a")["Conflicts"]
         print("PASS - a conflict is resolved while another server does not answer", flush=True)
+        # The next step freezes C, which has the other option.
+        update("c", 23300000000)
+        update("a", 21500000000)
+        for _ in range(2): sync("a", "Now")
+        conflict, = status("a")["Conflicts"]
+        assert sorted(o["Position"] for o in conflict["Options"]) == [21500000000, 23300000000], conflict
+        return
+    if step == "stalled_conflict":
+        use("a")
+        tokens["a"] = api("/Users/AuthenticateByName","POST",dict(Username="Testa",Pw=password),auth=fixture["client"])["AccessToken"]
+        movies["a"] = [film("a","67890")]
+        for _ in range(2): sync("a", "Now")
+        assert status("a")["Offline"] == ["C"], status("a")["Offline"]
+        conflict, = status("a")["Conflicts"]
+        assert read("a")["PlaybackPositionTicks"] == 21500000000
+        chosen, = [o for o in conflict["Options"] if o["Position"] == 23300000000]
+        sync("a", "Resolve", Item=conflict["Item"], Choice=chosen["Id"], Version=conflict["Version"])
+        assert read("a")["PlaybackPositionTicks"] == 23300000000 and not status("a")["Conflicts"]
+        sync("a", "Now")
+        assert read("a")["PlaybackPositionTicks"] == 23300000000 and not status("a")["Conflicts"], status("a")["Conflicts"]
+        print("PASS - a conflict stays while the server with the other option does not answer, and can be resolved", flush=True)
         return
     login()
     if step == "stalled_prepare":

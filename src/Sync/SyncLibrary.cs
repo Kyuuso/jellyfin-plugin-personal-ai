@@ -320,7 +320,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
 
     internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame)
     {
-        var plan = Inspect(user, snapshot, frame, preview: false);
+        var plan = Inspect(user, snapshot, snapshot.Recall(frame), preview: false);
+        var live = frame.Points.Select(p => p.Id).ToHashSet();
         if (Owner(user.Id) == null) throw new InvalidOperationException("Changed");
         return store.Update(user.Id, account =>
         {
@@ -328,6 +329,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             ProviderFlow.Observe(account, frame.Revisions);
             foreach (var (item, point, before) in plan.Writes)
             {
+                // A recalled option only keeps the question open. Without its server it is not applied.
+                if (!live.Contains(point.Id))
+                {
+                    plan.Conflicts.AddRange(snapshot.Conflicts.Where(c => c.Item == item.Id));
+                    continue;
+                }
                 // The user can rate or play a title while the previous ones are written. Read each one just before its turn.
                 if (!data.GetUserDataBatch([item], user).TryGetValue(item.Id, out var state) || Playback(state) != before ||
                     !Write(user, item, point, state))
@@ -352,7 +359,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // The version covers every option, so a missing one is noticed. Servers that are off and have nothing to do with
         // this title do not prevent the choice. If they bring another change later, it is a new conflict.
         if (!snapshot.Conflicts.Any(c => c.Item == item && c.Version == version)) return false;
-        var conflict = Inspect(user, snapshot, frame, preview: false).Conflicts
+        var conflict = Inspect(user, snapshot, snapshot.Recall(frame), preview: false).Conflicts
             .FirstOrDefault(c => c.Item == item && c.Version == version);
         if (conflict == null || library.GetItemById(item) is not { } title || !title.IsVisibleStandalone(user)
             || Describe(title) is not { } media || Playing(user.Id, item)) return false;

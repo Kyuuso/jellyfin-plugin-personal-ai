@@ -220,6 +220,7 @@ try
     await CompatChecks.Lookups(Check);
     await CompatChecks.Writes(Check);
     await CompatChecks.Polls(Check);
+    await CompatChecks.Closing(Check);
     LoadChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);

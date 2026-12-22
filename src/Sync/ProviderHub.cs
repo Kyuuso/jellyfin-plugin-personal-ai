@@ -11,7 +11,7 @@ internal sealed class ProviderHub : IDisposable
     private readonly ProviderApi _api;
     private readonly ProviderOptions _options;
     private readonly ProviderVault? _vault;
-    private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
     private readonly ConcurrentDictionary<Guid, (DeviceTicket Ticket, DateTimeOffset Next)> _pending = new();
 
     public ProviderHub(SyncStore store) : this(store, new HttpClient(new HttpClientHandler
@@ -39,7 +39,7 @@ internal sealed class ProviderHub : IDisposable
     public void Dispose()
     {
         _client.Dispose();
-        foreach (var gate in _locks) gate.Dispose();
+        foreach (var gate in _locks.Values) gate.Dispose();
     }
 
     private readonly MalAuth _mal = new();
@@ -52,7 +52,7 @@ internal sealed class ProviderHub : IDisposable
     }
 
     internal bool Ready(int provider) => _vault != null && _options.Enabled(provider);
-    private SemaphoreSlim Gate(Guid owner) => _locks[owner.GetHashCode() & 63];
+    private SemaphoreSlim Gate(Guid owner) => _locks.GetOrAdd(owner, _ => new(1, 1));
     internal object Status(SyncAccount a) => new
     {
         Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null,
@@ -130,26 +130,23 @@ internal sealed class ProviderHub : IDisposable
         });
     }
 
-    internal async Task<bool> Remove(Guid owner, int provider, Guid? session, CancellationToken ct)
+    // Takes effect at once, even during a delivery, which stops when it sees the new revision.
+    internal async Task<bool> Remove(Guid owner, int provider, Guid? session)
     {
-        await Gate(owner).WaitAsync(ct);
-        try
+        var removed = _store.Update(owner, a =>
         {
-            var removed = _store.Update(owner, a =>
-            {
-                var old = a.Providers.Single(p => p.Provider == provider && p.Authorization == session);
-                if (!a.PastDeliveries.TryGetValue(provider, out var log)) a.PastDeliveries[provider] = log = new();
-                log.Remember(old);
-                a.Providers.Remove(old);
-                a.PolicyRevision++;
-                return old;
-            });
-            _store.Tidy(owner);
-            if (provider != 1 || !Ready(provider)) return false;
-            try { await _api.Revoke(_vault!.Unlock(owner, provider, removed.Encrypted), ct); return true; }
-            catch (Exception) when (!ct.IsCancellationRequested) { return false; }
-        }
-        finally { Gate(owner).Release(); }
+            var old = a.Providers.Single(p => p.Provider == provider && p.Authorization == session);
+            if (!a.PastDeliveries.TryGetValue(provider, out var log)) a.PastDeliveries[provider] = log = new();
+            log.Remember(old);
+            a.Providers.Remove(old);
+            a.PolicyRevision++;
+            return old;
+        });
+        _store.Tidy(owner);
+        if (provider != 1 || !Ready(provider)) return false;
+        // The token is already forgotten here, so closing the page must not leave it valid there.
+        try { await _api.Revoke(_vault!.Unlock(owner, provider, removed.Encrypted), CancellationToken.None); return true; }
+        catch (Exception) { return false; }
     }
 
     private async Task<ProviderToken> Token(Guid owner, ProviderAccount p, CancellationToken ct)
@@ -170,8 +167,15 @@ internal sealed class ProviderHub : IDisposable
             // OAuth answers 400 when the refresh token is no longer valid.
             throw new HttpRequestException(null, ex, HttpStatusCode.Unauthorized);
         }
-        _store.Keep(owner, a => a.Providers.Single(c => c.Authorization == p.Authorization).Encrypted = _vault.Lock(owner, p.Provider, next));
-        return next;
+        if (_store.Keep(owner, a =>
+        {
+            if (a.Providers.SingleOrDefault(c => c.Authorization == p.Authorization) is not { } current) return false;
+            current.Encrypted = _vault.Lock(owner, p.Provider, next);
+            return true;
+        })) return next;
+        // The user disconnected the service meanwhile. Nobody else knows this token.
+        if (p.Provider == 1) await _api.Revoke(next, CancellationToken.None);
+        throw new InvalidOperationException("Changed");
     }
 
     internal async Task<ProviderRow[]> Read(Guid owner, int provider, Guid? session, string kind, int page, CancellationToken ct)
@@ -217,7 +221,7 @@ internal sealed class ProviderHub : IDisposable
                         // Wait before the claim. Shutting down here must not leave an uncertain delivery.
                         if (p.Provider == 1 && point != jobs[0]) await Task.Delay(TraktPause, ct);
                         ct.ThrowIfCancellationRequested();
-                        var claim = _store.Update(owner, a =>
+                        var claim = _store.UpdateExisting(owner, a =>
                         {
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id);
                             if (a.PolicyRevision != revision || current == null || !current.Allowed(a.Node, point)) return null;
@@ -232,7 +236,7 @@ internal sealed class ProviderHub : IDisposable
                         try { result = await _api.Send(p.Provider, token, point, claim == "Check", CancellationToken.None); }
                         catch (Exception ex) when (claim == "Check" && ProviderFlow.Transient(ex))
                         {
-                            _store.Update(owner, a => a.Providers.SingleOrDefault(x => x.Id == p.Id)?.Unasked(point.Id));
+                            _store.UpdateExisting(owner, a => a.Providers.SingleOrDefault(x => x.Id == p.Id)?.Unasked(point.Id));
                             throw;
                         }
                         catch (Exception ex) when (claim == "Send" && ProviderFlow.Refused(ex) != null)
@@ -241,7 +245,7 @@ internal sealed class ProviderHub : IDisposable
                             denied = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized };
                         }
                         if (result == "Missing") result = "Retry";
-                        _store.Update(owner, a =>
+                        _store.UpdateExisting(owner, a =>
                         {
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                             if (current == null) return false;
@@ -257,7 +261,7 @@ internal sealed class ProviderHub : IDisposable
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
-                    _store.Update(owner, a =>
+                    _store.UpdateExisting(owner, a =>
                     {
                         var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                         if (current == null) return false;

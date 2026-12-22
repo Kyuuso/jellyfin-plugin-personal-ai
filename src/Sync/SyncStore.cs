@@ -195,18 +195,26 @@ internal sealed class SyncStore
         }
     }
 
+    // For work that can end after the user disconnected everything. It must not create the account again.
+    internal T? UpdateExisting<T>(Guid owner, Func<SyncAccount, T> action)
+    {
+        lock (Gate(owner)) return _accounts.ContainsKey(owner) ? Update(owner, action) : default;
+    }
+
     // For data that cannot be asked for again. If the file is in use, it stays in memory and the next flush saves it.
-    internal void Keep(Guid owner, Action<SyncAccount> change)
+    // Returns false if there is no longer anything to keep.
+    internal bool Keep(Guid owner, Func<SyncAccount, bool> change)
     {
         lock (Gate(owner))
         {
-            if (!_accounts.TryGetValue(owner, out var before)) throw new InvalidOperationException("Changed");
+            if (!_accounts.TryGetValue(owner, out var before)) return false;
             var account = JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.SerializeToUtf8Bytes(before))!;
-            change(account);
+            if (!change(account)) return false;
             _accounts[owner] = account;
             _dirty[owner] = 0;
             try { Persist(owner, JsonSerializer.SerializeToUtf8Bytes(account)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return true;
         }
     }
 

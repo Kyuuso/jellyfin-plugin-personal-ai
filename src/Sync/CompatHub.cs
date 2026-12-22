@@ -94,16 +94,17 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     internal ProviderVault? Vault { get; init; } = ProviderHub.Vault();
     // The timeout of one request does not limit a library of hundreds of pages, nor a hundred writes.
     internal TimeSpan Limit { get; init; } = TimeSpan.FromMinutes(2);
-    private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1,1)).ToArray();
+    // One per account, so that a slow server does not hold the others. Signing in has its own.
+    private readonly ConcurrentDictionary<(Guid Owner, bool Joining), SemaphoreSlim> _locks = new();
     // Titles that a server did not accept, with the order of their last attempt. They go last on the next poll and take
     // turns, so that they cannot hold back the others.
     private readonly ConcurrentDictionary<(Guid Node, Guid Item), long> _refused = new();
     private long _attempts;
-    private SemaphoreSlim Gate(Guid owner) => _locks[owner.GetHashCode() & 63];
+    private SemaphoreSlim Gate(Guid owner, bool joining = false) => _locks.GetOrAdd((owner, joining), _ => new(1, 1));
     public void Dispose()
     {
         Http.Dispose();
-        foreach (var gate in _locks) gate.Dispose();
+        foreach (var gate in _locks.Values) gate.Dispose();
     }
 
     private CompatServer? Find(string name) => Vault == null ? null : store.Config.Jellyfin?.SingleOrDefault(s => s.Name == name);
@@ -139,7 +140,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
 
     internal async Task<object> Poll(Guid owner, string server, CancellationToken ct)
     {
-        await Gate(owner).WaitAsync(ct);
+        await Gate(owner, joining: true).WaitAsync(ct);
         try
         {
             if (!_pending.TryGetValue((owner,server), out var t) || t.Expires <= DateTimeOffset.UtcNow ||
@@ -168,39 +169,36 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             // Require explicit local confirmation of the authenticated remote identity before either direction opens.
             return new { Connected = true, Name = name };
         }
-        finally { Gate(owner).Release(); }
+        finally { Gate(owner, joining: true).Release(); }
     }
 
-    internal async Task<bool> Manage(Guid owner, string server, Guid? session, LinkRules? rules, CancellationToken ct)
+    // Takes effect at once, even during a poll, which stops when it sees the new revision.
+    internal async Task<bool> Manage(Guid owner, string server, Guid? session, LinkRules? rules)
     {
-        await Gate(owner).WaitAsync(ct);
-        try
+        var link = store.Update(owner, a =>
         {
-            var link = store.Update(owner, a =>
+            var old = a.Jellyfin.Single(c => c.Server == server && c.Node == session);
+            if (rules == null)
             {
-                var old = a.Jellyfin.Single(c => c.Server == server && c.Node == session);
-                if (rules == null)
-                {
-                    a.Jellyfin.Remove(old);
-                    a.ForgetRemote();
-                }
-                else
-                {
-                    if (Find(server)?.Url != old.Url) throw new InvalidOperationException();
-                    old.Rules = rules;
-                    old.Next = default;
-                    if (old.LastSync == null) old.Since = DateTimeOffset.UtcNow;
-                }
-                a.Pending = []; a.Conflicts.Clear(); a.Drafts.Clear(); a.Invites.Clear();
-                a.PolicyRevision++;
-                return old;
-            });
-            if (rules != null) return false;
-            store.Tidy(owner);
-            try { await Client(owner,link).Logout(ct); return true; }
-            catch (Exception) when (!ct.IsCancellationRequested) { return false; }
-        }
-        finally { Gate(owner).Release(); }
+                a.Jellyfin.Remove(old);
+                a.ForgetRemote();
+            }
+            else
+            {
+                if (Find(server)?.Url != old.Url) throw new InvalidOperationException();
+                old.Rules = rules;
+                old.Next = default;
+                if (old.LastSync == null) old.Since = DateTimeOffset.UtcNow;
+            }
+            a.Pending = []; a.Conflicts.Clear(); a.Drafts.Clear(); a.Invites.Clear();
+            a.PolicyRevision++;
+            return old;
+        });
+        if (rules != null) return false;
+        store.Tidy(owner);
+        // The token is already forgotten here, so closing the page must not leave the session open there.
+        try { await Client(owner,link).Logout(CancellationToken.None); return true; }
+        catch (Exception) { return false; }
     }
 
     internal SyncFrame Export(SyncAccount a, bool metadata, Func<LinkRules,SyncFrame,SyncFrame> restrict)
@@ -214,9 +212,9 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         return SyncFrame.Join(frames);
     }
 
-    private void Failed(Guid owner, Guid node, Exception error) => store.Update(owner, a =>
+    private void Failed(Guid owner, Guid node, Exception error) => store.UpdateExisting(owner, a =>
     {
-        var c = a.Jellyfin.Single(s => s.Node == node);
+        if (a.Jellyfin.SingleOrDefault(s => s.Node == node) is not { } c) return null;
         c.Next = DateTimeOffset.UtcNow.AddMinutes(5);
         return c.Error = error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden }
             ? "Authorization" : "Offline";
@@ -229,21 +227,25 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         try
         {
             var catalogs = new Dictionary<Guid, CompatItem[]>();
-            foreach (var c in store.Read(owner, a => a.Jellyfin.ToArray()))
+            var (links, started) = store.Read(owner, a => (a.Jellyfin.ToArray(), a.PolicyRevision));
+            foreach (var c in links)
             {
                 if ((c.Rules.Receive | c.Rules.Send) == 0 || (!manual && c.Next > DateTimeOffset.UtcNow)) continue;
                 try
                 {
                     var items = await ReadCatalog(owner, c, ct);
-                    store.Update(owner, a =>
+                    if (!store.UpdateExisting(owner, a =>
                     {
+                        // The user changed the connections during the reading. The next poll reads them again.
+                        if (a.PolicyRevision != started) return false;
                         var active = a.Jellyfin.Single(s => s.Node == c.Node);
                         active.Observe(items, active.LastSync == null);
                         active.LastSync = DateTimeOffset.UtcNow;
                         active.Next = active.LastSync.Value.AddMinutes(5);
                         active.Error = null;
-                        return active.Conflicts = 0;
-                    });
+                        active.Conflicts = 0;
+                        return true;
+                    })) break;
                     if (c.Rules.Send != 0) catalogs.Add(c.Node, items);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested) { Failed(owner, c.Node, ex); }
@@ -253,7 +255,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             {
                 var account = store.Read(owner, a => a);
                 if (account.PolicyRevision != policy) break;
-                var c = account.Jellyfin.Single(l => l.Node == node);
+                if (account.Jellyfin.SingleOrDefault(l => l.Node == node) is not { } c) continue;
                 try { await Push(owner, c, account, items, restrict(c.Rules, c.Rules.Outbound(frame, account.Node)), ct); }
                 catch (Exception ex) when (!ct.IsCancellationRequested) { Failed(owner, node, ex); }
             }
@@ -270,7 +272,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     }
 
     internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous, List<(Guid, Guid)> Agreed) SelectWrites(
-        CompatAccount c, CompatItem[] items, SyncFrame frame)
+        CompatAccount c, CompatItem[] items, SyncFrame frame, List<SyncConflict>? undecided = null)
     {
         var jobs = new List<(CompatItem,ProgressPoint)>();
         var agreed = new List<(Guid, Guid)>();
@@ -290,6 +292,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         {
             var item = byId[id];
             var heads = ProgressPoint.Heads(group);
+            // The user has not decided yet. One of the options may be missing here because of the rules or of a server that does not answer.
+            if (undecided?.Any(u => u.Options.Any(o => o.Media.Compatible(item.Media))) == true) { conflicts++; continue; }
             if (ProgressPoint.Agreed(heads) is not { } p) { conflicts++; continue; }
             // Removing the mark there later must not bring back an event that was already true there.
             if (item.Same(p)) { agreed.Add((id, p.Id)); continue; }
@@ -309,14 +313,14 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     private async Task Push(Guid owner, CompatAccount c, SyncAccount account, CompatItem[] items, SyncFrame frame, CancellationToken ct)
     {
         var client = Client(owner,c);
-        var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c,items,frame);
+        var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c, items, frame, account.Conflicts);
         var silent = 0;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (var (item,p) in jobs.OrderBy(j => _refused.GetValueOrDefault((c.Node, j.Item1.Id))).Take(100))
         {
             var id = item.Id;
             if (silent == 3 || System.Diagnostics.Stopwatch.GetElapsedTime(start) > Limit) break;
-            if (!store.Update(owner, a =>
+            if (!store.UpdateExisting(owner, a =>
             {
                 if (a.PolicyRevision != account.PolicyRevision) return false;
                 a.Jellyfin.Single(s => s.Node == c.Node).InFlight[id] = p;
@@ -331,18 +335,18 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             }
             if (!written) { _refused[(c.Node, id)] = Interlocked.Increment(ref _attempts); conflicts++; continue; }
             _refused.TryRemove((c.Node, id), out _);
-            store.Update(owner, a =>
+            store.UpdateExisting(owner, a =>
             {
-                var active = a.Jellyfin.Single(s => s.Node == c.Node);
+                if (a.Jellyfin.SingleOrDefault(s => s.Node == c.Node) is not { } active) return 0;
                 active.InFlight.Remove(id);
                 active.Delivered[id] = p.Id;
                 active.Seen[id] = new(p.Played ? -1 : p.Position, p);
                 return ++active.Sent;
             });
         }
-        store.Update(owner, a =>
+        store.UpdateExisting(owner, a =>
         {
-            var active = a.Jellyfin.Single(s => s.Node == c.Node);
+            if (a.Jellyfin.SingleOrDefault(s => s.Node == c.Node) is not { } active) return 0;
             foreach (var (id, point) in agreed) active.Delivered[id] = point;
             return active.Conflicts = conflicts + ambiguous;
         });

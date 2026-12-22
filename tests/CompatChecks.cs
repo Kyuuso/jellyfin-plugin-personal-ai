@@ -361,6 +361,52 @@ internal static class CompatChecks
             check(stock.Posts <= 2 && link.Error == "Authorization", "an invalid session stops the writes"));
     }
 
+    // What the user changes while a poll of a slow server runs.
+    internal static async Task Closing(Action<bool,string> check)
+    {
+        async Task Run(Stock stock, Func<Stock, bool> ready, LinkRules? rules, Action<Stock, SyncAccount, int> verify)
+        {
+            var root = Directory.CreateTempSubdirectory("sync-closing-");
+            try
+            {
+                File.WriteAllText(Path.Combine(root.FullName, "sync.json"), System.Text.Json.JsonSerializer.Serialize(
+                    new SyncConfig(true, "B", [], Jellyfin: [new("D", "https://d.test")])));
+                var store = new SyncStore(root.FullName);
+                var fresh = Guid.NewGuid();
+                check(store.Update(fresh, a => a.Node) == store.Read(fresh, a => a.Node), "preparing a link gives the account its identity");
+                var vault = new ProviderVault(new byte[32]);
+                using var hub = new CompatHub(store) { Http = new HttpClient(stock), Vault = vault };
+                var (owner, other) = (Guid.NewGuid(), Guid.NewGuid());
+                var link = new CompatAccount { Server = "D", Url = "https://d.test", Mode = "Merge", User = stock.User, Name = "Test", Rules = new() };
+                link.Encrypted = vault.Lock(owner, 8, new("test-token", $"{link.Node:N}/{link.User:N}/{link.Url}", DateTimeOffset.MaxValue));
+                store.Update(owner, a => { a.Jellyfin.Add(link); return true; });
+                var points = Enumerable.Range(1, 60).Select(n => ProgressPoint.New(other, n, new("Movie", new() { ["Tmdb"] = n.ToString() },
+                    null, null, null, Stock.Hour, ""), 0, true, DateTimeOffset.UtcNow.AddHours(-1), [])).ToArray();
+                Task Poll(Guid account) => hub.Refresh(account, true, () => Task.FromResult((new SyncPreview("B", 0, 0, 0, 0),
+                    new SyncFrame([other], points, []), store.Read(account, a => a.PolicyRevision))), (_, f) => f, default);
+                var poll = Task.Run(() => Poll(owner));
+                while (!ready(stock)) await Task.Delay(5);
+                Guid neighbour;
+                do neighbour = Guid.NewGuid(); while ((neighbour.GetHashCode() & 63) != (owner.GetHashCode() & 63));
+                var quick = Task.WhenAll(hub.Manage(owner, "D", link.Node, rules), Poll(neighbour));
+                check(await Task.WhenAny(quick, Task.Delay(1000)) == quick, "a slow server does not hold a change of its connection, nor other accounts");
+                await quick;
+                var posts = stock.Posts;
+                await poll;
+                verify(stock, store.Read(owner, a => a), posts);
+                check(File.Exists(Path.Combine(root.FullName, "sync", owner.ToString("N") + ".json")) == (rules != null),
+                    "a poll that ends later does not create a deleted account again");
+            }
+            finally { root.Delete(true); }
+        }
+        await Run(new Stock(60, _ => null) { WriteDelay = 50 }, s => s.Posts > 1, null, (stock, account, posts) =>
+            check(account.Jellyfin.Count == 0 && stock.Posts <= posts + 1 && stock.Closed == 1, "disconnecting stops the writes and closes the session"));
+        await Run(new Stock(60, _ => null) { PageDelay = 50 }, s => s.Pages > 1, null, (stock, account, _) =>
+            check(account.Jellyfin.Count == 0 && stock.Posts == 0, "a poll ends well if its connection is removed while it reads"));
+        await Run(new Stock(60, _ => null) { PageDelay = 50 }, s => s.Pages > 1, new(Send: 0, Receive: 0), (stock, account, _) =>
+            check(account.Jellyfin.Single() is { LastSync: null, Error: null } && stock.Posts == 0, "what was read with the previous rules is discarded"));
+    }
+
     internal static async Task Polls(Action<bool,string> check)
     {
         var (slow, quick) = (Guid.NewGuid(), Guid.NewGuid());
@@ -396,7 +442,7 @@ internal static class CompatChecks
         internal const long Hour = 36000000000;
         internal readonly Guid User = Guid.NewGuid();
         internal readonly HashSet<int> Played = [];
-        internal int Posts, PageDelay, WriteDelay;
+        internal int Posts, PageDelay, WriteDelay, Pages, Closed;
         private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -404,6 +450,7 @@ internal static class CompatChecks
             var path = request.RequestUri!.AbsolutePath;
             object? body = null;
             if (path == "/Users/Me") body = new { Id = User };
+            else if (path == "/Sessions/Logout") Closed++;
             else if (path.StartsWith("/UserItems/"))
             {
                 var n = Enumerable.Range(1, films).Single(n => path.Contains(Id(n).ToString("N")));
@@ -420,6 +467,7 @@ internal static class CompatChecks
             {
                 var rows = request.RequestUri.Query.Contains("Series") ? [] : Enumerable.Range(1, films).Select(n => (object)new { Id = Id(n), Type = "Movie",
                     Name = "Film", ProviderIds = new { Tmdb = n.ToString() }, RunTimeTicks = Hour, UserData = State(n) }).ToArray();
+                Pages++;
                 await Task.Delay(PageDelay, ct);
                 var first = int.Parse(System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["startIndex"]!);
                 body = new { TotalRecordCount = rows.Length, Items = PageDelay == 0 ? rows : rows.Skip(first).Take(1).ToArray() };

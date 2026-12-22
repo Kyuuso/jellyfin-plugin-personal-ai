@@ -49,7 +49,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     lock (imports.Gate(id)) hub.Configure(id, provider, request.Session, request.Mask, request.IncludeLinked, request.Minutes, excluded, revisions);
                     return NoContent();
                 case "Disconnect":
-                    return Ok(new { Revoked = await hub.Remove(id, provider, request.Session, ct) });
+                    return Ok(new { Revoked = await hub.Remove(id, provider, request.Session) });
                 case "Import" when request.Kind is "Watched" or "Ratings" && request.Page is >= 1 and <= 10000:
                     var connection = engine.Store.Read(id, a => a.Providers.Single(p => p.Provider == provider && p.Authorization == request.Session));
                     var entries = await hub.Read(id, provider, request.Session, request.Kind, request.Page, ct);

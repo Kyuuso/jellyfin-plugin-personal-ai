@@ -75,6 +75,7 @@ Invoke-LabPhase recover
 Invoke-LabPhase stalled_prepare
 Invoke-StalledPhase stalled
 Invoke-StalledPhase stalled_choice b
+Invoke-StalledPhase stalled_conflict
 Invoke-LabPhase prepare
 Invoke-StalledPhase slow_c
 Invoke-OfflinePhase b offline -Restart

@@ -158,6 +158,7 @@ internal static class ProviderChecks
             await CheckOutage(check, store, hub, fake, vault, tok, ct);
             await CheckQueue(check, store, hub, fake, tok, ct);
             await CheckHeads(check, store, hub, fake, tok, movie, ct);
+            await CheckRemoval(check, store, hub, fake, vault, tok, movie, ct);
             await hub.Connect(owner, 1, tok, ct);
             var saved = store.Read(owner, a => a.Providers.Single());
             check(saved.Mask == 0 && !saved.IncludeLinked && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
@@ -174,7 +175,7 @@ internal static class ProviderChecks
             var stale = Guid.NewGuid();
             int blocked = 0;
             try { hub.Configure(owner,1,stale,1,true,15,[]); } catch (InvalidOperationException) { blocked++; }
-            try { await hub.Remove(owner,1,stale,ct); } catch (InvalidOperationException) { blocked++; }
+            try { await hub.Remove(owner,1,stale); } catch (InvalidOperationException) { blocked++; }
             try { await hub.Read(owner,1,stale,"Ratings",1,ct); } catch (InvalidOperationException) { blocked++; }
             check(blocked==3 && store.Read(owner,a => !a.Providers.Single().IncludeLinked), "stale tabs cannot manage a replacement connection");
             var other = Guid.NewGuid();
@@ -261,7 +262,7 @@ internal static class ProviderChecks
                 a.Providers.Single().Finish(current.Id, "Confirmed", current.At);
                 return true;
             });
-            await resumed.Remove(owner, 1, replacement, ct);
+            await resumed.Remove(owner, 1, replacement);
             var detached = new SyncStore(root.FullName).Read(owner, a => a);
             var seen = ProviderFlow.Mark(detached, work, (_, f) => f, _ => false);
             check(detached.Providers.Count == 0 && !JsonSerializer.Serialize(detached).Contains(saved.Encrypted) &&
@@ -290,6 +291,35 @@ internal static class ProviderChecks
             check(after.Deliveries[missing.Id].State == "Skipped" && after.Deliveries[valid.Id].State == "Confirmed" &&
                 after.RetryAfter == default && after.Error == null,
                 $"provider {provider} answering {(int)state} for one title cannot hold back the next one");
+        }
+    }
+
+    private static async Task CheckRemoval(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake, ProviderVault vault,
+        ProviderToken token, MediaKey movie, CancellationToken ct)
+    {
+        // The user disconnects the service in the middle of a delivery, or while its token is being renewed.
+        foreach (var renewing in new[] { false, true })
+        {
+            var owner = Guid.NewGuid();
+            await hub.Connect(owner, 1, token, ct);
+            var session = store.Read(owner, a => a.Providers.Single().Authorization);
+            hub.Configure(owner, 1, session, 1, false, 15, []);
+            // Without any other connection, the whole account is deleted.
+            if (!renewing) await hub.Connect(owner, 2, token, ct);
+            else store.Update(owner, a => a.Providers.Single().Encrypted = vault.Lock(owner, 1, token with { Expires = DateTimeOffset.UtcNow }));
+            var account = store.Read(owner, a => a);
+            var points = Enumerable.Range(1, 2).Select(n => ProgressPoint.New(account.Node, account.Revision + n,
+                movie with { Ids = new() { ["Tmdb"] = "900" + n } }, 0, true, DateTimeOffset.UtcNow, [])).ToArray();
+            var (writes, revoked, prompt) = (fake.Writes, fake.Revoked, false);
+            void Remove() => prompt = Task.Run(() => hub.Remove(owner, 1, session)).Wait(2000);
+            if (renewing) fake.OnRenew = Remove; else fake.OnWrite = Remove;
+            await hub.Dispatch(owner, new([account.Node], points, []), account.PolicyRevision, true, (_, f) => f, ct);
+            fake.OnRenew = fake.OnWrite = null;
+            var after = store.Read(owner, a => a);
+            check(prompt && after.Providers.All(p => p.Provider != 1), "a service is disconnected without waiting for its deliveries");
+            check(fake.Writes == writes + (renewing ? 0 : 1) && fake.Revoked == revoked + (renewing ? 2 : 1),
+                "after disconnecting nothing else is sent and no session stays open");
+            check(renewing || after.PastDeliveries[1].Deliveries.ContainsKey(points[0].Id), "the delivery in progress is remembered");
         }
     }
 
@@ -641,6 +671,8 @@ internal static class ProviderChecks
         public readonly List<long> Sent = [];
         public Action? OnWrite;
         public Action? OnRequest;
+        public Action? OnRenew;
+        public int Revoked;
         public Exception? Fail;
         public string? BadRequest;
         public int History;
@@ -665,7 +697,8 @@ internal static class ProviderChecks
             if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;
             if (uri.Host != "auth.trakt.tv" && req.Headers.Authorization?.Parameter != "only-this-user") throw new Exception("authorization");
             if (body.Contains("SaveMediaListEntry")) Body = body;
-            if (body.Contains("\"grant_type\":\"refresh_token\"")) Renewals++;
+            if (body.Contains("\"grant_type\":\"refresh_token\"")) { Renewals++; OnRenew?.Invoke(); }
+            if (uri.AbsolutePath == "/oauth/revoke") Revoked++;
             var result = (uri.Host + uri.AbsolutePath) switch
             {
                 "auth.trakt.tv/oauth/device/code" => """{"device_code":"test","user_code":"ABCD","verification_url":"https://auth.trakt.tv/activate","expires_in":600,"interval":5}""",

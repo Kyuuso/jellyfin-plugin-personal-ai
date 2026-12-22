@@ -275,6 +275,14 @@ internal sealed record SyncAccount
     }
     private ProgressPoint? Known(Guid item) => Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item);
 
+    // A server that does not answer takes its events with it. The options that it had in a conflict still count,
+    // or the title would look decided until it returns.
+    internal SyncFrame Recall(SyncFrame frame) => frame.Offline.Length == 0 ? frame : frame with
+    {
+        Points = frame.Points.Concat(Conflicts.SelectMany(c => c.Options).Where(p => p.Origin != Node && !frame.Nodes.Contains(p.Origin)))
+            .DistinctBy(p => p.Id).ToArray()
+    };
+
     // Records a change made on this server. Returns whether the account changed.
     internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change)
     {

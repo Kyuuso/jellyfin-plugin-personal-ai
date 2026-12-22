@@ -182,6 +182,7 @@ internal static class SyncChecks
         check(begun.Restart(film) && begun.IsRestarted(film) && !begun.Restart(film), "a restart is recorded once");
         begun.Applied[film] = later;
         check(!begun.IsRestarted(film), "a later event ends the restart");
+        Undecided(check, movie);
         UnknownEdits(check, movie);
         AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
@@ -432,6 +433,29 @@ internal static class SyncChecks
             check(new SyncStore(directory.FullName).Read(busy, acc => acc.Revision) == 502, "the next flush saves the rest");
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    private static void Undecided(Action<bool, string> check, MediaKey movie)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (here, there, third) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var mine = ProgressPoint.New(here, 1, movie, 10000000000, false, now, []);
+        var theirs = ProgressPoint.New(there, 1, movie, 0, true, now, []);
+        var account = new SyncAccount { Node = here, Conflicts = [new(Guid.NewGuid(), "Film", [mine, theirs])] };
+        SyncFrame Seen(string[] offline, Guid[] nodes, params ProgressPoint[] points) => new(nodes, points, offline);
+        check(account.Recall(Seen(["B"], [here], mine)).Points.SequenceEqual([mine, theirs]),
+            "a conflict stays while the server with the other option does not answer");
+        check(account.Recall(Seen([], [here], mine)).Points.SequenceEqual([mine]) &&
+            account.Recall(Seen(["C"], [here, there], mine)).Points.SequenceEqual([mine]),
+            "an option that its own server no longer offers is forgotten");
+        var decided = ProgressPoint.Decide(third, 1, theirs, [mine, theirs]);
+        check(ProgressPoint.Heads(account.Recall(Seen(["B"], [here, third], mine, decided)).Points).SequenceEqual([decided]),
+            "a decision made on another server still closes the conflict");
+        var item = new CompatItem(Guid.NewGuid(), movie, 0, false, DateTimeOffset.UnixEpoch);
+        var plain = new CompatAccount { Mode = "Merge", Rules = new() };
+        check(CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), []).Jobs.Count == 1 &&
+            CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), account.Conflicts) is { Jobs.Count: 0, Conflicts: 1 },
+            "a title waiting for a decision is not written on a plain Jellyfin");
     }
 
     private static void UnknownEdits(Action<bool, string> check, MediaKey movie)

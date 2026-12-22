@@ -202,10 +202,10 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Node == account.Node))
             throw new InvalidOperationException("Rules changed");
         // After restoring a backup, continue from the counter the others know. They would ignore lower ones.
-        if (counters.Remove(account.Node, out var own) && own > account.Revision) store.Update(user.Id, a => a.CatchUp(own));
+        if (counters.Remove(account.Node, out var own) && own > account.Revision) store.UpdateExisting(user.Id, a => a.CatchUp(own));
         foreach (var c in account.Jellyfin)
             if (counters.Remove(c.Node, out var known) && known > c.Revision)
-                store.Update(user.Id, a => a.Jellyfin.FirstOrDefault(s => s.Node == c.Node) is { } session
+                store.UpdateExisting(user.Id, a => a.Jellyfin.FirstOrDefault(s => s.Node == c.Node) is { } session
                     ? session.Revision = ProgressPoint.Advance(session.Revision, known) : 0);
         reached?.UnionWith(walk.Reached);
         return SyncFrame.Join(frames);
@@ -271,7 +271,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         }
         if (!store.Read(user.Id,a => a.PolicyRevision == account.PolicyRevision))
             throw new InvalidOperationException("Changed");
-        var changes = CompatHub.SelectWrites(c,items,Out(user,rules,account.Node,frame));
+        var changes = CompatHub.SelectWrites(c, items, Out(user,rules,account.Node,frame), account.Conflicts);
         return ([..counts, new(server,changes.Jobs.Count,changes.Missing,changes.Conflicts,changes.Ambiguous)],
             offline.Union(frame.Offline.Where(s => s != server)).ToArray());
     }
