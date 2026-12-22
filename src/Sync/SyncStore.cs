@@ -35,7 +35,7 @@ internal sealed class SyncStore
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
                     Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
-                    Imported: not null, Baseline: not null, Pending: not null, Offline: not null }
+                    Imported: not null, Baseline: not null, Restarted: not null, Pending: not null, Offline: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
@@ -187,7 +187,7 @@ internal sealed class SyncStore
         {
             if (!_accounts.TryGetValue(owner, out var a)) return;
             var next = a with { Local = new(a.Local), Applied = new(a.Applied), Baseline = new(a.Baseline),
-                Imported = new(a.Imported), Conflicts = new(a.Conflicts) };
+                Imported = new(a.Imported), Conflicts = new(a.Conflicts), Restarted = new(a.Restarted) };
             if (!track(next)) return;
             _accounts[owner] = next;
             _dirty[owner] = 0;
@@ -251,6 +251,7 @@ internal sealed class SyncStore
                 account.PastDeliveries.Clear();
                 account.Baseline.Clear();
                 account.Imported.Clear();
+                account.Restarted.Clear();
                 account.Drafts.Clear();
                 account.Invites.Clear();
                 account.Node = Guid.NewGuid();

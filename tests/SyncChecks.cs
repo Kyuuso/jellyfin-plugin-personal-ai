@@ -103,6 +103,21 @@ internal static class SyncChecks
         check(conflict.Version != (conflict with { Local = localState with { Played = false, Position = 12 } }).Version &&
             conflict.Version != (conflict with { Local = localState with { At = t.AddMinutes(1) } }).Version,
             "a stale choice cannot keep a different local state");
+        check((conflict with { Local = null }).Choices().Count() == 2 &&
+            (conflict with { Local = null, Options = [later, seenHere], Watched = true }).Choices().SequenceEqual([seenHere]),
+            "a title watched here does not offer choices that would remove its mark");
+        Guid[] saved = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        var added = Guid.NewGuid();
+        check(LinkRules.Keep(saved, [added, saved[2]], [added, saved[1], saved[2]]).SequenceEqual([saved[0], saved[2], added]) &&
+            LinkRules.Keep(null, null, []).Length == 0,
+            "saving permissions keeps the exclusion of a library that is not visible now");
+        var begun = new SyncAccount { Node = a };
+        var film = Guid.NewGuid();
+        check(!begun.Restart(film) && !begun.IsRestarted(film), "a title without history cannot be restarted");
+        begun.Local[film] = first;
+        check(begun.Restart(film) && begun.IsRestarted(film) && !begun.Restart(film), "a restart is recorded once");
+        begun.Applied[film] = later;
+        check(!begun.IsRestarted(film), "a later event ends the restart");
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
         keep.KeepLocal(conflict, movie);

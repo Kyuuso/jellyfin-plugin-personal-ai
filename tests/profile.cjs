@@ -311,11 +311,15 @@ async function run() {
     await click('Conservar en este servidor · Visto');
     assert.ok(!keepLocal && !find('Conservar en este servidor · Visto'));
     panel.querySelector('.sync-link .sync-direction').value = 'out';
+    assert.ok(!panel.querySelector('.sync-link').textContent.includes('siguen excluidas'));
     panel.querySelector('.sync-link .sync-folder').checked = true;
     await click('Guardar vínculo');
     assert.equal(rules.Send, 15);
     assert.equal(rules.Receive, 0);
     assert.deepEqual(rules.Exclude, ['folder']);
+    rules.Exclude = ['folder', 'gone'];
+    await click('Actualizar conexiones');
+    assert.match(panel.querySelector('.sync-link').textContent, /Bibliotecas que ahora no ves y siguen excluidas: 1\./);
     await click('Guardar Trakt');
     assert.equal(options.Session,'trakt-1');
     assert.equal(options.Mask, 0);

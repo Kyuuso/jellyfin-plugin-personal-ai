@@ -38,7 +38,11 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     return NoContent();
                 case "Settings":
                     var excluded = request.Exclude ?? [];
-                    if (excluded.Length > 64 || excluded.Except(engine.Catalog.Folders(user).Keys).Any()) return BadRequest();
+                    var folders = engine.Catalog.Folders(user).Keys;
+                    if (excluded.Except(folders).Any()) return BadRequest();
+                    excluded = LinkRules.Keep(engine.Store.Read(id, a => a.Providers
+                        .Find(p => p.Provider == provider && p.Authorization == request.Session)?.Exclude), excluded, folders);
+                    if (excluded.Length > 64) return BadRequest();
                     if (request.Mask != 0) engine.Catalog.Prepare(user, false);
                     var revisions = request.Mask != 0 && request.IncludeLinked
                         ? await engine.ProviderBaseline(user, ct) : null;

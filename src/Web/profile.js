@@ -324,8 +324,10 @@
         }
         function folderPicker(parent, folders, excluded) {
             const group = fold(parent, 'Excluir bibliotecas', 'sync-folders');
-            group.hidden = !folders.length;
+            const unseen = excluded.filter(id => !folders.some(f => t(f, 'Id') === id)).length;
+            group.hidden = !folders.length && !unseen;
             const boxes = folders.map(f => [t(f, 'Id'), toggle(group, t(f, 'Name'), excluded.includes(t(f, 'Id')), 'sync-folder')]);
+            if (unseen) line(group, 'small', 'Bibliotecas que ahora no ves y siguen excluidas: ' + unseen + '.');
             return () => boxes.filter(([, box]) => box.checked).map(([id]) => id);
         }
         function linkPicker(parent, rules, folders, plain = false) {

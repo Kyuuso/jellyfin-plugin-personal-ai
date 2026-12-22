@@ -102,13 +102,22 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
             || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
         if (Owner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
+        var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
         // Rating a version that was never played must not clear the progress of another one.
-        if (args is { SaveReason: UserDataSaveReason.UpdateUserData, UserData: { Played: false, PlaybackPositionTicks: 0 } }
-            && data.GetResumeUserData(user, item) != null) return;
-        if (args.SaveReason == UserDataSaveReason.PlaybackProgress)
-            store.Progress(user.Id, account => Track(account, item, args.UserData, false));
-        else store.Update(user.Id, account => Track(account, item, args.UserData, false,
-            args.SaveReason is UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData));
+        if (empty && args.SaveReason != UserDataSaveReason.TogglePlayed && data.GetResumeUserData(user, item) != null) return;
+        if (args.SaveReason == UserDataSaveReason.PlaybackProgress) store.Progress(user.Id, Save);
+        else store.Update(user.Id, Save);
+
+        bool Save(SyncAccount account)
+        {
+            if (empty && args.SaveReason is UserDataSaveReason.PlaybackProgress or UserDataSaveReason.PlaybackFinished)
+                return account.Restart(item.Id);
+            // The title was already empty. This edit changed something else, such as its rating.
+            if (empty && args.SaveReason == UserDataSaveReason.UpdateUserData && account.IsRestarted(item.Id)) return false;
+            var ended = account.Restarted.Remove(item.Id);
+            return Track(account, item, args.UserData, false,
+                args.SaveReason is UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData) || ended;
+        }
     }
 
     private ImportCatalog Catalog(User user) => new(library, data, database, user);
@@ -300,14 +309,16 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var heads = ProgressPoint.Heads(candidates);
             var head = ProgressPoint.Agreed(heads, current);
             var state = states[id];
+            // Starting it again and stopping at once empties the title, but is not progress of its own.
+            var restarted = state is { Played: false, PlaybackPositionTicks: 0 } && account.IsRestarted(id);
             if (heads.Length == 0 || (head != null && head.Id == current?.Id)) continue;
             if (head == null || Playing(user.Id, id) || (!Same(head, state) && ((state.Played && !head.Played && !head.ValidClear())
-                || (current != null && !Same(current, state)) || (current == null && (state.Played || state.PlaybackPositionTicks > 0)))))
+                || (current != null && !restarted && !Same(current, state)) || (current == null && (state.Played || state.PlaybackPositionTicks > 0)))))
             {
                 var local = (state.Played || state.PlaybackPositionTicks > 0) &&
                     (current == null || !Same(current, state) || !heads.Any(h => h.Id == current.Id) ||
                         (current.Historical && current.DecisionOrigin == account.Node)) ? Playback(state) : null;
-                conflicts.Add(new(id, items[id].Name, heads, local));
+                conflicts.Add(new(id, items[id].Name, heads, local, state.Played));
                 continue;
             }
             if (!Same(head, state)) changes++;

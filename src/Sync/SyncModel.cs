@@ -164,6 +164,9 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
 public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = true, bool Forward = true,
     Guid[]? Exclude = null, int Services = 0, bool Clears = false, bool Availability = false)
 {
+    // A library that is not visible now cannot be offered in the profile, so its exclusion stays.
+    internal static Guid[] Keep(Guid[]? saved, Guid[]? chosen, ICollection<Guid> visible) =>
+        (saved ?? []).Where(id => !visible.Contains(id) || (chosen ?? []).Contains(id)).Union(chosen ?? []).ToArray();
     internal bool CanAsk(int mask) => Availability && (Receive & mask) != 0;
     internal bool CanAnswer(int mask, bool forwarded) => Availability && (Send & mask) != 0 && (!forwarded || Forward);
     internal bool Valid() => Send is >= 0 and <= 15 && Receive is >= 0 and <= 15 && Services is >= 0 and <= 7
@@ -203,8 +206,10 @@ internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTim
 internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
     DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null, bool Awaiting = false);
 internal sealed record LocalPlayback(bool Played, long Position, DateTimeOffset? At);
-internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options, LocalPlayback? Local = null)
+internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Options, LocalPlayback? Local = null, bool Watched = false)
 {
+    // Choosing another server's progress never removes a watched mark here.
+    internal IEnumerable<ProgressPoint> Choices() => Options.Where(o => !Watched || o.Played || o.ValidClear());
     public string Version => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
         new { Item, Options = Options.Select(p => p.Id).Order(), Local })));
 }
@@ -246,6 +251,16 @@ internal sealed record SyncAccount
         Revision = ProgressPoint.Advance(Revision, seen);
         return Revision != before;
     }
+    // Playback stopped at the start empties a title without clearing its known progress.
+    internal bool Restart(Guid item)
+    {
+        if ((Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item))?.Id is not { } known || IsRestarted(item)) return false;
+        Restarted[item] = known;
+        return true;
+    }
+    // A point received or created later ends it.
+    internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
+        && (Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item))?.Id == known;
     // After the last Jellyfin connection closes, remote state becomes a plain local baseline.
     internal void ForgetRemote()
     {
@@ -265,6 +280,8 @@ internal sealed record SyncAccount
     public Dictionary<Guid, long> Baseline { get; set; } = [];
     public Dictionary<Guid, long> Imported { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> Applied { get; set; } = [];
+    // Titles that playback stopped at the start left empty, with the point known at that moment.
+    public Dictionary<Guid, Guid> Restarted { get; set; } = [];
     public List<SyncConflict> Conflicts { get; set; } = [];
     public ProgressPoint[] Pending { get; set; } = [];
     public DateTimeOffset? LastSync { get; set; }

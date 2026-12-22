@@ -26,7 +26,10 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
                 case "Poll":
                     return Ok(await hub.Poll(id, request.Server, ct));
                 case "Preview" or "Settings" when request.Rules is { Services: 0 } rules && rules.Valid():
-                    if ((rules.Exclude ?? []).Except(engine.Catalog.Folders(user).Keys).Any()) return BadRequest();
+                    var folders = engine.Catalog.Folders(user).Keys;
+                    if ((rules.Exclude ?? []).Except(folders).Any()) return BadRequest();
+                    rules = rules with { Exclude = LinkRules.Keep(engine.Store.Read(id, a => a.Jellyfin
+                        .Find(c => c.Server == request.Server && c.Node == request.Session)?.Rules.Exclude), rules.Exclude, folders) };
                     if (operation == "Preview")
                     {
                         var counts = await engine.PreviewCompat(user,request.Server,request.Session,rules,ct);

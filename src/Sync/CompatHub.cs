@@ -40,6 +40,7 @@ internal sealed class CompatAccount
                 Sent++;
                 continue;
             }
+            if (item.Value == 0) empty.Add(item.Id);
             var old = Seen.GetValueOrDefault(item.Id);
             if (old?.Point is { } existing && !item.Media.Compatible(existing.Media)) old = null;
             // Up to 10.11, Jellyfin removes the watched mark when a title is played again. That is not new activity.
@@ -49,7 +50,12 @@ internal sealed class CompatAccount
                 next[item.Id] = old;
                 continue;
             }
-            if (item.Value == 0) { empty.Add(item.Id); continue; }
+            if (item.Value == 0)
+            {
+                // Its next progress follows the known event.
+                if (old?.Point != null) next[item.Id] = new(0, old.Point);
+                continue;
+            }
             var discovered = old == null && !Empty.Contains(item.Id);
             var now = DateTimeOffset.UtcNow;
             var dated = item.At > DateTimeOffset.UnixEpoch && item.At <= now;
@@ -66,7 +72,7 @@ internal sealed class CompatAccount
         Seen = next;
     }
 
-    internal IEnumerable<ProgressPoint> Points() => Seen.Values.Select(v => v.Point).OfType<ProgressPoint>()
+    internal IEnumerable<ProgressPoint> Points() => Seen.Values.Where(v => v.Value != 0).Select(v => v.Point).OfType<ProgressPoint>()
         .Where(p => p.Origin == Node && (p.Category & Rules.Receive) != 0)
         .Select(p => p with { MayForward = p.MayForward && Rules.Forward,
             Services = p.Services & Rules.Services, Handled = p.Handled & Rules.Services, Confirmed = p.Confirmed & Rules.Services });
@@ -267,8 +273,12 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var item = byId[id];
             if (ProgressPoint.Agreed(ProgressPoint.Heads(group)) is not { } p) { conflicts++; continue; }
             if (item.Same(p) || c.Delivered.GetValueOrDefault(id) == p.Id) continue;
-            var previous = c.Seen.GetValueOrDefault(id)?.Point;
-            if (item.Played || (item.Value != 0 && (previous == null || !p.Dominates(previous))))
+            var known = c.Seen.GetValueOrDefault(id);
+            // The title is being watched again there. Its mark still counts and its new progress is only its own.
+            var replay = known?.Value == -1 && !item.Played;
+            if (replay && p.Played) continue;
+            if (item.Played || (item.Value != 0 && replay) ||
+                ((item.Value != 0 || replay) && (known?.Point == null || !p.Dominates(known.Point))))
             { conflicts++; continue; }
             jobs.Add((item,p));
         }

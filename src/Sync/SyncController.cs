@@ -38,8 +38,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
             Activating = a.Drafts.Where(d => d.Prepared != null).Select(d => new { d.Id, d.Peer, d.Expires }).ToArray(),
             a.LastSync, a.Offline, Pending = a.Pending.Length,
             Conflicts = a.Conflicts.Where(c => Engine.Catalog.CanSee(user, c.Item)).Select(c => new { c.Item, c.Title, c.Version, c.Local,
-                Options = c.Options.Where(o => c.Local?.Played != true || o.Played || o.ValidClear())
-                    .Select(o => new { o.Id, o.Position, o.Played, o.At, Cleared = o.ValidClear() }).ToArray() }).ToArray()
+                Options = c.Choices().Select(o => new { o.Id, o.Position, o.Played, o.At, Cleared = o.ValidClear() }).ToArray() }).ToArray()
         }));
     }
 
@@ -65,7 +64,9 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
                 case "Review" when request.Id.HasValue:
                     return Ok(await Engine.Review(user, request.Id.Value, ct));
                 case "Rules" when request.Id.HasValue && request.Rules != null:
-                    Engine.Configure(id, request.Id.Value, rules);
+                    var saved = Engine.Store.Read(id, a => a.Links.Find(l => l.Id == request.Id)?.Policy.Exclude);
+                    Engine.Configure(id, request.Id.Value,
+                        rules with { Exclude = LinkRules.Keep(saved, rules.Exclude, Engine.Catalog.Folders(user).Keys) });
                     return NoContent();
                 case "Confirm" when request.Id.HasValue:
                     await Engine.Confirm(user, request.Id.Value, ct);

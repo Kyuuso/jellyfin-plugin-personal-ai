@@ -379,6 +379,15 @@ def run():
         for site in "ac": assert read(site)["Played"] and not status(site)["Conflicts"], (scope, site, status(site)["Conflicts"])
     print("PASS - a title already watched on both servers is not a conflict", flush=True)
     reset()
+    update("a", 0, True)
+    update("c", 7200000000)
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    sync("a", "Now")
+    for site, offered in (("a", [0]), ("c", [0, 7200000000])):
+        choice, = status(site)["Conflicts"]
+        assert sorted(o["Position"] for o in choice["Options"]) == offered, (site, choice)
+    print("PASS - a server never offers a choice that would remove its watched mark", flush=True)
+    reset()
     update("a", 18000000000)
     update("c", 30000000000)
     sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
@@ -1000,15 +1009,34 @@ def outage(step):
         for left, right in (("a", "b"), ("b", "c")):
             plan = preview(left, right, "Merge", Rules=dict(Clears=True))
             sync(right, "Confirm", Id=plan["Id"])
+        item = movies["a"][0]["Id"]
+
+        def restart():
+            body = dict(ItemId=item, MediaSourceId=item, PlaySessionId="again", CanSeek=True)
+            for part, ticks in (("", 0), ("/Progress", 60000000), ("/Stopped", 60000000)):
+                call("a", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
+            for _ in range(2):
+                call("a", "/UserItems/" + item + "/UserData", "POST", {"ItemId": item, "IsFavorite": False})
+            sync("c", "Now")
+
+        update("a", 20520000000)
+        sync("c", "Now")
+        assert read("c")["PlaybackPositionTicks"] == 20520000000, read("c")
+        restart()
+        assert (read("a")["PlaybackPositionTicks"], read("c")["PlaybackPositionTicks"]) == (0, 20520000000), (read("a"), read("c"))
+        update("c", 22520000000)
+        sync("a", "Now")
+        assert read("a")["PlaybackPositionTicks"] == 22520000000 and not status("a")["Conflicts"], (read("a"), status("a")["Conflicts"])
+        print("PASS - progress made elsewhere after a restart is not a conflict", flush=True)
+        restart()
+        call("a", "/UserPlayedItems/" + item, "DELETE")
+        sync("c", "Now")
+        assert not read("c")["PlaybackPositionTicks"], read("c")
+        print("PASS - only removing the mark clears a film restarted for a moment", flush=True)
         update("a", 0, True)
         sync("c", "Now")
         assert read("c")["Played"]
-        item = movies["a"][0]["Id"]
-        body = dict(ItemId=item, MediaSourceId=item, PlaySessionId="again", CanSeek=True)
-        for part, ticks in (("", 0), ("/Progress", 60000000), ("/Stopped", 60000000)):
-            call("a", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
-        call("a", "/UserItems/" + item + "/UserData", "POST", {"ItemId": item, "IsFavorite": False})
-        sync("c", "Now")
+        restart()
         assert read("a")["Played"] and read("c")["Played"] and not status("c")["Conflicts"]
         print("PASS - starting a watched film again and editing its data keep the mark everywhere", flush=True)
     elif step == "availability":

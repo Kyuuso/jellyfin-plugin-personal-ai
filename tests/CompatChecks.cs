@@ -88,6 +88,41 @@ internal static class CompatChecks
             again.Observe([seen with { Played = false, Position = 10000000000, At = DateTimeOffset.UtcNow }], false);
             check(again.Points().Single() is { Played: false, Position: 10000000000 }, "playback after removing the mark counts in " + mode);
         }
+
+        // The watched mark is kept, but the progress of the replay belongs to that server.
+        var replay = new CompatAccount { Mode = "Merge", Rules = new() };
+        var done = new CompatItem(id, key, 0, true, DateTimeOffset.UtcNow.AddDays(-1));
+        replay.Observe([done], true);
+        var halfway = done with { Played = false, Position = 24000000000, At = DateTimeOffset.UtcNow };
+        replay.Observe([halfway], false);
+        var here = Guid.NewGuid();
+        (int Jobs, int Conflicts) Push(CompatAccount account, CompatItem item, ProgressPoint point)
+        {
+            var plan = CompatHub.SelectWrites(account, [item], new([point.Origin], [point], [], null));
+            return (plan.Jobs.Count, plan.Conflicts);
+        }
+        var newer = ProgressPoint.New(here, 1, key, 6000000000, false, DateTimeOffset.UtcNow, [replay.Points().Single()]);
+        var also = ProgressPoint.New(here, 1, key, 0, true, DateTimeOffset.UtcNow, []);
+        check(Push(replay, halfway, newer) == (0, 1), "network progress does not overwrite the progress of a replay");
+        check(Push(replay, halfway, also) == (0, 0), "a title watched on both sides is not a conflict while it is replayed");
+        replay.Observe([halfway with { Position = 0 }], false);
+        check(Push(replay, halfway with { Position = 0 }, newer) == (1, 0) &&
+            Push(replay, halfway with { Position = 0 }, ProgressPoint.New(here, 1, key, 6000000000, false, DateTimeOffset.UtcNow, [])) == (0, 1),
+            "a replay at its start accepts only progress that knows its watched mark");
+
+        // Starting again from the beginning continues the known history.
+        var restarted = new CompatAccount { Mode = "Merge", Rules = new() };
+        var known = ProgressPoint.New(here, 1, key, 18000000000, false, DateTimeOffset.UtcNow, []);
+        restarted.InFlight[id] = known;
+        restarted.Observe([halfway with { Position = 18000000000 }], false);
+        restarted.Observe([halfway with { Position = 0 }], false);
+        check(!restarted.Points().Any() && Push(restarted, halfway with { Position = 0 },
+            ProgressPoint.New(Guid.NewGuid(), 1, key, 12000000000, false, DateTimeOffset.UtcNow, [])) == (1, 0),
+            "a title without progress exports nothing and accepts what arrives");
+        restarted.Observe([halfway with { Position = 0 }], false);
+        restarted.Observe([halfway with { Position = 30000000000 }], false);
+        check(restarted.Points().Single() is { Position: 30000000000 } next && next.Dominates(known),
+            "playback after a restart follows the event known before it");
     }
 
     private sealed class Plain : HttpMessageHandler
