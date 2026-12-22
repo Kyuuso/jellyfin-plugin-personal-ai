@@ -786,6 +786,27 @@ def versions_lab():
     sent = log.read_text().split()[len(before):] if log.exists() else []
     assert sent == ["87001"], sent
     print("PASS - finishing a film with two versions reaches Trakt once", flush=True)
+    # Nothing is recorded while the connection is paused. A title emptied meanwhile is new when it is watched again,
+    # whether its first mark had been sent or came from an import.
+    def mask(value):
+        sync("a", "Services/Settings", Provider=1, Session=session, Mask=value, IncludeLinked=False, Minutes=0)
+    titles = main, movies["a"][0]["Id"]
+    mask(0)
+    found = sync("a", "Services/Import", Provider=1, Session=session, Kind="Watched", Page=1)
+    call("a", "/AI/Imports/" + found["Id"] + "/Confirm", "POST", {})
+    assert read("a")["Played"]
+    for item in titles:
+        call("a", "/UserPlayedItems/" + item, "DELETE")
+    mask(1)
+    for item in titles:
+        call("a", "/UserPlayedItems/" + item, "POST", {})
+    for _ in range(3):
+        sync("a", "Now")
+    sent = sorted(log.read_text().split()[len(before):])
+    assert sent == ["67890", "87001", "87001"], sent
+    call("a", "/UserPlayedItems/" + titles[1], "DELETE")
+    update("a", 28520000000)
+    print("PASS - titles emptied while Trakt was paused reach it when watched again", flush=True)
     sync("a", "Services/Disconnect", Provider=1, Session=session)
     forget()
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])

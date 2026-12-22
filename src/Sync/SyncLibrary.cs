@@ -76,8 +76,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             or UserDataSaveReason.Import)) return;
         // Other plugins import too. What this one writes is already known.
         if (args.SaveReason == UserDataSaveReason.Import && store.Applying(args.UserId)) return;
-        if (!store.Read(args.UserId, a => a.Links.Count > 0 || a.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
-            || a.Providers.Any(p => p.Mask != 0) || a.Invites.Count > 0 || a.Drafts.Count > 0)) return;
+        if (!store.Read(args.UserId, a => a.Recording)) return;
         if (Owner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
         var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
         // Rating a version that was never played must not clear the progress of another one.
@@ -178,12 +177,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             foreach (var item in result.Items)
                 if ((item.OwnerId == Guid.Empty || item is Video { PrimaryVersionId: not null }) && Main(item) is { } main) history[main.Id] = main;
         }
-        var titles = history.Values.ToArray();
-        var values = Shown(user, preview ?? store.Read(user.Id, a => a), titles, data.GetUserDataBatch(titles, user));
+        var known = preview ?? store.Read(user.Id, a => a);
+        // Titles emptied during a pause are not in that scan.
+        var recorded = store.Read(user.Id, a => a.Recording) ? [] : known.Recorded();
+        var titles = history.Values.Concat(recorded.Where(id => !history.ContainsKey(id)).Select(library.GetItemById).OfType<BaseItem>()).ToArray();
+        var values = Shown(user, known, titles, data.GetUserDataBatch(titles, user));
         Guid Fill(SyncAccount account)
         {
-            // What changed while every connection was paused was not recorded, and is not activity from now on.
-            if (!includeHistory) account.Baseline.Clear();
+            account.Resume(includeHistory, recorded.Where(values.ContainsKey).Select(id => (id, Playback(values[id]).Value)));
             foreach (var item in history.Values)
             {
                 if (!values.TryGetValue(item.Id, out var state)) continue;

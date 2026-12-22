@@ -322,7 +322,8 @@ internal sealed record SyncAccount
         var changed = Imported.Remove(item) | Baseline.Remove(item);
         // Playing a watched title again keeps its mark, unless it had already lost it that way.
         var replay = previous?.Played == true && !state.Played && !clear && !(settled && value != -1);
-        if (replay || previous?.Value == state.Value) return changed;
+        // The title had left the known state without this account, so coming back to it is new.
+        if (replay || (previous?.Value == state.Value && (seed || !settled))) return changed;
         var point = ProgressPoint.New(Node, ++Revision, media, state.Position, state.Played,
             seed ? state.At ?? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow, previous == null ? [] : [previous], seed);
         if (clear) point = point with { ClearedCategory = previous!.Category };
@@ -342,6 +343,24 @@ internal sealed record SyncAccount
         if (same || (value == 0 && IsRestarted(item))) Imported.Remove(item);
         else Imported[item] = value;
         Baseline.Remove(item);
+    }
+
+    // Nothing is recorded while every connection is paused.
+    internal bool Recording => Links.Count > 0 || Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
+        || Providers.Any(p => p.Mask != 0) || Invites.Count > 0 || Drafts.Count > 0;
+
+    internal Guid[] Recorded() => [.. Local.Keys.Concat(Applied.Keys).Concat(Imported.Keys).Concat(Baseline.Keys).Distinct()];
+
+    // Brings the recorded titles up to date with Jellyfin after a pause. What changed meanwhile is not activity.
+    internal void Resume(bool history, IEnumerable<(Guid Item, long Value)> titles)
+    {
+        if (!history) Baseline.Clear();
+        foreach (var (item, value) in titles)
+        {
+            var held = Imported.TryGetValue(item, out var last);
+            if ((held && last == value) || (value == 0 && Forget(item))) continue;
+            if (held || Known(item) != null) Import(item, value);
+        }
     }
 
     // The title now holds an event from another server.

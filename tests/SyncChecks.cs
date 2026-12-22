@@ -586,7 +586,8 @@ internal static class SyncChecks
             {
                 before = state;
                 var (known, revision) = (Known(), account.Revision);
-                var action = random.Next(9);
+                var action = random.Next(10);
+                var settled = account.Imported.ContainsKey(item) || account.Baseline.ContainsKey(item);
                 var held = account.Imported.ContainsKey(item);
                 if (action is 1 or 2 or 3)
                 {
@@ -613,14 +614,16 @@ internal static class SyncChecks
                     if (state != -1) state = random.Next(4) == 0 ? -1 : random.Next(1, 4) * 10000000000;
                     log.Add("play " + state);
                     account.Observe(item, movie, Now(), LocalChange.Playback);
-                    if (state != before) Expect(Known()?.Value == state && !account.Imported.ContainsKey(item), "playback is shared");
+                    if (state != before) Expect(Known()?.Value == state && !account.Imported.ContainsKey(item)
+                        && ((!settled && known?.Value == state) || Known()?.Id != known?.Id), "playback is shared");
                 }
                 else if (action == 4)
                 {
                     state = state == -1 ? 0 : -1;
                     log.Add("mark " + state);
                     account.Observe(item, movie, Now(), LocalChange.Mark);
-                    if (state == -1) Expect(Known()?.Value == -1 && !account.Imported.ContainsKey(item), "a new mark is shared");
+                    if (state == -1) Expect(Known()?.Value == -1 && !account.Imported.ContainsKey(item)
+                        && ((!settled && known?.Value == -1) || Known()?.Id != known?.Id), "a new mark is shared");
                     else if (known != null && known.Value != 0)
                         Expect(Known()!.ValidClear() && !account.Imported.ContainsKey(item), "removing a mark clears what was known");
                 }
@@ -645,6 +648,19 @@ internal static class SyncChecks
                     log.Add("rate by import");
                     account.Observe(item, movie, Now(), LocalChange.Import);
                     Expect(known == null || account.Imported.ContainsKey(item) == held, "importing a rating does not hide what was shared");
+                }
+                else if (action == 9)
+                {
+                    // Nothing is recorded while every connection is paused. This is what resuming one does.
+                    if (random.Next(3) != 0) state = random.Next(3) switch { 0 => 0, 1 => -1, _ => random.Next(1, 4) * 10000000000 };
+                    var history = random.Next(2) == 0;
+                    log.Add((history ? "resume with history " : "resume ") + state);
+                    account.Resume(history, account.Recorded().Contains(item) ? [(item, state)] : []);
+                    if (state != 0 && history) account.Track(item, movie, Now(), true);
+                    else if (state != 0) account.Baseline[item] = state;
+                    Expect(history || Known()?.Id == known?.Id, "what changed during a pause is not activity");
+                    Expect(state != 0 || Known() is not { } last || last.Value == 0 || account.Imported.ContainsKey(item) || account.IsRestarted(item),
+                        "a title emptied during a pause is not shared");
                 }
                 else if (action == 7)
                 {
