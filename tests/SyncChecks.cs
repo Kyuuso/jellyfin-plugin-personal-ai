@@ -59,38 +59,97 @@ internal static class SyncChecks
             if (expected.SetEquals(Walk(small[0], [], n => adjacent[n])) && calls == expected.Count - 1) validMeshes++;
         }
         check(validMeshes == 1024, "every five-node topology reaches each connected account once");
-        // Some servers do not relay to others. What arrives must not depend on which route is asked first.
-        var rules = new Random(20261222);
-        var routes = 0;
+        // Every route has rules of its own. What arrives must not depend on which one is asked first, and the preview of a
+        // new link must count what it will bring to each account.
+        var random = new Random(20261222);
+        int steady = 0, complete = 0, exact = 0, apart = 0, exactApart = 0, most = 0, networks = 0;
         for (var mask = 0; mask < (1 << edges.Length); mask++)
         {
             var open = edges.Where((_, i) => (mask & (1 << i)) != 0).SelectMany(e => new[] { e, (left: e.right, right: e.left) }).ToHashSet();
-            for (var round = 0; round < 8; round++)
+            // Its first edge is the new link, which joins the first two accounts.
+            if (!open.Contains((small[0], small[1]))) continue;
+            networks++;
+            LinkRules Pick() => new(random.Next(3) == 0 ? random.Next(16) : 15, random.Next(3) == 0 ? random.Next(16) : 15,
+                random.Next(4) != 0, random.Next(4) != 0, Services: random.Next(8));
+            var rules = open.ToDictionary(e => e, _ => Pick());
+            var own = small.ToDictionary(n => n, n => new SyncFrame([n], new[] { "Movie", "Episode" }.SelectMany((kind, k) => new[] { 0L, 5 }
+                .Select((position, p) => ProgressPoint.New(n, k * 2 + p + 1, new(kind, new() { ["Imdb"] = "tt" + (1000000 + Array.IndexOf(small, n) * 10 + k * 2 + p) }, null, null, null, 6000000000, ""),
+                    position, position == 0, DateTimeOffset.UtcNow, []))).ToArray(), []));
+            SyncFrame Pull(Guid node, Guid[] visited, HashSet<(Guid, Guid)> links, Func<Guid[], Guid[]> order)
             {
-                var relays = open.Where(_ => rules.Next(3) != 0).ToHashSet();
-                // With exhaustive, no account is skipped because another route already reached it.
-                (HashSet<Guid> Received, Guid[] Reached, bool Partial) Ask(Guid node, Guid[] visited, bool exhaustive)
+                calls++;
+                var walk = new SyncWalk(node, visited, small.Where(n => links.Contains((node, n))), 10000, limiterClock);
+                var frames = new List<SyncFrame> { own[node] };
+                foreach (var target in order(walk.Targets))
                 {
-                    var received = new HashSet<Guid> { node };
-                    var held = false;
-                    var walk = new SyncWalk(node, visited, small.Where(n => open.Contains((node, n))), 10000, limiterClock);
-                    foreach (var target in walk.Targets)
-                    {
-                        if (!walk.TryVisit(target, out var path)) continue;
-                        var answer = Ask(target, path, exhaustive);
-                        var partial = answer.Partial || (answer.Received.Count > 1 && !relays.Contains((target, node)));
-                        received.UnionWith(relays.Contains((target, node)) ? answer.Received : [target]);
-                        if (!exhaustive) walk.Include(answer.Reached, partial);
-                        held |= partial;
-                    }
-                    return (received, walk.Reached, held);
+                    if (!walk.TryVisit(target, out var path)) continue;
+                    var (theirs, mine) = (rules[(target, node)], rules[(node, target)]);
+                    var answer = Pull(target, path, links, order);
+                    frames.Add(mine.Inbound(theirs.Outbound(answer, target, mine.Receive, mine.Services)));
+                    walk.Reach(answer.Nodes);
                 }
-                if (Ask(small[0], [], false).Received.SetEquals(Ask(small[0], [], true).Received)) routes++;
+                return SyncFrame.Join(frames);
             }
+            string[] Seen(SyncFrame frame) => frame.Points.Select(p => $"{p.Id} {p.MayForward} {p.Services}").ToArray();
+            Guid[] Shuffle(Guid[] targets) => targets.OrderBy(_ => random.Next()).ToArray();
+            var without = open.Where(e => e != (small[0], small[1]) && e != (small[1], small[0])).ToHashSet();
+            var parts = new PreviewParts(limiterClock);
+            var totals = new Dictionary<Guid, HashSet<Guid>>();
+            var id = Guid.NewGuid();
+            void Push(Guid node, SyncFrame incoming, Guid[] visited)
+            {
+                incoming = incoming.Beyond(small.Where(n => without.Contains((node, n))));
+                totals[node] = parts.Add(id, node, incoming).Points.Select(p => p.Id).ToHashSet();
+                var walk = new SyncWalk(node, visited, small.Where(n => without.Contains((node, n))), 10000, limiterClock);
+                foreach (var target in Shuffle(walk.Targets))
+                {
+                    if (!walk.TryVisit(target, out var path)) continue;
+                    var (mine, theirs) = (rules[(node, target)], rules[(target, node)]);
+                    Push(target, theirs.Inbound(mine.Outbound(incoming, node, theirs.Receive)), path);
+                }
+            }
+            foreach (var (from, to) in new[] { (small[0], small[1]), (small[1], small[0]) })
+                Push(to, rules[(to, from)].Inbound(rules[(from, to)].Outbound(Pull(from, [], without, Shuffle), from, rules[(to, from)].Receive)),
+                    [from, .. small.Where(n => without.Contains((from, n)))]);
+            bool same = true, all = true, only = true;
+            foreach (var node in small)
+            {
+                calls = 0;
+                var after = Pull(node, [], open, t => t);
+                most = Math.Max(most, calls - 1);
+                same &= Seen(after).SequenceEqual(Seen(Pull(node, [], open, Shuffle)));
+                var known = Pull(node, [], without, t => t).Points.Select(p => p.Id).ToHashSet();
+                var brings = after.Points.Select(p => p.Id).Where(p => !known.Contains(p)).ToHashSet();
+                var shown = totals.GetValueOrDefault(node, []).Where(p => !known.Contains(p)).ToHashSet();
+                all &= brings.IsSubsetOf(shown);
+                only &= shown.IsSubsetOf(brings);
+            }
+            if (same) steady++;
+            if (all) complete++;
+            if (only) exact++;
+            // Without the new link, no route joins the two sides.
+            if (Walk(small[0], [], n => small.Where(o => without.Contains((n, o)))).Contains(small[1])) continue;
+            apart++;
+            if (only) exactApart++;
         }
-        check(routes == 8192, $"a route that does not relay an account does not hide the one that does ({routes} of 8192)");
-        var sites = new SyncPreview[] { new("B", 0, 0, 0, 0, "", a), new("C", 0, 0, 0, 0, "", nodes[1]), new("C", 5, 1, 0, 0, "x", nodes[1]), new("C", 2, 0, 0, 0, "", nodes[2]) };
-        check(SyncPreview.Merge(sites).Select(p => p.Changes).SequenceEqual([0, 5, 2]), "an account reached by two routes appears once in the preview");
+        check(networks == 512 && steady == networks, $"what arrives does not depend on which route is asked first ({steady} of {networks})");
+        check(complete == networks, $"the preview counts everything that the new link will bring ({complete} of {networks})");
+        check(apart > 0 && exactApart == apart, $"the preview counts nothing else when the link joins two networks ({exactApart} of {apart})");
+        check(exact >= 500, $"when the link closes a circle, the preview seldom counts too much ({exact} of {networks})");
+        check(most == 6, $"five accounts need at most six requests ({most})");
+        // The worst network of eight accounts: each one of these groups is linked to the next.
+        int Group(Guid n) => (Array.IndexOf(nodes, n) + 1) / 2;
+        int Requests(Guid node, Guid[] visited)
+        {
+            var walk = new SyncWalk(node, visited, nodes.Where(n => Math.Abs(Group(n) - Group(node)) == 1), 10000, limiterClock);
+            return walk.Targets.Sum(target => walk.TryVisit(target, out var path) ? 1 + Requests(target, path) : 0);
+        }
+        check(Requests(nodes[0], []) == 22, "eight accounts need at most 22 requests");
+        var rows = new SyncPreview[] { new("B", 0, 0, 0, 0, "", a), new("C", 5, 1, 0, 0, "x", nodes[1]), new("C", 2, 0, 0, 0, "", nodes[2]), new("C", 7, 1, 0, 0, "y", nodes[1]) };
+        check(SyncPreview.Merge(rows).Select(p => p.Changes).Order().SequenceEqual([0, 2, 7]), "the last count of an account includes all its routes");
+        check(SyncPreview.Stamp([rows[0] with { Server = "C" }, rows[2]]) == SyncPreview.Stamp([rows[2], rows[0] with { Server = "C" }])
+            && SyncPreview.Stamp([new("C", 0, 0, 0, 0, "", a), new("C", 0, 0, 0, 0, "", nodes[1])]) == SyncPreview.Stamp([new("C", 0, 0, 0, 0, "", nodes[1]), new("C", 0, 0, 0, 0, "", a)]),
+            "the order of the routes does not change the plan");
         var denied = new SyncWalk(nodes[0], [], nodes.Skip(1).Take(2), 10000, limiterClock);
         check(denied.TryVisit(nodes[1], out var reserved) && reserved.Contains(nodes[2]), "a direct neighbor is not visited through another");
         denied.Release(nodes[2]);

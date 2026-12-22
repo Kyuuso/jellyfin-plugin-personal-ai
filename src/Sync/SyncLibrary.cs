@@ -148,7 +148,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
     {
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
-        var blocked = Candidates(user, frame.Points).Values
+        var ids = Known(frame.Points);
+        if (ids.Length == 0) return frame;
+        // Without the user's own filter, since an excluded library stays excluded when its owner stops seeing it.
+        var blocked = library.GetItemList(new InternalItemsQuery
+            {
+                ItemIds = ids, IsVirtualItem = false, EnableTotalRecordCount = false,
+                IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
+            })
             .Where(item => library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id)))
             .Select(Describe).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
         return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
@@ -198,7 +205,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return new([account.Node], points, [], revisions);
     }
 
-    private Dictionary<Guid, BaseItem> Candidates(User user, ProgressPoint[] points)
+    private Dictionary<Guid, BaseItem> Candidates(User user, ProgressPoint[] points) => Catalog(user).Visible(Known(points));
+
+    // Everything on this server with one of the identifiers of these events.
+    private Guid[] Known(ProgressPoint[] points)
     {
         if (points.Length == 0) return [];
         using var db = database.CreateDbContext();
@@ -213,7 +223,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 .Select(e => e.Id).ToArray();
             ids = ids.Union(episodes).ToArray();
         }
-        return Catalog(user).Visible(ids);
+        return ids;
     }
 
     private bool Playing(Guid user, Guid id) =>

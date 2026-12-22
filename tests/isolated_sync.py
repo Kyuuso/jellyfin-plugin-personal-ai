@@ -607,6 +607,18 @@ def service_lab(resume=False):
     permissions("c","b", Exclude=[local["c"]])
     sync("c","Now")
     assert read("c")["PlaybackPositionTicks"] == 28520000000, "excluded destination folder"
+    use("c")
+    admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin",Pw=password),auth=fixture["client"])["AccessToken"]
+    account = next(u for u in api("/Users",token=admin) if u["Name"]=="Testc")
+    hidden = [f["ItemId"] for f in api("/Library/VirtualFolders",token=admin) if f["Name"]!="Local"]
+    api("/Users/"+account["Id"]+"/Policy","POST",dict(account["Policy"],EnableAllFolders=False,EnabledFolders=hidden),token=admin)
+    try:
+        assert local["c"] not in [f["Id"] for f in status("c")["Folders"]]
+        sync("c","Now")
+        assert status("c")["Pending"] == 0, "an excluded folder stays excluded when the user cannot see it"
+    finally:
+        use("c")
+        api("/Users/"+account["Id"]+"/Policy","POST",account["Policy"],token=admin)
     permissions("c","b")
     sync("c","Now")
     assert read("c")["PlaybackPositionTicks"] == 28600000000

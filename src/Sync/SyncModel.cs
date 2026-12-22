@@ -428,13 +428,20 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
             || (edge.MergeNodes != null && p.DecisionOrigin != null && p.ClearedCategory == 0
                 && p.Sequence > (edge.Floors?.GetValueOrDefault(p.Origin) ?? 0)));
     }
+    // What a direct neighbor shares only arrives from it, whatever the other routes allow.
+    internal SyncFrame Beyond(IEnumerable<Guid> neighbors)
+    {
+        var direct = neighbors.ToHashSet();
+        return this with { Points = Points.Where(p => !direct.Contains(p.Origin)).ToArray() };
+    }
+
     internal static SyncFrame Join(IEnumerable<SyncFrame> frames)
     {
         var pieces = frames.ToArray();
         return new(pieces.SelectMany(f => f.Nodes).Distinct().Order().ToArray(),
             pieces.SelectMany(f => f.Points).GroupBy(p => p.Id).Select(g => g.Aggregate((x, y) => x with
             {
-                Services = x.Services | y.Services, Handled = x.Handled | y.Handled, Confirmed = x.Confirmed | y.Confirmed
+                MayForward = x.MayForward || y.MayForward, Services = x.Services | y.Services, Handled = x.Handled | y.Handled, Confirmed = x.Confirmed | y.Confirmed
             })).OrderBy(p => p.Id).ToArray(),
             pieces.SelectMany(f => f.Offline).Distinct().Order().ToArray(),
             pieces.SelectMany(f => f.Revisions ?? []).GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value)));
@@ -446,19 +453,19 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
 internal sealed record SyncPreview(string Server, int Changes, int Missing, int Conflicts, int Ambiguous, string Digest = "",
     Guid Node = default)
 {
-    // An account asked again through another route gives a second row. The route that brings more decides.
+    // An account gives one row for each route that reaches it. The last one counts what all of them bring.
     internal static SyncPreview[] Merge(IEnumerable<SyncPreview> rows) => rows.GroupBy(r => (r.Server, r.Node))
-        .Select(g => g.OrderByDescending(r => r.Changes + r.Missing + r.Conflicts + r.Ambiguous).ThenBy(r => r.Digest).First()).ToArray();
+        .Select(g => g.Last()).ToArray();
     internal static string Stamp(IEnumerable<SyncPreview> counts) => Convert.ToHexString(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(counts.OrderBy(c => c.Server).ThenBy(c => c.Digest).ToArray())));
+        JsonSerializer.SerializeToUtf8Bytes(counts.OrderBy(c => c.Server).ThenBy(c => c.Digest).ThenBy(c => c.Node).ToArray())));
 }
 internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTimeOffset Expires, int Wanted = 15);
 internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
     string? Stamp = null, DateTimeOffset? Start = null, SyncFrame? Incoming = null, bool MetadataOnly = false,
     int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false,
     AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null,
-    Guid[]? Sessions = null);
+    Guid[]? Sessions = null, Guid? Walk = null);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
     bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null,
-    Dictionary<Guid, long>? Counters = null, bool Partial = false);
+    Dictionary<Guid, long>? Counters = null, Guid[]? Near = null);

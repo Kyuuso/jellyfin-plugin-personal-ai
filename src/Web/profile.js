@@ -567,7 +567,7 @@
                     const editor = fold(row, 'Permisos del vínculo', 'sync-link');
                     const current = linkPicker(editor, t(link, 'Rules') || {}, folders);
                     control(editor, 'Guardar vínculo', async () => {
-                        if (!confirm('¿Aplicar estos permisos a este vínculo? Si amplías lo que se comparte, solo afecta a la actividad nueva. Las invitaciones pendientes se cancelarán.')) return;
+                        if (!confirm('¿Aplicar estos permisos a este vínculo? Si amplías lo que se comparte, también pasará la actividad retenida desde que se vinculó, pero no el historial anterior que quedó fuera de la vista previa. Las invitaciones pendientes se cancelarán.')) return;
                         await syncPost('Rules', { Id: t(link, 'Id'), Rules: current() });
                         await refreshSync();
                     });

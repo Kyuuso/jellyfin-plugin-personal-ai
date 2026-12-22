@@ -36,11 +36,46 @@ internal sealed class SyncWalk
     // A direct neighbor that was not asked may still be reached through another one.
     internal void Release(Guid target) => _seen.Remove(target);
 
-    // If the rules of a route held something back, the next ones may ask those accounts again.
-    internal void Include(IEnumerable<Guid> nodes, bool partial = false)
+    // The next routes skip these accounts.
+    internal void Include(IEnumerable<Guid> nodes)
     {
-        if (!partial) _seen.UnionWith(nodes);
+        _seen.UnionWith(nodes);
         _reached.UnionWith(nodes);
+    }
+
+    // The next routes ask these accounts again, since the rules of each route let different activity through.
+    // A direct neighbor is still asked only once, so eight accounts need at most 22 requests.
+    internal void Reach(IEnumerable<Guid> nodes) => _reached.UnionWith(nodes);
+}
+
+// The preview of a link can reach an account through several routes, each with part of the activity. This joins the
+// parts, as a poll does, so the last count of an account is the complete one.
+internal sealed class PreviewParts(TimeProvider? clock = null)
+{
+    internal const int Limit = 16;
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly List<(Guid Walk, Guid Owner, SyncFrame Frame, long At)> _rows = [];
+
+    internal SyncFrame Add(Guid walk, Guid owner, SyncFrame part)
+    {
+        lock (_rows)
+        {
+            Expire();
+            var i = _rows.FindIndex(r => r.Walk == walk && r.Owner == owner);
+            if (i >= 0)
+            {
+                part = SyncFrame.Join([_rows[i].Frame, part]);
+                _rows.RemoveAt(i);
+            }
+            else if (_rows.Count == Limit) _rows.RemoveAt(0);
+            _rows.Add((walk, owner, part, _clock.GetTimestamp()));
+            return part;
+        }
+    }
+
+    internal void Expire()
+    {
+        lock (_rows) _rows.RemoveAll(r => _clock.GetElapsedTime(r.At) > TimeSpan.FromMinutes(1));
     }
 }
 
