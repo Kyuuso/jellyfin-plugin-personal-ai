@@ -190,7 +190,8 @@ public sealed class SeerrHub : IDisposable
         Save(owner, entries, entry);
         try
         {
-            var id = await _api.Submit(entry.Item.Media, entry.Account, token);
+            // Once saved, closing the page must not cut the request. HttpClient limits its duration.
+            var id = await _api.Submit(entry.Item.Media, entry.Account, CancellationToken.None);
             return Finish(owner, entries, entry with { SubmittedAt = DateTimeOffset.UtcNow }, "Submitted", id);
         }
         catch (SeerrFault f) when (f.Status < 500)
@@ -200,7 +201,7 @@ public sealed class SeerrHub : IDisposable
                 // Another client may have used the last slot between our check and the POST.
                 try
                 {
-                    if ((await _api.Quota(entry.Account, token)).Check(entry.Item.Media) is { } exhausted)
+                    if ((await _api.Quota(entry.Account, CancellationToken.None)).Check(entry.Item.Media) is { } exhausted)
                     {
                         Finish(owner, entries, entry, "Pending");
                         return exhausted;

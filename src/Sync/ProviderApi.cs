@@ -75,6 +75,10 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         if (token != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Access);
         if (body != null) request.Content = JsonContent.Create(body);
         using var response = await http.SendAsync(request, ct);
+        // AniList answers 400, not 401, to an expired or revoked token.
+        if (url == Ani && response.StatusCode == HttpStatusCode.BadRequest &&
+            (await response.Content.ReadAsStringAsync(ct)).Contains("Invalid token", StringComparison.Ordinal))
+            throw new HttpRequestException(null, null, HttpStatusCode.Unauthorized);
         response.EnsureSuccessStatusCode();
         if (response.StatusCode == HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0) return default;
         var result = await response.Content.ReadFromJsonAsync<JsonElement>(ct);

@@ -179,7 +179,9 @@ internal static class SyncChecks
             ("Uncut Gems (2019).mkv", ["Diamantes en bruto", null], ""), ("The Final Cut (2004).mkv", ["The Final Cut", null], ""),
             ("Uncut Gems (2019) - Extended.mkv", ["Uncut Gems", null], "extended"), ("Show S02E03 Uncut.mkv", ["Uncut", null], ""),
             ("Blade.Runner.The.Final.Cut.1982.mkv", ["Blade Runner", null], "final cut"), ("Film - Director's Cut.mkv", ["Film", null], "director's cut"),
-            ("Film.2020.Directors.Cut.mkv", ["Película", "Film"], "director's cut"), ("Film - Extended.mkv", [], "extended") })
+            ("Film.2020.Directors.Cut.mkv", ["Película", "Film"], "director's cut"), ("Film - Extended.mkv", [], "extended"),
+            ("Extended Family - S01E01 - Pilot.mkv", ["Pilot", null, "Extended Family", null], ""),
+            ("Uncut - S01E01 - Uncut.mkv", ["Uncut", null, "Uncut", null], "") })
             check(MediaKey.EditionOf("/media/" + file, titles) == label, "edition label in " + file);
         var secret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         check(!new SyncConfig().Enabled && !new SyncPeer("A", "http://localhost/", secret).Valid(),

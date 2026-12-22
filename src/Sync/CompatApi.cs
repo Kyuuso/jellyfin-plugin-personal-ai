@@ -142,18 +142,21 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
         if (Guid.Parse(me.GetProperty("Id").GetString()!) != user) throw new InvalidDataException();
         var rows = await Pages("Movie,Episode", ct);
         var shows = rows.Any(r => r.TryGetProperty("SeriesId", out _))
-            ? (await Pages("Series", ct)).ToDictionary(r => Guid.Parse(r.GetProperty("Id").GetString()!), Ids) : [];
+            ? (await Pages("Series", ct)).ToDictionary(r => Guid.Parse(r.GetProperty("Id").GetString()!)) : [];
         var result = new List<CompatItem>();
+        static string? Text(JsonElement? item, string field) =>
+            item is { } data && data.TryGetProperty(field, out var value) ? value.ToString() : null;
         foreach (var row in rows)
         {
             if (!row.TryGetProperty("RunTimeTicks", out var ticks) || !ticks.TryGetInt64(out var duration) || duration <= 0 ||
                 !row.TryGetProperty("UserData", out var state)) continue;
             var kind = row.GetProperty("Type").GetString();
             if (kind is not ("Movie" or "Episode")) continue;
-            var series = row.TryGetProperty("SeriesId", out var parent) ? shows.GetValueOrDefault(Guid.Parse(parent.GetString()!)) : null;
-            string? Text(string field) => row.TryGetProperty(field, out var value) ? value.ToString() : null;
-            var edition = MediaKey.EditionOf(Text("Path"), Text("Name"), Text("OriginalTitle"));
-            var key = new MediaKey(kind, Ids(row), series,
+            JsonElement? series = row.TryGetProperty("SeriesId", out var parent) &&
+                shows.TryGetValue(Guid.Parse(parent.GetString()!), out var show) ? show : null;
+            var edition = MediaKey.EditionOf(Text(row, "Path"), Text(row, "Name"), Text(row, "OriginalTitle"),
+                Text(series, "Name"), Text(series, "OriginalTitle"));
+            var key = new MediaKey(kind, Ids(row), series is { } known ? Ids(known) : null,
                 row.TryGetProperty("ParentIndexNumber", out var season) ? season.GetInt32() : null,
                 row.TryGetProperty("IndexNumber", out var episode) ? episode.GetInt32() : null, duration, edition);
             if (!key.Keys().Any()) continue;

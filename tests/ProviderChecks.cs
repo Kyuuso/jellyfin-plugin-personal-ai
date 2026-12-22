@@ -334,6 +334,24 @@ internal static class ProviderChecks
         await Send(Episode(7, "888", 3));
         check(store.Read(owner, a => a.Providers.Single()) is { Error: "Envío aplazado. Se reintentará en 15 minutos." } waiting &&
             waiting.Next < DateTimeOffset.UtcNow.AddMinutes(16), "a daily schedule also retries after 15 minutes");
+
+        // AniList answers 400 to an expired or revoked token, and also to other errors.
+        async Task<(string? Error, string? State)> Refuse(string message, string series)
+        {
+            var point = Episode(8, series, 3);
+            store.Update(owner, a =>
+            {
+                a.Providers.Single().RetryAfter = a.Providers.Single().Next = default;
+                return true;
+            });
+            fake.BadRequest = "{\"data\":null,\"errors\":[{\"message\":\"" + message + "\",\"status\":400}]}";
+            await Send(point);
+            return (store.Read(owner, a => a.Providers.Single().Error), State(point));
+        }
+        check(await Refuse("Invalid token", "889") == ("Vuelve a autorizar la cuenta.", "Retry"),
+            "an expired AniList token asks for a new authorization");
+        check(await Refuse("Validation error", "890") == ("Envío aplazado. Se reintentará en 15 minutos.", "Retry"),
+            "other AniList errors do not blame the authorization");
     }
 
     private static async Task CheckOutage(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
@@ -601,6 +619,7 @@ internal static class ProviderChecks
         public Action? OnWrite;
         public Action? OnRequest;
         public Exception? Fail;
+        public string? BadRequest;
         public int History;
         public string? Rows;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
@@ -609,6 +628,11 @@ internal static class ProviderChecks
             OnRequest?.Invoke();
             ct.ThrowIfCancellationRequested();
             if (Fail is { } failure) { Fail = null; throw failure; }
+            if (BadRequest is { } text)
+            {
+                BadRequest = null;
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(text) };
+            }
             if (DenyNext) { DenyNext = false; return new HttpResponseMessage(HttpStatusCode.Unauthorized); }
             if (RejectNext) { RejectNext = false; return new HttpResponseMessage(HttpStatusCode.TooManyRequests); }
             var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);

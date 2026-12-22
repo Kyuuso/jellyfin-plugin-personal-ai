@@ -16,8 +16,10 @@ internal static class CompatChecks
         check(last.Applied.Count == 0 && last.Baseline[applied] == -1, "last Quick Connect session leaves only a local baseline");
         var plain = new Plain();
         var films = new CompatApi(new HttpClient(plain), "https://d.test", Guid.NewGuid()).Catalog(plain.User, default).GetAwaiter().GetResult();
-        check(films.Select(f => f.Media.Edition).SequenceEqual(["extended", "director's cut", "", ""]),
+        check(films.Take(4).Select(f => f.Media.Edition).SequenceEqual(["extended", "director's cut", "", ""]),
             "a plain Jellyfin reports its edition only through the file name");
+        check(films[4].Media is { Kind: "Episode", Edition: "", Series: { } series } && series["Tvdb"] == "77",
+            "the name of a series in an episode's file is not an edition");
         check(!System.Text.Json.JsonSerializer.Serialize(films).Contains("media"), "remote paths are not kept");
         check(plain.Queries.All(q => q.Contains("excludeLocationTypes=Virtual") && !q.Contains("isVirtualItem")),
             "missing episodes are excluded with a parameter Jellyfin knows");
@@ -68,27 +70,51 @@ internal static class CompatChecks
         c.Observe([first with { Position = 0 }],false);
         check(CompatHub.SelectWrites(c,[first with { Position = 0 }],new([sent.Origin],[sent],[],null)).Jobs.Count == 0,
             "do not reapply a confirmed progress change after a remote reset");
+
+        // Up to 10.11, Jellyfin removes the watched mark as soon as a title is played again.
+        foreach (var mode in new[] { "Merge", "Future" })
+        {
+            var again = new CompatAccount { Mode = mode, Rules = new(Receive: 15) };
+            var seen = new CompatItem(id, key, 0, true, DateTimeOffset.UtcNow.AddDays(-1));
+            again.Observe([seen], true);
+            var watched = again.Points().SingleOrDefault()?.Id;
+            foreach (var position in new[] { 0L, 10000000000, 20000000000 })
+                again.Observe([seen with { Played = false, Position = position, At = DateTimeOffset.UtcNow }], false);
+            again.Observe([seen with { At = DateTimeOffset.UtcNow }], false);
+            check(watched.HasValue == (mode == "Merge") && again.Points().SingleOrDefault()?.Id == watched,
+                "playing a watched title again keeps its mark in " + mode);
+            // Removing the mark by hand also removes the date.
+            again.Observe([seen with { Played = false, At = DateTimeOffset.UnixEpoch }], false);
+            again.Observe([seen with { Played = false, Position = 10000000000, At = DateTimeOffset.UtcNow }], false);
+            check(again.Points().Single() is { Played: false, Position: 10000000000 }, "playback after removing the mark counts in " + mode);
+        }
     }
 
     private sealed class Plain : HttpMessageHandler
     {
-        internal readonly Guid User = Guid.NewGuid();
+        internal readonly Guid User = Guid.NewGuid(), Show = Guid.NewGuid();
         internal readonly List<string> Queries = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             object body;
             if (request.RequestUri!.AbsolutePath == "/Users/Me") body = new { Id = User };
+            else if (request.RequestUri.Query.Contains("includeItemTypes=Series"))
+                body = new { TotalRecordCount = 1, Items = new[] { new { Id = Show, Type = "Series", Name = "Extended Family",
+                    ProviderIds = new { Tvdb = "77" } } } };
             else
             {
                 Queries.Add(request.RequestUri.Query);
                 var paths = new[] { "/media/Film (2020)/Film - Extended.mkv", @"D:\media\Film\Film - Director's Cut.mkv", "/media/Extended Family/Film.mkv", null };
-                body = new { TotalRecordCount = paths.Length, Items = paths.Select((p, n) =>
+                object episode = new { Id = Guid.NewGuid(), Type = "Episode", Name = "Pilot", Path = "/media/Extended Family - S01E01 - Pilot.mkv",
+                    SeriesId = Show, ParentIndexNumber = 1, IndexNumber = 1, RunTimeTicks = 12000000000,
+                    UserData = new { PlaybackPositionTicks = 0, Played = false } };
+                body = new { TotalRecordCount = paths.Length + 1, Items = paths.Select((p, n) =>
                 {
                     var row = new Dictionary<string, object> { ["Id"] = Guid.NewGuid(), ["Type"] = "Movie", ["RunTimeTicks"] = 60000000000,
                         ["ProviderIds"] = new { Tmdb = (900 + n).ToString() }, ["UserData"] = new { PlaybackPositionTicks = 0, Played = false } };
                     if (p != null) row["Path"] = p;
-                    return row;
-                }).ToArray() };
+                    return (object)row;
+                }).Append(episode).ToArray() };
             }
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(body, options: new()) });
         }

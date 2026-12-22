@@ -33,7 +33,6 @@ internal sealed class CompatAccount
         var empty = new HashSet<Guid>();
         foreach (var item in items)
         {
-            if (item.Value == 0) { empty.Add(item.Id); continue; }
             if (InFlight.TryGetValue(item.Id, out var intent) && item.Media.Compatible(intent.Media) && item.Same(intent))
             {
                 next[item.Id] = new(item.Value, intent);
@@ -43,7 +42,14 @@ internal sealed class CompatAccount
             }
             var old = Seen.GetValueOrDefault(item.Id);
             if (old?.Point is { } existing && !item.Media.Compatible(existing.Media)) old = null;
-            if (old?.Value == item.Value) { next[item.Id] = old; continue; }
+            // Up to 10.11, Jellyfin removes the watched mark when a title is played again. That is not new activity.
+            // Removing the mark by hand also removes the date.
+            if (old?.Value == item.Value || (old?.Value == -1 && item.At > DateTimeOffset.UnixEpoch))
+            {
+                next[item.Id] = old;
+                continue;
+            }
+            if (item.Value == 0) { empty.Add(item.Id); continue; }
             var discovered = old == null && !Empty.Contains(item.Id);
             var now = DateTimeOffset.UtcNow;
             var dated = item.At > DateTimeOffset.UnixEpoch && item.At <= now;

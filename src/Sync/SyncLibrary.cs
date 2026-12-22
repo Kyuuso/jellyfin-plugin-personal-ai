@@ -41,7 +41,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     private BaseItem? Main(BaseItem item) => item is not Video { PrimaryVersionId: { } id } ? item
         : library.GetItemById(id) is { } main && SameCut(main, item) ? main : null;
 
-    private static string Edition(BaseItem item) => MediaKey.EditionOf(item.Path, item.Name, item.OriginalTitle);
+    private static string Edition(BaseItem item)
+    {
+        // The file of an episode usually starts with the name of its series.
+        var show = (item as Episode)?.Series;
+        return MediaKey.EditionOf(item.Path, item.Name, item.OriginalTitle, show?.Name, show?.OriginalTitle);
+    }
 
     private static bool SameCut(BaseItem a, BaseItem b) =>
         MediaKey.SameCut(Edition(a), a.RunTimeTicks ?? 0, Edition(b), b.RunTimeTicks ?? 0);

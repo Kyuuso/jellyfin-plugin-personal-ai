@@ -65,6 +65,10 @@ internal static class SeerrChecks
             var episodes = AvailableSite.Describe("C", "Series", [new("4K HDR", 2, 1, 3), new(null, 2, 3), new(null, 2, 5)]);
             check(episodes.Valid(AvailabilityQuery.From(show)) && episodes.Seasons![0].Episodes.SequenceEqual([1,2,3,5]) &&
                 !episodes.Valid(AvailabilityQuery.From(show with { Seasons = [1] })), "exact episode numbers and season filters");
+            var partly = AvailableSite.Describe("C", "Series", [new("1080p", 1, 1), new("1080p", 1, null), new("1080p", 1, 4, 3), new("1080p", 1, 2)]);
+            check(partly is { Status: "EpisodesAvailable", Seasons.Length: 1 } && partly.Seasons[0].Episodes.SequenceEqual([1, 2])
+                && AvailableSite.Describe("C", "Series", [new("1080p", 1, null)]).Status == "Unknown",
+                "a file without an episode number does not hide the others");
             check(!episodes.Valid(lookup) && !(episodes with { Qualities = ["/private/movie.mkv"] }).Valid(AvailabilityQuery.From(show))
                 && !(episodes with { Local = true }).Valid(AvailabilityQuery.From(show)), "peer cannot forge local status or expose paths");
             check(AvailableSite.Quality(3840, 1600, true) == "4K HDR" && AvailableSite.Quality(1920,1080,false) == "1080p"
@@ -165,6 +169,23 @@ internal static class SeerrChecks
                 check((await raceHub.List(owner, default))[0].Status == "SeerrDenied" && raceApi.Posts == 3,
                     "an unavailable quota check cannot turn a definitive refusal into uncertain delivery");
             }
+            var slowApi = new FakeSeerr(owner);
+            using (var slowHub = new SeerrHub(Path.Combine(root, "closed-page"), keys, "https://seerr.test/sub", "fixture", slowApi))
+            {
+                using var page = new CancellationTokenSource();
+                slowApi.OnPost = page.Cancel;
+                var sent = await slowHub.Act(send, "Send", film, () => true, page.Token);
+                check(sent is { Status: "Submitted", Item.SeerrId: 88 } && slowApi.Posts == 1, "closing the page does not cut a submission");
+                slowApi.DenyPost = true;
+                var waitingId = (await slowHub.Act(propose, "Propose", show, () => true, default)).Item!.Id;
+                using var second = new CancellationTokenSource();
+                slowApi.OnPost = second.Cancel;
+                slowApi.SeasonsLeft = 1;
+                slowApi.ConsumeSlot = true;
+                check((await slowHub.Review(owner, waitingId, true, () => true, second.Token)).Status == "QuotaExceeded" &&
+                    (await slowHub.List(owner, default)).Single(i => i.Id == waitingId).Status == "Pending",
+                    "closing the page does not lose a proposal refused for its quota");
+            }
             stub.MoviesLeft = 1;
             stub.Available = true;
             check((await Review(id)).Status == "Unavailable" && stub.Posts == 0, "recheck before approving");
@@ -221,9 +242,12 @@ internal static class SeerrChecks
         public bool WrongUser, Unlinked, Available, Timeout, NoLink;
         public bool DenyPost, ConsumeSlot, FailRecheck, QuotaUnavailable;
         public string? LastBody;
+        public Action? OnPost;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
         {
             Calls++;
+            if (req.Method == HttpMethod.Post) OnPost?.Invoke();
+            token.ThrowIfCancellationRequested();
             if (req.RequestUri!.Host != "seerr.test" || req.Headers.GetValues("X-Api-Key").Single() != "fixture")
                 throw new Exception("unexpected destination");
             var path = req.RequestUri.PathAndQuery;

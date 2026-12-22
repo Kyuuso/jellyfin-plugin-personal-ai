@@ -1003,6 +1003,14 @@ def outage(step):
         update("a", 0, True)
         sync("c", "Now")
         assert read("c")["Played"]
+        item = movies["a"][0]["Id"]
+        body = dict(ItemId=item, MediaSourceId=item, PlaySessionId="again", CanSeek=True)
+        for part, ticks in (("", 0), ("/Progress", 60000000), ("/Stopped", 60000000)):
+            call("a", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
+        call("a", "/UserItems/" + item + "/UserData", "POST", {"ItemId": item, "IsFavorite": False})
+        sync("c", "Now")
+        assert read("a")["Played"] and read("c")["Played"] and not status("c")["Conflicts"]
+        print("PASS - starting a watched film again and editing its data keep the mark everywhere", flush=True)
     elif step == "availability":
         availability_lab()
     elif step == "clear_offline":
