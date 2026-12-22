@@ -114,6 +114,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
         var result = await channel.Handle(operation, session, Request.Body,
             wire => Engine.Receive(peer, operation, wire, ct), Engine.WarnPeerFailure, ct);
         if (result.Status == 429) Response.Headers.RetryAfter = "3";
+        if (result.Status == 428) Response.Headers["X-Sync-Session"] = channel.Session.ToString("N");
         return result.Packet == null ? StatusCode(result.Status) : Content(JsonSerializer.Serialize(result.Packet), "application/json");
     }
 }

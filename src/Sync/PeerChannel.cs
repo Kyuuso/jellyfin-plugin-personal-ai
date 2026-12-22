@@ -59,7 +59,14 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
         {
             if (large && !_large.TryStart(Guid.Empty)) return (429, null);
             packet = await JsonSerializer.DeserializeAsync<PeerPacket>(body, cancellationToken: ct);
-            if (packet == null || (wire = Accept(operation, session, packet)) == null) return (401, null);
+            if (packet == null) return (401, null);
+            if ((wire = Accept(operation, session, packet)) == null)
+            {
+                if (session == Session) return (401, null);
+                // The session changed while the body arrived. Nothing has run yet, so the other server can send it again.
+                if (large) _large.Refund(Guid.Empty);
+                return (428, null);
+            }
             if (large) _large.Refund(Guid.Empty);
         }
         catch (JsonException) { return (400, null); }

@@ -837,6 +837,16 @@ internal static class SyncChecks
             check(invalid.Status == 401 && invalid.Packet == null, "unauthenticated packets never reach the handler");
         }
         using var unread = new MemoryStream("{"u8.ToArray());
+        var time = new TestClock();
+        var rotating = new PeerChannel("B", peer, time);
+        for (var turn = 0; turn < 6; turn++)
+        {
+            var old = rotating.Session;
+            var late = Body(sender.Request("Plan", old, wire));
+            time.Now += 300;
+            check((await rotating.Handle("Plan", old, late, Ok, warnings.Add, default)).Status == 428 && rotating.Session != old,
+                "a request that arrives while the session changes can be sent again");
+        }
         check((await target.Handle("Activate", session, unread, Ok, warnings.Add, default)).Status == 429 && unread.Position == 0,
             "shared peer budget blocks before reading JSON");
         check((await target.Handle("Read", session, Body(sender.Request("Read", session, wire)), Ok, warnings.Add, default)).Status == 200,
