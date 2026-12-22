@@ -972,10 +972,14 @@ def versions_lab():
     call("c", "/UserPlayedItems/" + copy, "DELETE")
     sync("c", "Now")
 
-    def scan(done):
+    def manage(path, method="POST", body=None):
+        """Signing in again ends the earlier session of the administrator."""
         use("c")
         token = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
-        api("/Library/Refresh", "POST", token=token)
+        api(path, method, body, token=token)
+
+    def scan(done):
+        manage("/Library/Refresh")
         for _ in range(60):
             found = [m["Id"] for m in call("c", "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
                      if m.get("ProviderIds", {}).get("Tmdb") == "87001" and m.get("RunTimeTicks")]
@@ -1026,6 +1030,65 @@ def versions_lab():
     print("PASS - an imported mark is still not activity when the file is replaced", flush=True)
     reset()
     forget()
+    # Another version of the film, not identified and in a library of its own.
+    twin = Path("/private/Unidentified (2026)")
+    twin.mkdir()
+    shutil.copy(file, twin / "Unidentified (2026).mp4")
+    manage("/Library/VirtualFolders?" + urllib.parse.urlencode(dict(name="Private", collectionType="movies", refreshLibrary="true", paths="/editions")),
+        body={"LibraryOptions": {"EnableInternetProviders": False, "EnableRealtimeMonitor": False, "TypeOptions": []}})
+    versions = [copy]
+    try:
+        for _ in range(60):
+            other = [m["Id"] for m in call("c", "/Items?recursive=true&includeItemTypes=Movie")["Items"] if m["Name"].startswith("Unidentified") and m.get("RunTimeTicks")]
+            if other:
+                break
+            time.sleep(1)
+        versions += other
+        assert len(versions) == 2, versions
+        manage("/Videos/MergeVersions?ids=" + ",".join(versions))
+        ids = {f["Name"]: f["Id"] for f in status("c")["Folders"]}
+        for version in versions:
+            for excluded in ([ids["Local" if version == copy else "Private"]], []):
+                reset()
+                forget()
+                for item in versions:
+                    call("c", "/UserPlayedItems/" + item, "DELETE")
+                sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+                sync("c", "Rules", Id=status("c")["Links"][0]["Id"],
+                     Rules=dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=excluded, Services=0))
+                call("c", "/UserPlayedItems/" + version, "POST", {})
+                for site in "acac":
+                    sync(site, "Now")
+                assert progress("a", main)[1] == (not excluded), (version == copy, excluded, progress("a", main))
+    finally:
+        for item in versions:
+            manage("/Videos/" + item + "/AlternateSources", "DELETE")
+        manage("/Library/VirtualFolders?name=Private&refreshLibrary=true", "DELETE")
+        shutil.rmtree(twin)
+        scan(lambda found: found == [copy])
+    print("PASS - a version in an excluded library is not shared through the main one", flush=True)
+    reset()
+    forget()
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    sync("a", "Confirm", Id=preview("b", "a", "Future")["Id"])
+    seek("a", main, 9000000000)
+    seek("c", copy, 12000000000)
+    sync("a", "Now")
+    assert len(status("a")["Conflicts"]) == 1, status("a")["Conflicts"]
+    lost = Path("/faults/c/AI/Sync/Peer/Read")
+    lost.parent.mkdir(parents=True, exist_ok=True)
+    lost.touch()
+    try:
+        for _ in range(2):
+            sync("a", "Now")
+            assert status("a")["Offline"] == ["C"] and len(status("a")["Conflicts"]) == 1, (status("a")["Offline"], status("a")["Conflicts"])
+            link = next(l for l in status("a")["Links"] if l["Peer"] == "B")
+            sync("a", "Rules", Id=link["Id"], Rules=dict(Send=1, Receive=15, Relay=True, Forward=True, Exclude=[], Services=0))
+    finally:
+        lost.unlink()
+    print("PASS - changing a permission does not close what an offline server asks", flush=True)
+    reset()
+    forget()
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
     # Only another copy of the film is left. Jellyfin gives it the same state.
     second = file.parent.with_name("Copy " + file.parent.name)
@@ -1046,13 +1109,16 @@ def versions_lab():
         seek("a", main, 9000000000)
         for site in "ca":
             sync(site, "Now")
-        assert not status("c")["Conflicts"] and progress("c", left) == (9000000000, False), (status("c")["Conflicts"], progress("c", left))
+        # Jellyfin may still read this copy as never played. Otherwise it is watched here, and only the user removes that mark.
+        asked = status("c")["Conflicts"]
+        assert all(q["Item"] == left and (q["Local"] or {}).get("Played") for q in asked), asked
+        assert progress("c", left) == ((0, True) if asked else (9000000000, False)), (asked, progress("c", left))
     finally:
         if aside.exists():
             aside.rename(file.parent)
         shutil.rmtree(second)
         scan(lambda found: found == [copy])
-    print("PASS - the only copy left of a film goes on without asking", flush=True)
+    print("PASS - the only copy left of a film only asks about its watched mark", flush=True)
     reset()
     forget()
     use("a")

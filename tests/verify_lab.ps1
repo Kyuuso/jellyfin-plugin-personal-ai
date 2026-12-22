@@ -12,7 +12,11 @@ foreach ($net in @('a','b','c','d','control','controlc','wan')) {
 }
 function Invoke-LabPhase([string]$Phase) {
     docker compose -f $compose exec -T tester python -I tests/lab_services.py $Phase
-    if ($LASTEXITCODE -ne 0) { throw "Failed phase $Phase" }
+    if ($LASTEXITCODE -eq 0) { return }
+    # The test only sees an HTTP status. These say what the gateways and the servers saw.
+    docker compose -f $compose logs --no-color --timestamps --since 2m gw-a gw-b gw-c gw-d jf-a jf-b jf-c 2>&1 |
+        Select-String '\[error\]|\[ERR\]|\[FTL\]|Personal Sync' | Select-Object -Last 30 | Out-Host
+    throw "Failed phase $Phase"
 }
 function Restart-LabB {
     docker compose -f $compose restart jf-b

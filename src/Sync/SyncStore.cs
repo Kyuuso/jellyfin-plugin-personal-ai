@@ -308,10 +308,11 @@ internal sealed class SyncStore
     {
         Update(owner, account =>
         {
+            var closed = account.Links.Find(l => l.Id == link)?.Other;
             account.Links.RemoveAll(l => l.Id == link);
             account.PolicyRevision++;
             account.Pending = [];
-            account.Conflicts.Clear();
+            account.Reconsider(p => p.Origin != closed);
             account.Offline = [];
             account.ForgetRemote();
             if (account.Links.Count == 0 && account.Jellyfin.Count == 0 && account.Providers.Count == 0)

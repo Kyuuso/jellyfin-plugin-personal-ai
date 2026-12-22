@@ -279,6 +279,7 @@ internal static class SyncChecks
         Relabelled(check, movie);
         Handovers(check, movie);
         Kept(check, movie);
+        Reconsidered(check, movie);
         Renamed(check, movie);
         Administered(check);
         AccountHistory(check, movie);
@@ -612,6 +613,35 @@ internal static class SyncChecks
         check(!remote.Points().Single().Dominates(stopped), "a server without the plugin that is still behind keeps the question");
         remote.Observe([new(item, movie, 24300000000, false, now)], false, asked);
         check(remote.Points().Single() is var more && more.Dominates(stopped) && more.Dominates(away), "it also continues what another server stopped");
+    }
+
+    // A server that does not answer cannot repeat its option, so changing a permission must not forget it.
+    private static void Reconsidered(Action<bool, string> check, MediaKey movie)
+    {
+        var (item, other, now) = (Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow);
+        var (b, c) = (Guid.NewGuid(), Guid.NewGuid());
+        ProgressPoint At(Guid node, long position) => ProgressPoint.New(node, 1, movie, position, false, now, []);
+        SyncLink Link(string name, Guid node) => new(Guid.NewGuid(), name, "t", node, now, []);
+        SyncAccount Asked()
+        {
+            var a = new SyncAccount { Links = [Link("B", b), Link("C", c)] };
+            a.Local[item] = At(a.Node, 24000000000);
+            a.Conflicts = [new(item, "Film", [a.Local[item], At(c, 30000000000)]), new(other, "Other", [At(b, 9000000000), At(c, 12000000000)])];
+            return a;
+        }
+        var account = Asked();
+        account.Reconsider(p => p.Origin != b);
+        check(account.Conflicts.Count == 2 && account.Conflicts[1].Options.Single().Origin == c
+            && account.Recall(new([b], [], [new("C")])).Points.Count(p => p.Origin == c) == 2, "changing one link does not close what another server still asks");
+        account.Reconsider(p => p.Origin != c);
+        check(account.Conflicts.Count == 0, "what no server may ask any more is closed");
+        account = Asked();
+        account.Links.RemoveAt(1);
+        account.Reconsider(p => p.Origin != c);
+        check(account.Conflicts.Count == 1 && account.Conflicts[0].Options.Single().Origin == b, "a closed link takes its options with it");
+        account.Links.Clear();
+        account.Reconsider(_ => true);
+        check(account.Conflicts.Count == 0, "nothing is asked without links");
     }
 
     // What the user kept on this server is private until they choose it for the others.

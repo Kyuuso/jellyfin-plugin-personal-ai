@@ -206,7 +206,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
                 old.Next = default;
                 if (old.LastSync == null) old.Since = DateTimeOffset.UtcNow;
             }
-            a.Pending = []; a.Conflicts.Clear(); a.Drafts.Clear(); a.Invites.Clear();
+            a.Reconsider(p => p.Origin != old.Node || (rules != null && (p.Category & rules.Receive) != 0));
+            a.Pending = []; a.Drafts.Clear(); a.Invites.Clear();
             a.PolicyRevision++;
             return old;
         });

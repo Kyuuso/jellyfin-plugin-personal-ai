@@ -196,14 +196,19 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
         var ids = Known(frame.Points.Select(p => p.Media).ToArray());
         if (ids.Length == 0) return frame;
+        // What is played in any version of a title is recorded under the main one, which may be in another library.
+        using (var db = database.CreateDbContext())
+            ids = ids.Union(db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(ids.Select(i => (Guid?)i).ToArray(), e => e.PrimaryVersionId)
+                .Select(e => e.Id).ToArray()).ToArray();
         // Without the user's own filter, since an excluded library stays excluded when its owner stops seeing it.
         var blocked = library.GetItemList(new InternalItemsQuery
             {
-                ItemIds = ids, IsVirtualItem = false, EnableTotalRecordCount = false,
+                ItemIds = ids, IsVirtualItem = false, EnableTotalRecordCount = false, IncludeOwnedItems = true,
                 IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
             })
             .Where(item => Excluded(item, excluded))
-            .Select(Identify).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
+            .SelectMany(item => item is Video { PrimaryVersionId: { } main } ? new[] { item, library.GetItemById(main) } : [item])
+            .OfType<BaseItem>().Select(Identify).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
         return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
     }
 

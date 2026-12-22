@@ -130,18 +130,24 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         && frame.Points.All(p => p != null && p.Valid() && frame.Nodes.Contains(p.Origin)
             && (frame.Revisions == null || p.Sequence <= frame.Revisions.GetValueOrDefault(p.Origin))));
 
-    internal void Configure(Guid owner, Guid link, LinkRules rules) => store.Update(owner, a =>
+    internal void Configure(User user, Guid link, LinkRules rules)
     {
-        var i = a.Links.FindIndex(l => l.Id == link);
-        if (i < 0 || !rules.Valid()) throw new InvalidOperationException("Unknown link");
-        a.Links[i] = a.Links[i] with { Rules = rules };
-        a.PolicyRevision++;
-        a.Pending = [];
-        a.Conflicts.Clear();
-        a.Drafts.Clear();
-        a.Invites.Clear();
-        return true;
-    });
+        var asked = store.Read(user.Id, a => a.Links.Find(l => l.Id == link)?.Other is { } other
+            ? a.Conflicts.SelectMany(c => c.Options).Where(p => p.Origin == other).ToArray() : []);
+        var refused = asked.Select(p => p.Id).Except(In(user, rules, new([], asked, [])).Points.Select(p => p.Id)).ToHashSet();
+        store.Update(user.Id, a =>
+        {
+            var i = a.Links.FindIndex(l => l.Id == link);
+            if (i < 0 || !rules.Valid()) throw new InvalidOperationException("Unknown link");
+            a.Links[i] = a.Links[i] with { Rules = rules };
+            a.PolicyRevision++;
+            a.Pending = [];
+            a.Reconsider(p => !refused.Contains(p.Id));
+            a.Drafts.Clear();
+            a.Invites.Clear();
+            return true;
+        });
+    }
 
     private SyncFrame Out(User user, LinkRules rules, Guid node, SyncFrame frame, int wanted = 15, int services = 0, bool clears = false) =>
         catalog.Restrict(user, rules, rules.Outbound(frame, node, wanted, services, clears));

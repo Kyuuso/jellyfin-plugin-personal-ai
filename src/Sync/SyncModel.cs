@@ -298,6 +298,12 @@ internal sealed record SyncAccount
             .DistinctBy(p => p.Id).ToArray()
     };
 
+    // After a change in the permissions or the links, only closes what no server may ask any more. One that does not
+    // answer could not ask it again, and the title would look decided until it returns.
+    internal void Reconsider(Func<ProgressPoint, bool> allowed) => Conflicts = Links.Count == 0 && Jellyfin.Count == 0 ? []
+        : [.. Conflicts.Select(c => c with { Options = [.. c.Options.Where(p => p.Origin == Node || allowed(p))] })
+            .Where(c => c.Options.Any(p => p.Origin != Node))];
+
     // Records a change made on this server. Returns whether the account changed.
     internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change)
     {

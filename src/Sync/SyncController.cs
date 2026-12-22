@@ -72,7 +72,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
                     return Ok(await Engine.Review(user, request.Id.Value, ct));
                 case "Rules" when request.Id.HasValue && request.Rules != null:
                     var saved = Engine.Store.Read(id, a => a.Links.Find(l => l.Id == request.Id)?.Policy);
-                    Engine.Configure(id, request.Id.Value,
+                    Engine.Configure(user, request.Id.Value,
                         rules.Remember(saved) with { Exclude = LinkRules.Keep(saved?.Exclude, rules.Exclude, Engine.Catalog.Folders(user).Keys) });
                     return NoContent();
                 case "Confirm" when request.Id.HasValue:
