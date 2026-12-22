@@ -182,6 +182,7 @@ internal static class SyncChecks
         check(begun.Restart(film) && begun.IsRestarted(film) && !begun.Restart(film), "a restart is recorded once");
         begun.Applied[film] = later;
         check(!begun.IsRestarted(film), "a later event ends the restart");
+        UnknownEdits(check, movie);
         AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
@@ -433,6 +434,17 @@ internal static class SyncChecks
         finally { directory.Delete(recursive: true); }
     }
 
+    private static void UnknownEdits(Action<bool, string> check, MediaKey movie)
+    {
+        foreach (var (date, shared) in new (DateTimeOffset?, bool)[] { (DateTimeOffset.UtcNow.AddYears(-3), false),
+            (DateTimeOffset.UtcNow.AddMinutes(-5), true), (null, true) })
+        {
+            var account = new SyncAccount();
+            account.Observe(Guid.NewGuid(), movie, new(true, 0, date), LocalChange.Edit);
+            check(account.Local.Count == (shared ? 1 : 0), "an edit of an unknown title is activity unless it was played long ago");
+        }
+    }
+
     // Random sequences of what can happen to one title. Each step states what the account must know afterwards.
     private static void AccountHistory(Action<bool, string> check, MediaKey movie)
     {
@@ -446,7 +458,7 @@ internal static class SyncChecks
             var peer = Guid.NewGuid();
             var peerCount = 0;
             var log = new List<string> { "start " + state };
-            LocalPlayback Now() => new(state == -1, Math.Max(state, 0), DateTimeOffset.UtcNow.AddDays(-1));
+            LocalPlayback Now() => new(state == -1, Math.Max(state, 0), DateTimeOffset.UtcNow.AddDays(-2));
             ProgressPoint? Known() => account.Applied.GetValueOrDefault(item) ?? account.Local.GetValueOrDefault(item);
             void Expect(bool ok, string rule) { if (!ok) failures.TryAdd(rule, string.Join(", ", log)); }
             // A title that appears after linking may bring an old state that the account does not know.
@@ -459,8 +471,6 @@ internal static class SyncChecks
                 before = state;
                 var (known, revision) = (Known(), account.Revision);
                 var action = random.Next(8);
-                // Without a previous notice, an edit of an unknown title cannot be told apart from new progress.
-                if (late && action == 0) continue;
                 if (action is 1 or 2 or 3)
                 {
                     account.Observe(item, movie, Now(), LocalChange.Start);

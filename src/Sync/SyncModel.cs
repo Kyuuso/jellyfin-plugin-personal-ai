@@ -278,10 +278,12 @@ internal sealed record SyncAccount
     // Records a change made on this server. Returns whether the account changed.
     internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change)
     {
+        var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
+        var known = settled || Known(item) != null;
+        // Nothing is known about a title played long ago, so this edit changed something else, such as its rating.
+        if (change == LocalChange.Edit && !known && state.At < DateTimeOffset.UtcNow.AddDays(-1)) change = LocalChange.Start;
         if (change is LocalChange.Start or LocalChange.Import)
         {
-            var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
-            var known = settled || Known(item) != null;
             if (!settled) last = Known(item)?.Value ?? 0;
             if (media == null || last == state.Value || (known && change == LocalChange.Start)) return false;
             // A title that appeared after linking can bring an old state. Keep it before this playback changes it.

@@ -186,11 +186,14 @@ def sync(site, action, expect=(200, 204), **params):
             time.sleep(1)
 
 
-def update(site, position, played=False):
+OLD = "2026-01-03T00:00:00Z"
+
+
+def update(site, position, played=False, date=None):
     item = movies[site][0]["Id"]
     call(site, "/UserItems/" + item + "/UserData", "POST", {
         "ItemId": item, "PlaybackPositionTicks": position, "Played": played,
-        "PlayCount": 1 if played else 0, "LastPlayedDate": "2026-01-03T00:00:00Z"})
+        "PlayCount": 1 if played else 0, "LastPlayedDate": date or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 
 
 def read(site):
@@ -457,8 +460,8 @@ def run():
         assert sorted(o["Position"] for o in choice["Options"]) == offered, (site, choice)
     print("PASS - a server never offers a choice that would remove its watched mark", flush=True)
     reset()
-    update("a", 18000000000)
-    update("c", 30000000000)
+    update("a", 18000000000, date=OLD)
+    update("c", 30000000000, date=OLD)
     sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
     sync("a", "Now")
     choice, = status("a")["Conflicts"]
@@ -470,8 +473,8 @@ def run():
     assert read("c")["LastPlayedDate"].startswith("2026-01-03"), read("c")
     print("PASS - a decision about merged history reaches the other server", flush=True)
     reset()
-    update("a", 18000000000)
-    update("c", 30000000000)
+    update("a", 18000000000, date=OLD)
+    update("c", 30000000000, date=OLD)
     sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
     sync("a", "Now")
     choice, = status("a")["Conflicts"]
@@ -794,7 +797,7 @@ def versions_lab():
     account = next(u for u in api("/Users", token=admin) if u["Name"] == "Testa")
     mine, theirs = movies["a"][0]["Id"], movies["c"][0]["Id"]
     call("c", "/UserPlayedItems/" + theirs, "DELETE")
-    update("a", 0, True)
+    update("a", 0, True, date=OLD)
     use("a")
     api("/Users/" + account["Id"] + "/Policy", "POST", dict(account["Policy"], EnableAllFolders=False, EnabledFolders=[]), token=admin)
     try:
@@ -802,6 +805,10 @@ def versions_lab():
     finally:
         use("a")
         api("/Users/" + account["Id"] + "/Policy", "POST", account["Policy"], token=admin)
+    call("a", "/UserItems/" + mine + "/UserData", "POST", {"ItemId": mine, "Rating": 6})
+    sync("c", "Now")
+    assert read("a")["Played"] and not read("c")["Played"], (read("a"), read("c"))
+    print("PASS - rating a title that was watched before it became visible is not a new view", flush=True)
     body = dict(ItemId=mine, MediaSourceId=mine, PlaySessionId="late", CanSeek=True)
     for part, ticks in (("", 0), ("/Progress", 60000000), ("/Stopped", 60000000)):
         call("a", "/Sessions/Playing" + part, "POST", dict(body, PositionTicks=ticks))
@@ -961,7 +968,7 @@ def plain_lab():
     sync("b","Confirm",Id=ab["Id"])
     sync("a","Now")
     assert read("a")["PlaybackPositionTicks"] == 0
-    update("d",17000000000)
+    update("d",17000000000,date=OLD)
     settings(0,15)
     use("a")
     admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin",Pw=password),auth=fixture["client"])["AccessToken"]

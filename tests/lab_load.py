@@ -140,12 +140,12 @@ def run(count):
         return {key: (data["Played"], data["PlaybackPositionTicks"], data["PlayCount"])
                 for key, row in items.items() for data in [row["UserData"]]}
 
-    def write(i, played):
+    def write(i, played, now=False):
         item = source[tmdb(i)]["Id"]
         ticks = 0 if played else (600 + i * 37 % 4200) * 10_000_000
         call("a", "/UserItems/" + item + "/UserData", "POST", dict(
             ItemId=item, PlaybackPositionTicks=ticks, Played=played, PlayCount=int(played),
-            LastPlayedDate=f"2026-01-{i % 28 + 1:02d}T12:00:00Z"))
+            LastPlayedDate=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) if now else f"2026-01-{i % 28 + 1:02d}T12:00:00Z"))
         return played, ticks, 0  # Replication must preserve C's play counts.
 
     def verify(site, expected):
@@ -181,7 +181,7 @@ def run(count):
     with timed("watched_only", events=16):
         for i in range(1, 32, 2):
             played = i % 4 == 1
-            (expected if played else held)[tmdb(i)] = write(i, played)
+            (expected if played else held)[tmdb(i)] = write(i, played, now=True)
         sync("c", "Now")
     verify("c", expected)
     sync("c", "Rules", Id=bc, Rules={"Receive": 15})

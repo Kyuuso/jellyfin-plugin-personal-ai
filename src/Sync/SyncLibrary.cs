@@ -321,7 +321,6 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame)
     {
         var plan = Inspect(user, snapshot, frame, preview: false);
-        var latest = data.GetUserDataBatch(plan.Writes.Select(w => w.Item).ToArray(), user);
         if (Owner(user.Id) == null) throw new InvalidOperationException("Changed");
         return store.Update(user.Id, account =>
         {
@@ -329,7 +328,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             ProviderFlow.Observe(account, frame.Revisions);
             foreach (var (item, point, before) in plan.Writes)
             {
-                if (!latest.TryGetValue(item.Id, out var state) || Playback(state) != before ||
+                // The user can rate or play a title while the previous ones are written. Read each one just before its turn.
+                if (!data.GetUserDataBatch([item], user).TryGetValue(item.Id, out var state) || Playback(state) != before ||
                     !Write(user, item, point, state))
                 {
                     plan.Pending.Add(point);
@@ -356,18 +356,17 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             .FirstOrDefault(c => c.Item == item && c.Version == version);
         if (conflict == null || library.GetItemById(item) is not { } title || !title.IsVisibleStandalone(user)
             || Describe(title) is not { } media || Playing(user.Id, item)) return false;
-        var own = data.GetUserDataBatch([title], user);
-        var state = own[item];
-        if (conflict.Local != null && Playback(Shown(user, snapshot, [title], own)[item]) != conflict.Local) return false;
         return store.Update(user.Id, account =>
         {
+            var own = data.GetUserDataBatch([title], user);
+            if (conflict.Local != null && Playback(Shown(user, snapshot, [title], own)[item]) != conflict.Local) return false;
             if (choice == Guid.Empty && conflict.Local != null)
             {
                 account.KeepLocal(conflict, media);
                 return true;
             }
             var chosen = conflict.Options.FirstOrDefault(p => p.Id == choice);
-            if (chosen == null || !media.Compatible(chosen.Media) || !Write(user, title, chosen, state)) return false;
+            if (chosen == null || !media.Compatible(chosen.Media) || !Write(user, title, chosen, own[item])) return false;
             account.ObserveClocks(conflict.Options);
             account.Local[item] = ProgressPoint.Decide(account.Node, ++account.Revision, chosen, conflict.Options);
             account.Imported.Remove(item);
