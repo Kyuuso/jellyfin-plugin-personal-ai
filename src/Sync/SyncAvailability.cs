@@ -30,7 +30,8 @@ internal sealed partial class SyncEngine
             return new(Error: "Unavailable");
         var local = incoming == null;
         var name = Store.Config.Enabled ? Store.Config.Name : "Local";
-        var relay = Store.Config.Enabled && Catalog.Owner(user.Id) != null && (local || incoming!.Policy.Relay);
+        var asks = Store.Config.Enabled && (local || incoming!.Policy.Relay);
+        var relay = asks && Catalog.Owner(user.Id) != null;
         var links = account.Links.Where(l => relay && l.Policy.CanAsk(query.Mask)).ToArray();
         var walk = new SyncWalk(account.Node, visited, links.Select(l => l.Other), budget);
         var sites = new List<AvailableSite>();
@@ -40,6 +41,11 @@ internal sealed partial class SyncEngine
 
         // The links of this account are in a file that could not be read. Nobody has asked the other servers.
         if (local && Store.Unavailable(user.Id)) sites.Add(new(name + " (vínculos)", "Unknown"));
+
+        // This account may not use its links now, for example without remote access. Nobody has asked them either.
+        if (local && asks && !relay)
+            sites.AddRange(account.Links.Where(l => l.Policy.CanAsk(query.Mask)).Select(l => l.Peer)
+                .Concat(account.Jellyfin.Where(c => c.Rules.CanAsk(query.Mask)).Select(c => c.Server)).Select(s => new AvailableSite(s, "Unknown")));
 
         foreach (var link in links.Where(l => walk.Targets.Contains(l.Other)))
         {
@@ -74,7 +80,7 @@ internal sealed partial class SyncEngine
         ct.ThrowIfCancellationRequested();
         return Current() ? new(Seen: walk.Reached, Sites: sites.ToArray()) : new(Error: "Changed");
 
-        bool Current() => (account.Links.Count == 0 && account.Jellyfin.Count == 0 && local) ||
+        bool Current() => (local && (!relay || (account.Links.Count == 0 && account.Jellyfin.Count == 0))) ||
             (Catalog.Owner(user.Id) != null && Store.Read(user.Id, a => a.Node == account.Node &&
                 a.PolicyRevision == account.PolicyRevision && a.Links.Select(l => l.Id).SequenceEqual(account.Links.Select(l => l.Id))));
     }

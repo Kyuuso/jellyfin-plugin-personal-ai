@@ -251,6 +251,9 @@ internal sealed record SyncAccount
         Revision = ProgressPoint.Advance(Revision, seen);
         return Revision != before;
     }
+    // An empty title without known events has left behind its state from before the link or from an import.
+    internal bool Forget(Guid item) => !Applied.ContainsKey(item) && !Local.ContainsKey(item)
+        && (Baseline.Remove(item) | Imported.Remove(item));
     // Playback stopped at the start empties a title without clearing its known progress.
     internal bool Restart(Guid item)
     {

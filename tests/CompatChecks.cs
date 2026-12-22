@@ -110,6 +110,20 @@ internal static class CompatChecks
             Push(replay, halfway with { Position = 0 }, ProgressPoint.New(here, 1, key, 6000000000, false, DateTimeOffset.UtcNow, [])) == (0, 1),
             "a replay at its start accepts only progress that knows its watched mark");
 
+        // Both sides had watched it. Removing the mark there is a decision of that server.
+        var third = ProgressPoint.New(Guid.NewGuid(), 1, key, 0, true, DateTimeOffset.UtcNow, []);
+        foreach (var state in new[] { done, halfway })
+        {
+            var agreed = CompatHub.SelectWrites(replay, [state], new([here], [also], [], null)).Agreed;
+            check(agreed.SequenceEqual([(id, also.Id)]), "an event already true on the other server is recorded as delivered");
+        }
+        replay.Delivered[id] = also.Id;
+        var unmarked = done with { Played = false, At = DateTimeOffset.UnixEpoch };
+        replay.Observe([unmarked], false);
+        check(Push(replay, unmarked, also) == (0, 0) &&
+            CompatHub.SelectWrites(replay, [unmarked], new([here], [third, also], [], null)).Jobs.Count == 0 &&
+            Push(replay, unmarked, newer) == (1, 0), "a mark removed on a plain Jellyfin does not come back without new activity");
+
         // Starting again from the beginning continues the known history.
         var restarted = new CompatAccount { Mode = "Merge", Rules = new() };
         var known = ProgressPoint.New(here, 1, key, 18000000000, false, DateTimeOffset.UtcNow, []);

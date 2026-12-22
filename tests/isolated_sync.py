@@ -84,6 +84,21 @@ def availability_lab():
         assert rows["C"]["Status"] == "Available" and rows["C"]["Qualities"] == ["SD"], result
         assert rows["B"]["Status"] == rows["A"]["Status"] == "NotFound" and rows["A"]["Local"]
         assert not any(term in str(result) for term in ("/media/", "UserId", "Token", "Playback", "Agent", "86753"))
+        use("a")
+        admin = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
+        account = next(u for u in api("/Users", token=admin) if u["Name"] == "Testa")
+        for remote in (False, True):
+            use("a")
+            api("/Users/" + account["Id"] + "/Policy", "POST", dict(account["Policy"], EnableRemoteAccess=remote), token=admin)
+            try:
+                result = lookup("Availability", movie)
+            finally:
+                use("a")
+                api("/Users/" + account["Id"] + "/Policy", "POST", account["Policy"], token=admin)
+            rows = sites(result)
+            assert rows["B"]["Status"] == ("NotFound" if remote else "Unknown") and rows["A"]["Status"] == "NotFound", result
+            assert result["Status"] == ("AvailableElsewhere" if remote else "AvailabilityUnknown"), result
+        print("PASS - an account limited to the local network can still ask, without its linked servers", flush=True)
         with agent("b2",Availability=True) as other:
             assert set(sites(other("Availability",movie))) == {"B"}
         rules("b","a",Relay=False)
@@ -348,6 +363,23 @@ def run():
     sync("c", "Now")
     assert read("c")["PlaybackPositionTicks"] == 0, "rating-only update must not reissue pre-link progress"
     print("PASS - no replay of older activity on a preference-only change", flush=True)
+    reset()
+    update("a", 0, True)
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    call("a", "/UserPlayedItems/" + item, "DELETE")
+    call("a", "/UserPlayedItems/" + item, "POST", {})
+    sync("c", "Now")
+    assert read("c")["Played"], "a new mark is activity even if the film was already watched before linking"
+    print("PASS - a film watched before linking can be marked again", flush=True)
+    for scope in ("Future", "Merge"):
+        reset()
+        sync("b", "Confirm", Id=preview("a", "b", scope)["Id"])
+        batch = call("a", "/AI/Letterboxd/Import", "POST", {"Items":[{"Title":"Synthetic","Year":2026}],"Watched":True})
+        call("a", "/AI/Imports/" + batch["Id"] + "/Confirm", "POST", {})
+        assert read("a")["Played"]
+        sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+        assert read("c")["Played"], scope
+    print("PASS - merged history includes what was imported after the first link", flush=True)
     reset()
     update("c", 0, True)
     pair = preview("a", "c", "Future")
@@ -868,6 +900,16 @@ def plain_lab():
     update("d",24300000000)
     sync("b","Now")
     assert status("b")["Jellyfin"]["Links"][0]["Received"] == 1
+    assert sync("b","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
+    reset()
+    for site in "ad": update(site,0,True)
+    sync("b","Confirm",Id=preview("a","b","Merge")["Id"])
+    session = connect("Merge")
+    settings(15,15)
+    call("d","/UserPlayedItems/"+item,"DELETE")
+    for _ in range(2): sync("b","Now")
+    assert not read("d")["Played"] and read("a")["Played"], (read("d"), read("a"))
+    print("PASS - a mark removed on D does not come back from another server", flush=True)
     assert sync("b","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
     reset()
     print("PASS - stock Jellyfin D, Quick Connect, opt-in, D ↔ empty B ↔ A, account isolation, permissions, logout and Future")

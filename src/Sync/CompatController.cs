@@ -30,6 +30,7 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
                     if ((rules.Exclude ?? []).Except(folders).Any()) return BadRequest();
                     rules = rules with { Exclude = LinkRules.Keep(engine.Store.Read(id, a => a.Jellyfin
                         .Find(c => c.Server == request.Server && c.Node == request.Session)?.Rules.Exclude), rules.Exclude, folders) };
+                    if (!rules.Valid()) return BadRequest();
                     if (operation == "Preview")
                     {
                         var counts = await engine.PreviewCompat(user,request.Server,request.Session,rules,ct);

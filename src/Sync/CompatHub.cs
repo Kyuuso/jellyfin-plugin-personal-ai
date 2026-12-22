@@ -252,10 +252,11 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     internal async Task<CompatItem[]> ReadCatalog(Guid owner, CompatAccount c, CancellationToken ct) =>
         await Client(owner,c).Catalog(c.User,ct);
 
-    internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous) SelectWrites(
+    internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous, List<(Guid, Guid)> Agreed) SelectWrites(
         CompatAccount c, CompatItem[] items, SyncFrame frame)
     {
         var jobs = new List<(CompatItem,ProgressPoint)>();
+        var agreed = new List<(Guid, Guid)>();
         var index = items.SelectMany(i => i.Media.Keys().Select(k => (k,i))).ToLookup(e => e.k, e => e.i);
         var groups = new Dictionary<Guid, List<ProgressPoint>>();
         var byId = items.ToDictionary(i => i.Id);
@@ -271,24 +272,27 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         foreach (var (id, group) in groups)
         {
             var item = byId[id];
-            if (ProgressPoint.Agreed(ProgressPoint.Heads(group)) is not { } p) { conflicts++; continue; }
-            if (item.Same(p) || c.Delivered.GetValueOrDefault(id) == p.Id) continue;
+            var heads = ProgressPoint.Heads(group);
+            if (ProgressPoint.Agreed(heads) is not { } p) { conflicts++; continue; }
+            // Removing the mark there later must not bring back an event that was already true there.
+            if (item.Same(p)) { agreed.Add((id, p.Id)); continue; }
+            if (c.Delivered.TryGetValue(id, out var delivered) && heads.Any(h => h.Id == delivered)) continue;
             var known = c.Seen.GetValueOrDefault(id);
             // The title is being watched again there. Its mark still counts and its new progress is only its own.
             var replay = known?.Value == -1 && !item.Played;
-            if (replay && p.Played) continue;
+            if (replay && p.Played) { agreed.Add((id, p.Id)); continue; }
             if (item.Played || (item.Value != 0 && replay) ||
                 ((item.Value != 0 || replay) && (known?.Point == null || !p.Dominates(known.Point))))
             { conflicts++; continue; }
             jobs.Add((item,p));
         }
-        return (jobs, conflicts, missing, ambiguous);
+        return (jobs, conflicts, missing, ambiguous, agreed);
     }
 
     private async Task Push(Guid owner, CompatAccount c, SyncAccount account, CompatItem[] items, SyncFrame frame, CancellationToken ct)
     {
         var client = Client(owner,c);
-        var (jobs, conflicts, _, ambiguous) = SelectWrites(c,items,frame);
+        var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c,items,frame);
         foreach (var (item,p) in jobs.Take(100))
         {
             var id = item.Id;
@@ -308,6 +312,11 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
                 return ++active.Sent;
             });
         }
-        store.Update(owner, a => a.Jellyfin.Single(s => s.Node == c.Node).Conflicts = conflicts + ambiguous);
+        store.Update(owner, a =>
+        {
+            var active = a.Jellyfin.Single(s => s.Node == c.Node);
+            foreach (var (id, point) in agreed) active.Delivered[id] = point;
+            return active.Conflicts = conflicts + ambiguous;
+        });
     }
 }

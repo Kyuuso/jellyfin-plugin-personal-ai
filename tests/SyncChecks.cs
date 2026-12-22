@@ -111,6 +111,12 @@ internal static class SyncChecks
         check(LinkRules.Keep(saved, [added, saved[2]], [added, saved[1], saved[2]]).SequenceEqual([saved[0], saved[2], added]) &&
             LinkRules.Keep(null, null, []).Length == 0,
             "saving permissions keeps the exclusion of a library that is not visible now");
+        var earlier = new SyncAccount { Node = a, Baseline = new() { [conflict.Item] = -1 }, Imported = new() { [conflict.Item] = -1 } };
+        earlier.Local[conflict.Item] = first;
+        check(!earlier.Forget(conflict.Item) && earlier.Baseline.Count == 1, "a title with known events keeps its earlier state");
+        earlier.Local.Clear();
+        check(earlier.Forget(conflict.Item) && earlier.Baseline.Count == 0 && earlier.Imported.Count == 0 && !earlier.Forget(conflict.Item),
+            "emptying a title forgets its state from before the link or from an import");
         var begun = new SyncAccount { Node = a };
         var film = Guid.NewGuid();
         check(!begun.Restart(film) && !begun.IsRestarted(film), "a title without history cannot be restarted");

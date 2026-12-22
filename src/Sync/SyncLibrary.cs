@@ -76,7 +76,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var clear = explicitEdit && previous != null && previous.ClearedCategory == 0 && !state.Played && state.PlaybackPositionTicks == 0;
         if (media == null || (!clear && !state.Played && (state.PlaybackPositionTicks <= 0 || state.PlaybackPositionTicks >= media.Duration)))
             return false;
-        if (account.Imported.TryGetValue(item.Id, out var fromImport)
+        // Merging history includes imported titles. As history, they never reach external services.
+        if (!seed && account.Imported.TryGetValue(item.Id, out var fromImport)
             && fromImport == (state.Played ? -1 : state.PlaybackPositionTicks)) return false;
         // UpdateUserData also fires on a rating-only edit. Keep a local baseline for
         // future-only pairings so an old resume position cannot become a new event.
@@ -111,10 +112,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         bool Save(SyncAccount account)
         {
             if (empty && args.SaveReason is UserDataSaveReason.PlaybackProgress or UserDataSaveReason.PlaybackFinished)
-                return account.Restart(item.Id);
+                return account.Forget(item.Id) | account.Restart(item.Id);
             // The title was already empty. This edit changed something else, such as its rating.
             if (empty && args.SaveReason == UserDataSaveReason.UpdateUserData && account.IsRestarted(item.Id)) return false;
-            var ended = account.Restarted.Remove(item.Id);
+            var ended = account.Restarted.Remove(item.Id) | (empty && account.Forget(item.Id));
             return Track(account, item, args.UserData, false,
                 args.SaveReason is UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserData) || ended;
         }
@@ -182,7 +183,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal Guid Prepare(User user, bool includeHistory, SyncAccount? preview = null)
     {
         var node = preview?.Node ?? store.Update(user.Id, account => account.Node);
-        if (store.Read(user.Id, a => a.Links.Count > 0 && (!includeHistory || a.Baseline.Count == 0))) return node;
+        if (store.Read(user.Id, a => a.Links.Count > 0 && (!includeHistory || (a.Baseline.Count == 0 && a.Imported.Count == 0)))) return node;
         var history = new Dictionary<Guid, BaseItem>();
         foreach (var played in new[] { true, false })
         {
