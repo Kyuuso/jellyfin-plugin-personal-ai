@@ -43,6 +43,15 @@ function Edit-LabA([ValidateSet('break','restore')] [string]$Step) {
         if ($LASTEXITCODE -ne 0) { throw 'Could not restart lab Jellyfin A' }
     }
 }
+function Invoke-StalledPhase([string]$Phase) {
+    docker compose -f $compose pause jf-c
+    if ($LASTEXITCODE -ne 0) { throw 'Could not pause lab Jellyfin C' }
+    try { Invoke-LabPhase $Phase }
+    finally {
+        docker compose -f $compose unpause jf-c
+        if ($LASTEXITCODE -ne 0) { throw 'Could not resume lab Jellyfin C' }
+    }
+}
 Invoke-LabPhase setup
 Invoke-LabPhase seerr
 Invoke-LabPhase run
@@ -63,14 +72,10 @@ Invoke-LabPhase plain
 Invoke-LabPhase activation
 Restart-LabB
 Invoke-LabPhase recover
+Invoke-LabPhase stalled_prepare
+Invoke-StalledPhase stalled
 Invoke-LabPhase prepare
-docker compose -f $compose pause jf-c
-if ($LASTEXITCODE -ne 0) { throw 'Could not pause lab Jellyfin C' }
-try { Invoke-LabPhase slow_c }
-finally {
-    docker compose -f $compose unpause jf-c
-    if ($LASTEXITCODE -ne 0) { throw 'Could not resume lab Jellyfin C' }
-}
+Invoke-StalledPhase slow_c
 Invoke-OfflinePhase b offline -Restart
 Invoke-LabPhase catchup
 Invoke-LabPhase automatic

@@ -41,13 +41,14 @@ internal sealed class SeerrApi : IDisposable
         internal bool Blocked(int[] seasons)
         {
             if (MediaInfo is not { } info) return false;
-            if (info.Status is not (1 or 2 or 3 or 4 or 7)) return true;
+            // Seerr keeps a series as available (5) when a new season is announced, and accepts a request for it.
+            if (info.Status is not (1 or 2 or 3 or 4 or 7) && (info.Status != 5 || seasons.Length == 0)) return true;
             if (seasons.Length == 0 && info.Status is 2 or 3 or 4) return true;
             if (info.Seasons?.Any(s => seasons.Contains(s.SeasonNumber) && s.Status is not (1 or 7)) == true) return true;
             var active = (info.Requests ?? []).Where(r => !r.Is4k && r.Status is not (3 or 5)).ToArray();
             if (active.Any(r => seasons.Length == 0 || r.Seasons is not { Length: > 0 }
                 || r.Seasons.Any(s => seasons.Contains(s.SeasonNumber)))) return true;
-            return info.Status is 2 or 3 && active.Length == 0 && info.Seasons is not { Length: > 0 };
+            return info.Seasons is not { Length: > 0 } && (info.Status == 5 || (info.Status is 2 or 3 && active.Length == 0));
         }
     }
 

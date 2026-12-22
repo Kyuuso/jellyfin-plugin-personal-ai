@@ -162,7 +162,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
                 shows.TryGetValue(Guid.Parse(parent.GetString()!), out var show) ? show : null;
             var edition = MediaKey.EditionOf(Text(row, "Path"), Text(row, "Name"), Text(row, "OriginalTitle"),
                 Text(series, "Name"), Text(series, "OriginalTitle"));
-            var key = new MediaKey(kind, Ids(row), series is { } known ? Ids(known) : null,
+            var key = new MediaKey(kind, Ids(row), series is { } known && Ids(known) is { Count: > 0 } ids ? ids : null,
                 row.TryGetProperty("ParentIndexNumber", out var season) ? season.GetInt32() : null,
                 row.TryGetProperty("IndexNumber", out var episode) ? episode.GetInt32() : null, duration, edition);
             if (!key.Keys().Any()) continue;

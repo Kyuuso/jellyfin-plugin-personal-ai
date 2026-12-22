@@ -24,6 +24,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     };
 
     private readonly FrameCache _frames = new();
+    private readonly LinkPace _pace = new();
 
     private void OnSave(object? sender, UserDataSaveEventArgs args)
     {
@@ -142,9 +143,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     // Walk live account links. Each hop uses its own credentials and original event times.
     // Origin records are durable. A revoked or unreachable path never supplies cached data.
-    private async Task<SyncReply> WalkCall(SyncWalk walk, string peer, string operation, SyncWire wire, CancellationToken ct)
+    private async Task<SyncReply> WalkCall(SyncWalk walk, string peer, string operation, SyncWire wire, CancellationToken ct, int share = 1)
     {
-        var budget = walk.ChildBudget;
+        var budget = walk.ChildBudget / share;
         if (budget <= 0) return new(Error: "Offline");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(budget + 250);
@@ -169,13 +170,20 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         var frames = new List<SyncFrame> { catalog.Export(user, account, metadataOnly) };
         if (account.Jellyfin.Count > 0) frames.Add(compat.Export(account, metadataOnly, (rules, data) => catalog.Restrict(user, rules, data)));
-        foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)))
+        foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)).OrderBy(l => _pace.Of(l.Id)))
         {
-            if (!walk.TryVisit(link.Other, out var path)) { frames.Add(new([], [], [link.Peer])); continue; }
+            if (!walk.TryVisit(link.Other, out var path))
+            {
+                _pace.Skipped(link.Id);
+                frames.Add(new([], [], [link.Peer]));
+                continue;
+            }
             var held = metadataOnly ? null : _frames.Find(link.Id, path);
+            var start = _pace.Start();
             var answer = _frames.Restore(link.Id, path, held, await WalkCall(walk, link.Peer, "Read", new(link.Id, link.Token, account.Node, path,
                 MetadataOnly: metadataOnly, Wanted: link.Policy.Receive, Services: link.Policy.Services, Clears: link.Policy.Clears,
                 Known: held?.Digest, Sessions: sessions), ct));
+            _pace.Stop(link.Id, start);
             if (answer.Error == "Removed") { store.Unlink(user.Id, link.Id); continue; }
             if (answer.Frame is not { } remote || !remote.Nodes.Contains(link.Other)
                 || remote.Points.Any(p => p.Clock.GetValueOrDefault(account.Node) > account.Revision + 10_000_000))

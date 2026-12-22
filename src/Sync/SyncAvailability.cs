@@ -47,16 +47,22 @@ internal sealed partial class SyncEngine
             sites.AddRange(account.Links.Where(l => l.Policy.CanAsk(query.Mask)).Select(l => l.Peer)
                 .Concat(account.Jellyfin.Where(c => c.Rules.CanAsk(query.Mask)).Select(c => c.Server)).Select(s => new AvailableSite(s, "Unknown")));
 
-        foreach (var link in links.Where(l => walk.Targets.Contains(l.Other)))
+        // Do not even transmit a title identifier until the other account permits this lookup. All are asked at once
+        // and in half of the time, so that one that does not answer leaves time for the others.
+        var direct = links.Where(l => walk.Targets.Contains(l.Other)).ToArray();
+        var permissions = await Task.WhenAll(direct.Select(l => WalkCall(walk, l.Peer, "Linked",
+            new(l.Id, l.Token, account.Node, Wanted: query.Mask, Forwarded: !local), ct, 2)));
+        // The rules of another route may allow what a direct link denies.
+        foreach (var (link, permission) in direct.Zip(permissions))
+            if (permission is { Error: null, Availability: false }) walk.Release(link.Other);
+
+        foreach (var (link, permission) in direct.Zip(permissions))
         {
-            if (!walk.TryVisit(link.Other, out var path)) { sites.Add(new(link.Peer, "Unknown")); continue; }
-            var wire = new SyncWire(link.Id, link.Token, account.Node, path, Wanted: query.Mask, Forwarded: !local);
-            // Do not even transmit a title identifier until the other account permits this lookup.
-            var permission = await WalkCall(walk, link.Peer, "Linked", wire, ct);
-            if (permission.Error != null) { sites.Add(new(link.Peer, "Unknown")); continue; }
-            if (!permission.Availability) continue;
+            if (permission is { Error: null, Availability: false }) continue;
+            if (permission.Error != null || !walk.TryVisit(link.Other, out var path)) { sites.Add(new(link.Peer, "Unknown")); continue; }
             if (!Current()) return new(Error: "Changed");
-            var reply = await WalkCall(walk, link.Peer, "Availability", wire with { Lookup = query }, ct);
+            var reply = await WalkCall(walk, link.Peer, "Availability", new(link.Id, link.Token, account.Node, path,
+                Wanted: query.Mask, Forwarded: !local, Lookup: query), ct);
             if (reply.Error != null || reply.Sites is not { Length: > 0 and <= 128 } rows ||
                 rows.Any(s => s == null || !s.Valid(query)) || rows[0].Server != link.Peer ||
                 reply.Seen is not { Length: > 0 and <= 8 } seen || !seen.Contains(link.Other))

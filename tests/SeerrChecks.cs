@@ -130,6 +130,12 @@ internal static class SeerrChecks
             check((await Act(send, "Send", film with { ProviderIds = new() { ["Tvdb"] = "5" } })).Status == "Mismatch", "contradictory providers");
             check((await Act(send, "Send", show with { Seasons = [1] })).Status == "Unavailable", "existing season");
             check((await Act(send, "Send", show with { Seasons = [3] })).Status == "InvalidSeasons", "unknown season");
+            async Task<string> Finished(int tmdb, int season) => (await Act(send, "Search",
+                new("Series", ProviderIds: new() { ["Tmdb"] = tmdb.ToString() }, Seasons: [season]))).Status;
+            check(await Finished(76, 2) == "Matched", "a new season of an available series can be requested");
+            check(await Finished(76, 1) == "Unavailable", "a season that is available is not requested again");
+            check(await Finished(77, 2) == "Unavailable", "an available series without season details stays blocked");
+            check(await Finished(78, 2) == "Unavailable", "a series on the block list stays blocked");
             check((await Act(send, "Send", show with { Seasons = null })).Status == "ChooseSeasons", "no implicit all");
             check((await Act(send, "Send", show with { Url = "https://thetvdb.com/series/dune" })).Status == "ChooseMatch", "slug needs ID");
             stub.MoviesLeft = 0;
@@ -289,6 +295,10 @@ internal static class SeerrChecks
                 name = "Other", seasons = new[] { new { seasonNumber = 1 }, new { seasonNumber = 2 } },
                 mediaInfo = path.EndsWith("74") ? null : new { status = 1, requests = new[] { new { status = 4,
                     seasons = new[] { new { seasonNumber = 1 } } } } } });
+            if (path is "/sub/api/v1/tv/76" or "/sub/api/v1/tv/77" or "/sub/api/v1/tv/78") return Reply(new { id = int.Parse(path.Split('/').Last()),
+                name = "Finished", seasons = new[] { new { seasonNumber = 1 }, new { seasonNumber = 2 } },
+                mediaInfo = new { status = path.EndsWith("78") ? 6 : 5, seasons = path.EndsWith("77") ? null :
+                    new[] { new { seasonNumber = 1, status = 5 }, new { seasonNumber = 2, status = 1 } } } });
             if (path == "/sub/api/v1/tv/73") return Reply(new { id = 73, name = "Dune", firstAirDate = "2000-01-01",
                 externalIds = new { tvdbId = 900 }, seasons = new[] { new { seasonNumber = 1 }, new { seasonNumber = 2 } },
                 mediaInfo = new { status = 4, seasons = new[] { new { seasonNumber = 1, status = 5 } } } });

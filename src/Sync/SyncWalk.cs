@@ -33,10 +33,32 @@ internal sealed class SyncWalk
         return !_reached.Contains(target) && visited.Length < 8 && ChildBudget > 0;
     }
 
+    // A direct neighbor that was not asked may still be reached through another one.
+    internal void Release(Guid target) => _seen.Remove(target);
+
     internal void Include(IEnumerable<Guid> nodes)
     {
         _seen.UnionWith(nodes);
         _reached.UnionWith(nodes);
+    }
+}
+
+// Links are asked one after another within one time budget. The ones that took long last time go last, so
+// that a server that is off does not leave the others without time on every poll. Links that were not asked
+// in time count as fast. Short times count the same, to keep the usual order and the frames cached for it.
+internal sealed class LinkPace(TimeProvider? clock = null)
+{
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _slow = new();
+
+    internal long Start() => _clock.GetTimestamp();
+    internal int Of(Guid link) => _slow.GetValueOrDefault(link);
+    internal void Skipped(Guid link) => _slow.TryRemove(link, out _);
+    internal void Stop(Guid link, long start)
+    {
+        var steps = (int)(_clock.GetElapsedTime(start).TotalSeconds / 2);
+        if (steps == 0) Skipped(link);
+        else _slow[link] = steps;
     }
 }
 

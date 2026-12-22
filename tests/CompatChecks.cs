@@ -267,6 +267,8 @@ internal static class CompatChecks
             AvailabilityQuery.From(new SeerrInput(type, ProviderIds: new() { ["Tmdb"] = tmdb }, Seasons: seasons.Length > 0 ? seasons : null)), default)).Status;
         check(await Status("Movie", "1") == "Available", "a film inside a collection is found on a server that groups them");
         check((await api.Catalog(shelf.User, default)).Any(i => i.Media.Ids["Tmdb"] == "1"), "a film inside a collection is synchronized");
+        var alone = (await api.Catalog(shelf.User, default)).Single(i => i.Media.Ids.GetValueOrDefault("Tmdb") == "51");
+        check(alone.Media.Series == null, "a series without IDs is not sent as an empty list");
         var cuts = await api.Lookup(shelf.User, "D", AvailabilityQuery.From(new SeerrInput("Movie", ProviderIds: new() { ["Tmdb"] = "1" })), default);
         check(cuts.Qualities!.SequenceEqual(["1080p", "4K"]), "every version of a film counts for its quality");
         var target = (await api.Catalog(shelf.User, default)).Single(i => i.Media.Ids.GetValueOrDefault("Tmdb") == "1");
@@ -319,9 +321,10 @@ internal static class CompatChecks
             const long hour = 36000000000;
             object[] rows = (query["includeItemTypes"], query["parentId"]) switch
             {
-                ("Series", _) => [Row(3, "Series", "3", null), Row(4, "Series", "4", null)],
+                ("Series", _) => [Row(3, "Series", "3", null), Row(4, "Series", "4", null), Row(5, "Series", null, null)],
                 ("Episode", { } parent) when parent == Id(3).ToString("N") => [Row(31, "Episode", null, hour, 3)],
                 ("Episode", _) => [Row(41, "Episode", null, hour, 4, 1, 1)],
+                ("Movie,Episode", _) when query["collapseBoxSetItems"] == "false" => [Row(1, "Movie", "1", hour), Row(51, "Episode", "51", hour, 5, 1, 1)],
                 _ => [query["collapseBoxSetItems"] == "false" ? Row(1, "Movie", "1", hour) : Row(7, "BoxSet", null, null), Row(2, "Movie", "2", null)]
             };
             if (query["ids"] is { } only) rows = rows.Where(r => ((Dictionary<string, object>)r)["Id"].Equals(Guid.Parse(only))).ToArray();

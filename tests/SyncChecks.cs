@@ -58,6 +58,28 @@ internal static class SyncChecks
             if (expected.SetEquals(Walk(small[0], [], n => adjacent[n])) && calls == expected.Count - 1) validMeshes++;
         }
         check(validMeshes == 1024, "every five-node topology reaches each connected account once");
+        var denied = new SyncWalk(nodes[0], [], nodes.Skip(1).Take(2), 10000, limiterClock);
+        check(denied.TryVisit(nodes[1], out var reserved) && reserved.Contains(nodes[2]), "a direct neighbor is not visited through another");
+        denied.Release(nodes[2]);
+        check(denied.TryVisit(nodes[1], out reserved) && !reserved.Contains(nodes[2]) && reserved.Contains(nodes[0]),
+            "a neighbor that denies a direct lookup can be reached through another");
+        var pace = new LinkPace(limiterClock);
+        Guid[] Order() => nodes.Take(3).OrderBy(pace.Of).ToArray();
+        void Took(int node, int seconds)
+        {
+            var start = pace.Start();
+            limiterClock.Now += seconds;
+            pace.Stop(nodes[node], start);
+        }
+        Took(0, 10);
+        pace.Skipped(nodes[1]);
+        check(Order().SequenceEqual([nodes[1], nodes[2], nodes[0]]), "a server that does not answer goes last on the next poll");
+        Took(1, 6);
+        Took(2, 1);
+        check(Order().SequenceEqual([nodes[2], nodes[1], nodes[0]]), "slower servers go after faster ones");
+        Took(0, 1);
+        Took(1, 0);
+        check(Order().SequenceEqual(nodes.Take(3)), "servers that answer in time keep their order");
         var budget = new SyncWalk(a, [], nodes.Take(2), 5000, limiterClock);
         limiterClock.Now += 3;
         check(budget.Remaining == 2000 && budget.ChildBudget < 2000 && budget.ChildBudget > 0, "return time reserved per hop");
@@ -70,6 +92,8 @@ internal static class SyncChecks
         var later = ProgressPoint.New(c, 1, movie, 12000000000, false, t.AddSeconds(1), [first]);
         var rival = ProgressPoint.New(a, 2, movie, 23000000000, false, t.AddSeconds(2), [first]);
         check(ProgressPoint.Heads([later, first, later]).Single().Id == later.Id, "rewind and delayed duplicate");
+        check((first with { Media = new("Episode", new() { ["Tvdb"] = "5" }, [], 1, 1, 60000000000, "") }).Valid(),
+            "an episode with its own ID is valid when its series has none");
         check(ProgressPoint.Heads([later, rival]).Length == 2, "independent changes conflict");
         check(!(later with { Clock = new() { [c] = 1, [a] = long.MaxValue } }).Valid() &&
             !(later with { Clock = new() { [c] = 1, [a] = -1 } }).Valid() &&

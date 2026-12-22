@@ -146,6 +146,17 @@ def availability_lab():
         assert sent["Status"] == "Submitted" and len(posts()) == len(before)+1 and posts()[-1].endswith(" 86753")
         call("a","/AI/"+path+"/ConfirmAnyway","POST",override,expect=(409,))
         assert len(posts()) == len(before)+1
+    sync("c","Confirm",Id=preview("a","c","Future")["Id"])
+    rules("a","c")
+    time.sleep(3)
+    with agent("a",Availability=True) as lookup:
+        result = lookup("Availability",movie)
+        assert result["Status"] == "AvailableElsewhere" and sites(result)["C"]["Status"] == "Available", result
+        rules("c","b",Forward=False)
+        assert "C" not in sites(lookup("Availability",movie))
+        rules("c","b")
+    sync("a","Unlink",Id=next(l["Id"] for l in status("a")["Links"] if l["Peer"] == "C"))
+    print("PASS - a server that denies a direct lookup is asked through the route that allows it", flush=True)
     for src, dst in (("a","b"),("b","a"),("b","c"),("c","b")): rules(src,dst,False)
     print("PASS - A -> empty B -> C, explicit scope, both ends, exclusions, relay, quality, owner exception and one Seerr POST",flush=True)
 
@@ -1082,7 +1093,20 @@ def outage(step):
         assert elapsed < 14 and status("a")["Offline"] == ["C"], (elapsed, status("a")["Offline"])
         print(f"PASS - two concurrent refreshes, stalled C, healthy B, partial results at A after {elapsed:.1f}s", flush=True)
         return
+    if step == "stalled":
+        use("a")
+        tokens["a"] = api("/Users/AuthenticateByName","POST",dict(Username="Testa",Pw=password),auth=fixture["client"])["AccessToken"]
+        assert [l["Peer"] for l in status("a")["Links"]] == ["C","B"]
+        # C takes the whole budget of the first refresh. The next one asks B before.
+        for _ in range(2): sync("a", "Now")
+        assert status("a")["Offline"] == ["C"], status("a")["Offline"]
+        print("PASS - a stalled server does not block the next one", flush=True)
+        return
     login()
+    if step == "stalled_prepare":
+        reset()
+        for right in ("c", "b"): sync(right, "Confirm", Id=preview("a", right, "Merge")["Id"])
+        return
     if step == "prepare":
         reset()
         for left, right in (("a", "b"), ("b", "c")):

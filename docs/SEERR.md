@@ -81,7 +81,7 @@ Se interpretan localmente los enlaces oficiales a fichas de IMDb, TMDB y TVDB. L
 | `Matched` | Verifica `Match.Url` y usa el identificador TMDB de esa ficha. |
 | `Ambiguous`, `ChooseMatch`, `Mismatch`, `NotFound` | Comprueba los candidatos con la persona. Solicita un enlace o un año si hay dudas. No elijas el primer resultado automáticamente. |
 | `ChooseSeasons`, `InvalidSeasons` | Revisa `Match.Seasons` y pide temporadas concretas. Se excluyen especiales y temporadas sin episodios. |
-| `Unavailable`, `Duplicate` | La selección ya está disponible, bloqueada, en trámite o coincide con otra petición. Revisa Seerr antes de cambiar la selección. |
+| `Unavailable`, `Duplicate` | La selección ya está disponible, bloqueada, en trámite o coincide con otra petición. Una temporada nueva se puede pedir aunque Seerr dé la serie por disponible. Revisa Seerr antes de cambiar la selección. |
 | `AvailableHere`, `AvailableElsewhere`, `AvailabilityUnknown` | Revisa `Availability.Servers` y explica al usuario qué copias se han encontrado o qué servidor no respondió. Si hay una petición pendiente, solo su perfil puede autorizarla. |
 | `Uncertain` | Se perdió la confirmación o la respuesta no acredita todas las temporadas. No repitas el envío. El usuario debe revisar Seerr y archivar el aviso en su perfil. |
 | `Disabled`, `NotLinked`, `IdentityMismatch` | Revisa la configuración y la vinculación de la cuenta en Seerr. |

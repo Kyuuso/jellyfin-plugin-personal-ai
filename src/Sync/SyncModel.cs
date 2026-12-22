@@ -141,7 +141,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         && Services is >= 0 and <= 7 && (Handled & ~Services) == 0 && (Confirmed & ~Handled) == 0
         && Media is { Kind: "Movie" or "Episode", Ids.Count: <= 6, Duration: > 0, Edition.Length: <= 128 }
         && (Media.Ids.Count == 0 || Recommendations.ExternalIds(Media.Ids)?.Count == Media.Ids.Count)
-        && (Media.Series == null || Recommendations.ExternalIds(Media.Series)?.Count == Media.Series.Count)
+        && (Media.Series is not { Count: > 0 } || Recommendations.ExternalIds(Media.Series)?.Count == Media.Series.Count)
         && Media.Keys().Any() && (ClearedCategory != 0 ? ValidClear() : Played ? Position == 0 : Position > 0 && Position < Media.Duration);
 
     internal static ProgressPoint[] Heads(IEnumerable<ProgressPoint> values)
