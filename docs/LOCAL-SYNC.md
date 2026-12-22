@@ -16,7 +16,7 @@ En cada instancia guarda `sync.json` dentro de `DataPath/personal-ai`. Los admin
 }
 ```
 
-B declara A con la URL de A y la misma credencial del par A–B. Para comunicar B y C, añade otra entrada en B y la correspondiente en C con otro secreto. A y C no necesitan una relación directa. El servicio lee la configuración al iniciar. Una cuenta deshabilitada, fuera del horario permitido, sin acceso remoto o con una lista restringida de dispositivos no participa. Si aún puede iniciar sesión, desde su perfil puede retirar sus vínculos y sus servicios.
+B declara A con la URL de A y la misma credencial del par A–B. Para comunicar B y C, añade otra entrada en B y la correspondiente en C con otro secreto. A y C no necesitan una relación directa. El servicio lee la configuración al iniciar. Una cuenta deshabilitada, fuera del horario permitido, sin acceso remoto o con una lista restringida de dispositivos no participa. Si aún puede iniciar sesión, desde su perfil puede retirar sus vínculos y sus servicios. Lo que vea mientras tanto se anota y se comparte cuando vuelva a poder participar.
 
 ## Cifrado por tramo
 
@@ -38,6 +38,7 @@ El receptor entrega un identificador de sesión público mediante HTTP 428 al em
 
 - Al borrar un usuario de Jellyfin se retiran sus vínculos y servicios, y se elimina todo lo que el plugin guardaba de su cuenta, también sus claves e importaciones.
 - Si cambias permisos en otra página mientras se confirma un vínculo, puede aparecer un error aunque el vínculo haya quedado activo. La lista de conexiones muestra el estado real.
+- Con el plugin quitado, la sincronización desactivada o `sync.json` ilegible no se anota nada. Lo que se vea entonces no se comparte al volver a activarla. Para compartir un título, quítalo de vistos y vuelve a marcarlo.
 - Una consulta de disponibilidad que coincida con una actualización interna puede dar un servidor como desconocido. Al repetirla se resuelve.
 - Cada origen conserva los últimos cambios en `DataPath/personal-ai/sync`. Los enlaces usan credenciales propias. Las claves de IA no autorizan la vinculación ni la sincronización. Trata los archivos de sincronización y sus copias como privados.
 - Los vecinos consultan los orígenes conectados, conservando el identificador de cada cambio y su orden causal. El intermediario puede conocer los identificadores y avances aunque no tenga la película. No se transfieren archivos multimedia ni contraseñas de Jellyfin.

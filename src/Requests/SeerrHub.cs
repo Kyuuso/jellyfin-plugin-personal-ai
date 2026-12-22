@@ -35,7 +35,15 @@ public sealed class SeerrHub : IDisposable
     {
         var path = FileName(owner);
         if (!File.Exists(path)) return [];
-        var items = JsonSerializer.Deserialize<List<SeerrEntry>>(File.ReadAllBytes(path)) ?? throw new InvalidDataException();
+        List<SeerrEntry>? items;
+        try { items = JsonSerializer.Deserialize<List<SeerrEntry>>(File.ReadAllBytes(path)); }
+        catch (JsonException) { items = null; }
+        if (items == null)
+        {
+            // Keep it for the administrator. The user could not do anything about it and must still be able to make requests.
+            File.Move(path, path + ".damaged", overwrite: true);
+            return [];
+        }
         var keys = _keys.List(owner).ToDictionary(k => k.Id, k => k.Permissions);
         for (int i = 0; i < items.Count; i++)
         {
@@ -71,7 +79,7 @@ public sealed class SeerrHub : IDisposable
     {
         var gate = Gate(owner);
         await gate.WaitAsync();
-        try { if (File.Exists(FileName(owner))) File.Delete(FileName(owner)); }
+        try { foreach (var path in new[] { FileName(owner), FileName(owner) + ".damaged" }) if (File.Exists(path)) File.Delete(path); }
         finally { gate.Release(); }
     }
 

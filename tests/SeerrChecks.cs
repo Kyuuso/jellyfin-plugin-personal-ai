@@ -266,6 +266,12 @@ internal static class SeerrChecks
             check((await Act(send, "Send", racing)).Status == "Duplicate" && stub.Posts == 4, "partial submission not repeated");
             var failed = racing with { ProviderIds = new() { ["Tmdb"] = "75" } };
             check((await Act(send, "Send", failed)).Status == "Unavailable" && stub.Posts == 4, "Seerr counts failed requests as active");
+            File.WriteAllText(file, "[{");
+            check((await hub.List(owner, default)).Length == 0 && File.ReadAllText(file + ".damaged") == "[{" && !File.Exists(file),
+                "a damaged list is set aside and does not block new requests");
+            check((await Act(send, "Send", failed)).Status == "Unavailable", "requests are answered after a damaged list");
+            await hub.Erase(owner);
+            check(!Directory.GetFiles(root).Any(f => f.Contains(owner.ToString("N"))), "nothing of a deleted user stays, not even the damaged list");
         }
         finally { Directory.Delete(root, true); }
     }

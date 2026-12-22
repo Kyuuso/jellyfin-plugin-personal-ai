@@ -879,6 +879,18 @@ def versions_lab():
     assert read("a")["Played"] and not read("c")["Played"], (read("a"), read("c"))
     print("PASS - playing a title that was watched before it became visible is not a new view", flush=True)
     forget()
+    use("a")
+    api("/Users/" + account["Id"] + "/Policy", "POST", dict(account["Policy"], EnableRemoteAccess=False), token=admin)
+    try:
+        call("a", "/UserPlayedItems/" + main, "POST", {})
+        sync("c", "Now")
+        assert not progress("c", copy)[1], "an account without remote access must not exchange anything"
+    finally:
+        use("a")
+        api("/Users/" + account["Id"] + "/Policy", "POST", account["Policy"], token=admin)
+    settled(0, True)
+    print("PASS - what is watched without remote access is shared once it returns", flush=True)
+    forget()
     ticket = sync("a", "Services/Start", Provider=1)
     time.sleep(ticket["Interval"] + 0.1)
     assert sync("a", "Services/Poll", Provider=1)["Connected"]

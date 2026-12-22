@@ -77,7 +77,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // Other plugins import too. What this one writes is already known.
         if (args.SaveReason == UserDataSaveReason.Import && store.Applying(args.UserId)) return;
         if (!store.Read(args.UserId, a => a.Recording)) return;
-        if (Owner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
+        // An account that cannot exchange now, for example without remote access, shares this when it can again.
+        if (LocalOwner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
         var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
         // Rating a version that was never played must not clear the progress of another one.
         if (empty && args.SaveReason != UserDataSaveReason.TogglePlayed && data.GetResumeUserData(user, item) != null) return;
