@@ -69,7 +69,7 @@ internal sealed class CompatAccount
         }
         // A library may be unavailable for a while. Its titles are not exported, but what was known about them stays.
         foreach (var (id, state) in Seen)
-            if (state.Point != null) next.TryAdd(id, state with { Gone = true });
+            if (!empty.Contains(id)) next.TryAdd(id, state with { Gone = true });
         InFlight.Clear();
         Empty = empty;
         Seen = next;

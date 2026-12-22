@@ -128,6 +128,8 @@ internal static class CompatChecks
             check(away.Points().Single() is { Position: 30000000000 } more && more.Dominates(shown), "new progress on it follows the known event");
         }
 
+        PlainHistory(check, key);
+
         // Both sides had watched it. Removing the mark there is a decision of that server.
         var third = ProgressPoint.New(Guid.NewGuid(), 1, key, 0, true, DateTimeOffset.UtcNow, []);
         foreach (var state in new[] { done, halfway })
@@ -155,6 +157,94 @@ internal static class CompatChecks
         restarted.Observe([halfway with { Position = 30000000000 }], false);
         check(restarted.Points().Single() is { Position: 30000000000 } next && next.Dominates(known),
             "playback after a restart follows the event known before it");
+    }
+
+    // Random sequences on one title of a plain Jellyfin, with events from the network that may or may not know its own.
+    private static void PlainHistory(Action<bool,string> check, MediaKey key)
+    {
+        var random = new Random(20261222);
+        var failures = new Dictionary<string, string>();
+        for (var run = 0; run < 40000; run++)
+        {
+            var since = DateTimeOffset.UtcNow.AddDays(-2);
+            var account = new CompatAccount { Mode = random.Next(2) == 0 ? "Merge" : "Future", Rules = new(), Since = since };
+            var old = random.Next(2) == 0;
+            var id = Guid.NewGuid();
+            var item = new CompatItem(id, key, 0, false, DateTimeOffset.UnixEpoch);
+            if (random.Next(2) == 0) item = item with { Played = true, At = since.AddDays(-1) };
+            else if (random.Next(2) == 0) item = item with { Position = 10000000000, At = since.AddDays(-1) };
+            var log = new List<string> { account.Mode + (old ? " 10.11" : " 12.4") + " start " + item.Value };
+            void Expect(bool ok, string rule) { if (!ok) failures.TryAdd(rule, string.Join(", ", log)); }
+            var node = Guid.NewGuid();
+            long sequence = 0;
+            ProgressPoint? network = null;
+            // The state of the title that is only a replay of a watched one, and the last event known for it.
+            var replay = false;
+            account.Observe([item], true);
+            for (var step = 0; step < 8; step++)
+            {
+                var (before, revision, was) = (item.Value, account.Revision, account.Seen.GetValueOrDefault(id)?.Point);
+                var action = random.Next(7);
+                if (action == 0)
+                {
+                    log.Add("gone and back");
+                    account.Observe([], false);
+                    Expect(!account.Points().Any(), "a missing title is not exported");
+                    account.Observe([item], false);
+                    Expect(account.Revision == revision, "returning is not activity");
+                }
+                else if (action is 1 or 2)
+                {
+                    var position = random.Next(4) * 10000000000;
+                    var finished = random.Next(4) == 0;
+                    var watched = item.Played || replay;
+                    item = item with { At = DateTimeOffset.UtcNow, Played = finished || (item.Played && !old), Position = finished ? 0 : position };
+                    replay = watched && !item.Played;
+                    log.Add((finished ? "finish " : "play ") + item.Value);
+                    account.Observe([item], false);
+                    if (watched || item.Value is 0 || item.Value == before) Expect(account.Revision == revision || (item.Value != before && !watched), "a replay is not activity");
+                    else Expect(account.Points().SingleOrDefault() is { } made && (made.Played ? -1 : made.Position) == item.Value
+                        && (was == null || made.Id == was.Id || made.Dominates(was)), "new progress is shared and follows the known event");
+                }
+                else if (action == 3)
+                {
+                    item = item.Played || replay ? item with { Played = false, Position = 0, At = DateTimeOffset.UnixEpoch }
+                        : item with { Played = true, Position = 0, At = DateTimeOffset.UtcNow };
+                    replay = false;
+                    log.Add("mark " + item.Value);
+                    account.Observe([item], false);
+                    if (item.Played) Expect(account.Points().SingleOrDefault() is { Played: true }, "a new mark is shared");
+                    else Expect(account.Revision == revision && !account.Points().Any(), "a removed mark is not exported");
+                }
+                else
+                {
+                    var known = account.Seen.GetValueOrDefault(id)?.Point;
+                    var fresh = network == null || random.Next(2) == 0;
+                    if (fresh)
+                    {
+                        var parents = new[] { network, random.Next(2) == 0 ? known : null }.OfType<ProgressPoint>().ToArray();
+                        var played = random.Next(3) == 0;
+                        network = ProgressPoint.New(node, ++sequence, key, played ? 0 : random.Next(1, 4) * 10000000000, played, DateTimeOffset.UtcNow, parents);
+                    }
+                    var value = network!.Played ? -1 : network.Position;
+                    log.Add((fresh ? "receive " : "again ") + value + (known != null && network.Dominates(known) ? " knowing it" : ""));
+                    var plan = CompatHub.SelectWrites(account, [item], new([node], [network], [], null));
+                    foreach (var (_, point) in plan.Agreed) account.Delivered[id] = point;
+                    if (plan.Jobs.Count == 0) { Expect(item.Value == value || replay || plan.Conflicts == 1 || !fresh, "what is not written is reported"); continue; }
+                    Expect(!item.Played && !(replay && item.Value != 0), "a watched mark or a replay is never overwritten");
+                    Expect(item.Value == 0 || (known != null && network.Dominates(known)), "progress is only overwritten by an event that knows it");
+                    Expect(fresh || account.Delivered.GetValueOrDefault(id) != network.Id, "nothing is written twice");
+                    account.InFlight[id] = network;
+                    item = item with { Played = network.Played, Position = network.Position, At = network.At };
+                    replay = false;
+                    account.Observe([item], false);
+                    Expect(account.Revision == revision && account.Delivered[id] == network.Id && !account.Points().Any(), "a write is not activity");
+                }
+            }
+        }
+        if (Environment.GetEnvironmentVariable("HISTORY") != null)
+            foreach (var (rule, steps) in failures) Console.WriteLine(rule + " | " + steps);
+        check(failures.Count == 0, failures.Count == 0 ? "random history of a plain Jellyfin" : failures.First().Key + ": " + failures.First().Value);
     }
 
     internal static async Task Lookups(Action<bool,string> check)
