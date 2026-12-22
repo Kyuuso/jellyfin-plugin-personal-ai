@@ -78,7 +78,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             while (true)
             {
                 var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=false&enableImages=false" +
-                    "&excludeLocationTypes=Virtual&fields=ProviderIds" + (streams ? ",MediaStreams" : "") +
+                    "&excludeLocationTypes=Virtual&collapseBoxSetItems=false&fields=ProviderIds" + (streams ? ",MediaStreams" : "") +
                     $"&includeItemTypes={type}&sortBy=SortName&startIndex={rows.Count}&limit=250" + extra, ct);
                 var total = page.GetProperty("TotalRecordCount").GetInt32();
                 var batch = page.GetProperty("Items").EnumerateArray().ToArray();
@@ -100,11 +100,10 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             var rows = await Items(movie ? "Movie" : "Episode", (movie ? "&ids=" : "&parentId=") + id.ToString("N"), true);
             foreach (var row in rows)
             {
-                if (!row.TryGetProperty("RunTimeTicks", out var duration) || duration.GetInt64() <= 0 ||
-                    row.GetProperty("Type").GetString() != (movie ? "Movie" : "Episode") ||
+                if (row.GetProperty("Type").GetString() != (movie ? "Movie" : "Episode") ||
                     Guid.Parse(row.GetProperty(movie ? "Id" : "SeriesId").GetString()!) != id) continue;
                 var season = Number(row, "ParentIndexNumber");
-                if (movie ? !query.Matches(Ids(row)) : !query.Includes(season)) continue;
+                if (movie ? !query.Matches(Ids(row)) : season != null && !query.Includes(season)) continue;
                 string? quality = null;
                 if (row.TryGetProperty("MediaStreams", out var streams) && streams.ValueKind == JsonValueKind.Array)
                     foreach (var stream in streams.EnumerateArray())
@@ -114,7 +113,8 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
                             stream.TryGetProperty("VideoRange",out var range) && range.GetString() == "HDR");
                         break;
                     }
-                videos.Add(new(quality, season, Number(row,"IndexNumber"), Number(row,"IndexNumberEnd")));
+                videos.Add(new(quality, season, Number(row,"IndexNumber"), Number(row,"IndexNumberEnd"),
+                    row.TryGetProperty("RunTimeTicks", out var duration) && duration.ValueKind == JsonValueKind.Number && duration.GetInt64() > 0));
             }
         }
         return AvailableSite.Describe(server, query.Type, videos);
@@ -125,7 +125,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
         var rows = new List<JsonElement>();
         while (true)
         {
-            var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=true&enableImages=false&excludeLocationTypes=Virtual&fields=ProviderIds,Path,OriginalTitle" +
+            var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=true&enableImages=false&excludeLocationTypes=Virtual&collapseBoxSetItems=false&fields=ProviderIds,Path,OriginalTitle" +
                 $"&includeItemTypes={types}&sortBy=SortName&startIndex={rows.Count}&limit=250", ct);
             var total = page.GetProperty("TotalRecordCount").GetInt32();
             var items = page.GetProperty("Items");

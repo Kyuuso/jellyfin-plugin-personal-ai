@@ -217,6 +217,7 @@ try
     Check(Recommendations.Group([orphan]).Single().Rating == 2, "visible orphan retains its own rating");
     SyncChecks.Run(Check);
     CompatChecks.Run(Check);
+    await CompatChecks.Lookups(Check);
     LoadChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);

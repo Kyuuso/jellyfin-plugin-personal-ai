@@ -72,6 +72,12 @@ for s in 'abcd':
         shutil.copy(w/'movie.mp4', exclusive/'Remote Only (2026) [tmdbid-86753].mp4')
         (exclusive/'movie.nfo').write_text('<movie><title>Remote Only</title><year>2026</year>'
             '<uniqueid type="tmdb" default="true">86753</uniqueid><tmdbid>86753</tmdbid></movie>')
+        # Jellyfin cannot know the duration of this one.
+        stream = d/'media/Stream Only (2026) [tmdbid-86755]'
+        stream.mkdir()
+        (stream/'Stream Only (2026) [tmdbid-86755].strm').write_text('http://127.0.0.1:9/none.mp4')
+        (stream/'movie.nfo').write_text('<movie><title>Stream Only</title><year>2026</year>'
+            '<uniqueid type="tmdb" default="true">86755</uniqueid><tmdbid>86755</tmdbid></movie>')
     if s != 'b':
         directory = d/'media/Synthetic (2026) [tmdbid-67890]'
         directory.mkdir()

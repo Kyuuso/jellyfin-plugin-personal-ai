@@ -98,6 +98,10 @@ def availability_lab():
             rows = sites(result)
             assert rows["B"]["Status"] == ("NotFound" if remote else "Unknown") and rows["A"]["Status"] == "NotFound", result
             assert result["Status"] == ("AvailableElsewhere" if remote else "AvailabilityUnknown"), result
+        time.sleep(2)
+        result = lookup("Availability", dict(Type="Movie", ProviderIds={"Tmdb":"86755"}))
+        assert sites(result)["C"]["Status"] == "Unknown" and result["Status"] == "AvailabilityUnknown", result
+        print("PASS - a film without a known duration is not reported as missing", flush=True)
         print("PASS - an account limited to the local network can still ask, without its linked servers", flush=True)
         with agent("b2",Availability=True) as other:
             assert set(sites(other("Availability",movie))) == {"B"}
@@ -903,9 +907,16 @@ def plain_lab():
     assert sync("b","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
     reset()
     for site in "ad": update(site,0,True)
+    use("d")
+    admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
+    api("/Collections?name=Shelf&ids="+item,"POST",token=admin)
+    options = api("/System/Configuration",token=admin)
+    api("/System/Configuration","POST",dict(options,EnableGroupingMoviesIntoCollections=True),token=admin)
+    assert item not in [m["Id"] for m in call("d","/Items?recursive=true&includeItemTypes=Movie")["Items"]]
     sync("b","Confirm",Id=preview("a","b","Merge")["Id"])
     session = connect("Merge")
     settings(15,15)
+    assert status("b")["Jellyfin"]["Links"][0]["Received"] == 1, "a film inside a collection is synchronized"
     call("d","/UserPlayedItems/"+item,"DELETE")
     for _ in range(2): sync("b","Now")
     assert not read("d")["Played"] and read("a")["Played"], (read("d"), read("a"))

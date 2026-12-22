@@ -76,7 +76,8 @@ internal sealed record AvailableSite(string Server, string Status, bool Local = 
         var copies = videos.Take(10001).ToArray();
         if (copies.Length == 0) return new(server, "NotFound");
         if (copies.Length > 10000) return new(server, "Unknown");
-        // A file Jellyfin could not number says nothing about the others.
+        // A file Jellyfin could not probe or number says nothing about the others, but is not a missing title either.
+        copies = copies.Where(c => c.Timed).ToArray();
         if (type != "Movie") copies = copies.Where(c => c.Season is > 0 and <= 9999 && c.Episode is > 0 and <= 99999 &&
             (c.End == null || (c.End >= c.Episode && c.End <= 99999 && c.End - c.Episode <= 100))).ToArray();
         if (copies.Length == 0) return new(server, "Unknown");
@@ -89,7 +90,7 @@ internal sealed record AvailableSite(string Server, string Status, bool Local = 
             new(server, "EpisodesAvailable", Qualities: qualities, Seasons: seasons);
     }
 }
-internal sealed record AvailableVideo(string? Quality, int? Season = null, int? Episode = null, int? End = null);
+internal sealed record AvailableVideo(string? Quality, int? Season = null, int? Episode = null, int? End = null, bool Timed = true);
 
 internal sealed record AvailabilityReport(AvailableSite[] Servers)
 {

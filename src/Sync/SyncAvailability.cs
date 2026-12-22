@@ -111,15 +111,15 @@ internal sealed partial class SyncLibrary
                 .Select(e => e.Id).Take(10001).ToArray();
             if (children.Length > 10000) return new(server, "Unknown");
             videos = catalog.Visible(children).Values.OfType<Episode>()
-                .Where(e => parents.Contains(e.SeriesId) && Included(e) && query.Includes(e.ParentIndexNumber));
+                .Where(e => parents.Contains(e.SeriesId) && Included(e) && (e.ParentIndexNumber == null || query.Includes(e.ParentIndexNumber)));
         }
 
-        return AvailableSite.Describe(server, query.Type, videos.Where(i => i.RunTimeTicks > 0).Select(i =>
+        return AvailableSite.Describe(server, query.Type, videos.Select(i =>
         {
             var ep = i as Episode;
             var stream = i.GetMediaStreams().FirstOrDefault(s => s.Type == MediaStreamType.Video && !s.IsExternal);
             var quality = AvailableSite.Quality(stream?.Width, stream?.Height, stream?.VideoRange.ToString() == "HDR");
-            return new AvailableVideo(quality, ep?.ParentIndexNumber, ep?.IndexNumber, ep?.IndexNumberEnd);
+            return new AvailableVideo(quality, ep?.ParentIndexNumber, ep?.IndexNumber, ep?.IndexNumberEnd, i.RunTimeTicks > 0);
         }));
     }
 }

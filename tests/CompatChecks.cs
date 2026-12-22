@@ -1,4 +1,5 @@
 using Jellyfin.Plugin.PersonalAI.Sync;
+using Jellyfin.Plugin.PersonalAI;
 
 internal static class CompatChecks
 {
@@ -137,6 +138,54 @@ internal static class CompatChecks
         restarted.Observe([halfway with { Position = 30000000000 }], false);
         check(restarted.Points().Single() is { Position: 30000000000 } next && next.Dominates(known),
             "playback after a restart follows the event known before it");
+    }
+
+    internal static async Task Lookups(Action<bool,string> check)
+    {
+        var shelf = new Shelf();
+        var api = new CompatApi(new HttpClient(shelf), "https://d.test", Guid.NewGuid());
+        async Task<string> Status(string type, string tmdb, params int[] seasons) => (await api.Lookup(shelf.User, "D",
+            AvailabilityQuery.From(new SeerrInput(type, ProviderIds: new() { ["Tmdb"] = tmdb }, Seasons: seasons.Length > 0 ? seasons : null)), default)).Status;
+        check(await Status("Movie", "1") == "Available", "a film inside a collection is found on a server that groups them");
+        check((await api.Catalog(shelf.User, default)).Any(i => i.Media.Ids["Tmdb"] == "1"), "a film inside a collection is synchronized");
+        check(await Status("Movie", "2") == "Unknown", "a film without a known duration is not reported as missing");
+        check(await Status("Series", "3", 1) == "Unknown", "a series whose files have no season is not reported as missing");
+        check(await Status("Series", "4", 1) == "EpisodesAvailable" && await Status("Series", "4", 2) == "NotFound",
+            "a season with no files is missing");
+        check(await Status("Movie", "9") == "NotFound", "a title that is not in the catalog is missing");
+    }
+
+    // A Jellyfin that groups films into collections unless the query says otherwise.
+    private sealed class Shelf : HttpMessageHandler
+    {
+        internal readonly Guid User = Guid.NewGuid();
+        private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            object Row(int id, string type, string? tmdb, long? ticks, int? parent = null, int? season = null, int? episode = null)
+            {
+                var row = new Dictionary<string, object> { ["Id"] = Id(id), ["Type"] = type, ["Name"] = "Title " + id,
+                    ["ProviderIds"] = tmdb == null ? new() : new Dictionary<string, string> { ["Tmdb"] = tmdb },
+                    ["UserData"] = new { PlaybackPositionTicks = 0, Played = false } };
+                if (ticks != null) row["RunTimeTicks"] = ticks;
+                if (parent is { } show) row["SeriesId"] = Id(show);
+                if (season != null) row["ParentIndexNumber"] = season;
+                if (episode != null) row["IndexNumber"] = episode;
+                return row;
+            }
+            var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
+            const long hour = 36000000000;
+            object[] rows = (query["includeItemTypes"], query["parentId"]) switch
+            {
+                ("Series", _) => [Row(3, "Series", "3", null), Row(4, "Series", "4", null)],
+                ("Episode", { } parent) when parent == Id(3).ToString("N") => [Row(31, "Episode", null, hour, 3)],
+                ("Episode", _) => [Row(41, "Episode", null, hour, 4, 1, 1)],
+                _ => [query["collapseBoxSetItems"] == "false" ? Row(1, "Movie", "1", hour) : Row(7, "BoxSet", null, null), Row(2, "Movie", "2", null)]
+            };
+            if (query["ids"] is { } only) rows = rows.Where(r => ((Dictionary<string, object>)r)["Id"].Equals(Guid.Parse(only))).ToArray();
+            object body = request.RequestUri.AbsolutePath == "/Users/Me" ? new { Id = User } : new { TotalRecordCount = rows.Length, Items = rows };
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(body)) });
+        }
     }
 
     private sealed class Plain : HttpMessageHandler
