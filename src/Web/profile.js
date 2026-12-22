@@ -544,6 +544,22 @@
                 await refreshSync();
             };
             const links = t(info, 'Links');
+            if (t(info, 'Restricted')) {
+                const names = { 1:'Trakt', 2:'AniList', 4:'MyAnimeList' };
+                const rows = [...links.map(l => [t(l,'Peer'), 'Unlink', { Id:t(l,'Id') }]),
+                    ...t(t(info,'Jellyfin'),'Links').map(c => [t(c,'Server'), 'Jellyfin/Disconnect', { Server:t(c,'Server'), Session:t(c,'Session') }]),
+                    ...t(t(info,'Services'),'Connections').map(p => [names[t(p,'Provider')], 'Services/Disconnect',
+                        { Provider:t(p,'Provider'), Session:t(p,'Session') }])];
+                syncPanel.hidden = !rows.length;
+                line(syncPanel, 'p', 'El administrador ha limitado el acceso remoto o los dispositivos de tu cuenta, así que no se sincroniza. Aún puedes retirar tus conexiones.');
+                for (const [name, action, data] of rows) control(syncPanel, 'Desconectar ' + name, async () => {
+                    if (!confirm('¿Retirar el acceso a ' + name + '? Se conservará lo ya aplicado.')) return;
+                    const result = await syncPost(action, data);
+                    await refreshSync();
+                    if (result && !t(result,'Revoked')) status.textContent = 'Acceso retirado aquí. Revoca también la autorización en ' + name + '.';
+                });
+                return;
+            }
             const folders = t(info, 'Folders') || [];
             const activating = t(info,'Activating') || [];
             for (const draft of activating) {

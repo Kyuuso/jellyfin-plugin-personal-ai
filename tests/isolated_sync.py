@@ -878,6 +878,30 @@ def versions_lab():
     assert read("a")["Played"] and not read("c")["Played"], (read("a"), read("c"))
     print("PASS - playing a title that was watched before it became visible is not a new view", flush=True)
     forget()
+    ticket = sync("a", "Services/Start", Provider=1)
+    time.sleep(ticket["Interval"] + 0.1)
+    assert sync("a", "Services/Poll", Provider=1)["Connected"]
+    plain_login()
+    ticket = sync("a", "Jellyfin/Start", Server="D", Mode="Future")
+    call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
+    assert sync("a", "Jellyfin/Poll", Server="D")["Connected"]
+    use("a")
+    api("/Users/" + account["Id"] + "/Policy", "POST", dict(account["Policy"], EnableRemoteAccess=False), token=admin)
+    try:
+        info = status("a")
+        assert info["Restricted"] and not {"Folders", "Peers", "Conflicts"} & set(info), info
+        service, remote = info["Services"]["Connections"][0]["Session"], info["Jellyfin"]["Links"][0]["Session"]
+        sync("a", "Now", (403,))
+        sync("a", "Services/Settings", (403,), Provider=1, Session=service, Mask=1, IncludeLinked=False, Minutes=0)
+        sync("a", "Jellyfin/Settings", (403,), Server="D", Session=remote, Rules=dict(Send=15, Receive=15))
+        assert sync("a", "Services/Disconnect", Provider=1, Session=service)["Revoked"]
+        assert sync("a", "Jellyfin/Disconnect", Server="D", Session=remote)["Revoked"]
+        for link in info["Links"]: sync("a", "Unlink", Id=link["Id"])
+        assert len(info["Links"]) == 1 and not stored() and not status("c")["Links"], (info["Links"], stored(), status("c")["Links"])
+    finally:
+        use("a")
+        api("/Users/" + account["Id"] + "/Policy", "POST", account["Policy"], token=admin)
+    print("PASS - an account without remote access can only withdraw its connections", flush=True)
     reset()
 
 

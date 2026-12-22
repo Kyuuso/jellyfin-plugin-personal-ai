@@ -16,7 +16,7 @@ En cada instancia guarda `sync.json` dentro de `DataPath/personal-ai`. Los admin
 }
 ```
 
-B declara A con la URL de A y la misma credencial del par A–B. Para comunicar B y C, añade otra entrada en B y la correspondiente en C con otro secreto. A y C no necesitan una relación directa. El servicio lee la configuración al iniciar. Una cuenta deshabilitada, fuera del horario permitido, sin acceso remoto o con una lista restringida de dispositivos no participa.
+B declara A con la URL de A y la misma credencial del par A–B. Para comunicar B y C, añade otra entrada en B y la correspondiente en C con otro secreto. A y C no necesitan una relación directa. El servicio lee la configuración al iniciar. Una cuenta deshabilitada, fuera del horario permitido, sin acceso remoto o con una lista restringida de dispositivos no participa. Si aún puede iniciar sesión, desde su perfil puede retirar sus vínculos y sus servicios.
 
 ## Cifrado por tramo
 

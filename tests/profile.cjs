@@ -32,6 +32,7 @@ async function run() {
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
     let options;
+    let withdrawn;
     let csv;
     window.confirm = message => { prompt = message; return approved; };
     const before = { Favorite: true, Played: true, Rating: 8, Position: 0, PlayCount: 2 };
@@ -71,6 +72,9 @@ async function run() {
             Rows: [{ Title: 'Example', Type: 'Movie', Before: before, After: after }] };
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
+        else if (path === 'GET Sync' && withdrawn) body = { Enabled: true, Name: 'A', Restricted: true, Jellyfin: { Links: [] },
+            Links: withdrawn.length > 0 ? [] : [{Id:'link-1',Peer:'B'}],
+            Services: { Connections: withdrawn.length > 1 ? [] : [{Provider:1,Session:'trakt-1'}] } };
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
             Waiting: waiting ? [draft] : [],
             Reviewed: reviewed ? [draft] : [],
@@ -125,6 +129,10 @@ async function run() {
         else if (path === 'POST Sync/Confirm') {
             if (stale) return {ok:false,status:409};
             reviewed=false; linked=true;
+        }
+        else if (withdrawn && ['POST Sync/Unlink','POST Sync/Services/Disconnect'].includes(path)) {
+            withdrawn.push(JSON.parse(opts.body));
+            if (path.includes('Services')) body = {Revoked:false};
         }
         else if (path === 'POST Sync/Unlink') linked = reviewed = recognized = waiting = false;
         else throw Error(path);
@@ -354,6 +362,15 @@ async function run() {
     await click('Desvincular');
     assert.ok(!linked);
     assert.equal(panel.querySelector('img'), null);
+    withdrawn = [];
+    await click('Actualizar conexiones');
+    assert.ok(!find('Crear invitación') && !find('Sincronizar ahora') && !find('Guardar Trakt'), 'an excluded account can only withdraw');
+    await click('Desconectar B');
+    assert.deepEqual(withdrawn, [{Id:'link-1'}]);
+    await click('Desconectar Trakt');
+    assert.deepEqual(withdrawn[1], {Provider:1,Session:'trakt-1'});
+    assert.match(panel.textContent, /Revoca también la autorización en Trakt/);
+    assert.ok(panel.querySelector('.sync-panel').hidden, 'nothing is left to withdraw');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

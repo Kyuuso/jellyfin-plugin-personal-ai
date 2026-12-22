@@ -16,7 +16,8 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
     {
         var engine = services.GetRequiredService<SyncEngine>();
         if (Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") || !engine.Store.Config.Enabled ||
-            AccessStore.Owner(User) is not { } id || engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
+            AccessStore.Owner(User) is not { } id || (operation == "Disconnect" ? engine.Catalog.LocalOwner(id)
+            : engine.Catalog.Owner(id)) is not { } user) return StatusCode(403);
         var hub = engine.Providers;
         var provider = request.Provider;
         if (provider is not (1 or 2 or 4)) return BadRequest();

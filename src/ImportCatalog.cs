@@ -33,7 +33,7 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
     }
 
     private static string Title(BaseItem item) => item is Episode ep
-        ? $"{ep.Series.Name} · S{ep.ParentIndexNumber:00}E{ep.IndexNumber:00} · {ep.Name}"
+        ? $"{ep.Series?.Name} · S{ep.ParentIndexNumber:00}E{ep.IndexNumber:00} · {ep.Name}"
         : item.ProductionYear is int year ? $"{item.Name} ({year})" : item.Name;
 
     private static string Identity(BaseItem item)

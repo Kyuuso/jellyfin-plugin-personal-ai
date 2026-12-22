@@ -21,8 +21,14 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
             return StatusCode(403);
         if (!Engine.Store.Config.Enabled) return Ok(new { Enabled = false });
         if (Engine.Store.Unavailable(id)) return Ok(new { Enabled = false, RecoveryRequired = true });
-        if (Engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
         var config = Engine.Store.Config;
+        // An account that can no longer take part still sees its connections, to be able to withdraw them.
+        if (Engine.Catalog.Owner(id) is not { } user)
+            return Engine.Store.Read(id, a => Ok(new
+            {
+                config.Enabled, config.Name, Restricted = true, Services = Engine.Providers.Status(a), Jellyfin = Engine.Compat.Status(a),
+                Links = a.Links.Select(l => new { l.Id, l.Peer }).ToArray()
+            }));
         return Engine.Store.Read(id, a => Ok(new
         {
             config.Enabled, config.Name, Peers = config.Peers!.Select(p => p.Name).ToArray(),
@@ -46,7 +52,8 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
     public async Task<IActionResult> Manage(string actionName, [FromBody] LinkRequest request, CancellationToken ct)
     {
         if (Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") || !Engine.Store.Config.Enabled
-            || AccessStore.Owner(User) is not { } id || Engine.Catalog.Owner(id) is not { } user) return StatusCode(403);
+            || AccessStore.Owner(User) is not { } id
+            || (actionName == "Unlink" ? Engine.Catalog.LocalOwner(id) : Engine.Catalog.Owner(id)) is not { } user) return StatusCode(403);
         try
         {
             var rules = request.Rules ?? new LinkRules();
