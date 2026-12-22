@@ -32,11 +32,12 @@ internal sealed class CompatAccount
         var next = new Dictionary<Guid, CompatState>();
         var empty = new HashSet<Guid>();
         items = items.ToArray();
-        // A title whose file was replaced by one with another name has another ID there.
+        // A title whose file was replaced by one with another name has another ID there. If that server has not kept
+        // its state, the title is as good as new.
         var present = items.Select(i => i.Id).ToHashSet();
         var replaced = Seen.Where(s => s.Value.Point != null && !present.Contains(s.Key)).ToList();
         foreach (var item in items.Where(i => !Seen.ContainsKey(i.Id) && !Empty.Contains(i.Id)))
-            if (replaced.FindIndex(s => item.Media.Compatible(s.Value.Point!.Media)) is >= 0 and var at)
+            if (replaced.FindIndex(s => (item.Value != 0 || s.Value.Value == 0) && item.Media.Compatible(s.Value.Point!.Media)) is >= 0 and var at)
             {
                 var (from, state) = replaced[at];
                 Seen.Remove(from);

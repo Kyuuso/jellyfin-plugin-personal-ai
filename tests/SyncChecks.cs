@@ -279,6 +279,7 @@ internal static class SyncChecks
         Relabelled(check, movie);
         Handovers(check, movie);
         Renamed(check, movie);
+        Administered(check);
         AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
@@ -612,6 +613,81 @@ internal static class SyncChecks
         check(remote.Points().Single() is var more && more.Dominates(stopped) && more.Dominates(away), "it also continues what another server stopped");
     }
 
+    private sealed class Library(string name, bool secret, params string[] folders)
+    {
+        internal string Name = name;
+        internal bool Secret = secret;
+        internal readonly HashSet<string> Folders = [.. folders];
+    }
+
+    // Every short sequence of what an administrator can do with the libraries, while a user excludes the first one.
+    // P is its folder. Jellyfin keeps a renamed library in memory until it restarts or another one takes its name.
+    private static void Administered(Action<bool, string> check)
+    {
+        const int steps = 5, actions = 10;
+        var ids = new[] { "m", "f", "x", "y", "z" }.ToDictionary(n => n, _ => Guid.NewGuid());
+        string leaked = "", extended = "", lost = "";
+        for (var code = 0; code < (int)Math.Pow(actions, steps) * 4; code++)
+        {
+            var (ghosts, polled) = ((code & 1) != 0, (code & 2) != 0);
+            var disk = new List<Library> { new("m", true, "P"), new("f", false, "F") };
+            var memory = new Dictionary<Guid, HashSet<string>>();
+            void Load() { memory.Clear(); foreach (var l in disk) memory[ids[l.Name]] = [.. l.Folders]; }
+            Guid[] rules = [ids["m"]];
+            var map = new LibraryMap(new LibraryMap.Saved([], []));
+            void Poll() => map.Update(disk.Select(l => (ids[l.Name], l.Folders.Select(f => "/" + f).ToArray())), rules, follow => rules = follow(rules));
+            bool Excluded(string folder) => map.Excludes(rules, memory.Where(l => l.Value.Contains(folder)).Select(l => l.Key), "/" + folder + "/a.mkv");
+            void Show(Library l) => memory[ids[l.Name]] = [.. l.Folders];
+            Load();
+            Poll();
+            var did = "";
+            // What has been in an excluded library stays excluded.
+            var tainted = false;
+            string[] deleted = [];
+            for (int step = 0, rest = code / 4; step < steps; step++, rest /= actions)
+            {
+                var secret = disk.Find(l => l.Secret);
+                var films = disk.Find(l => l.Folders.Contains("F"))!;
+                var free = ids.Keys.First(n => disk.All(l => l.Name != n));
+                bool Unused(string folder) => disk.All(l => !l.Folders.Contains(folder));
+                void Rename(Library l) { if (!ghosts) memory.Remove(ids[l.Name]); l.Name = free; Show(l); }
+                void Add(Library l) { disk.Add(l); Show(l); }
+                void Extend(Library l, string folder) { l.Folders.Add(folder); Show(l); }
+                switch (rest % actions)
+                {
+                    case 0 when secret != null: Rename(secret); did += "rename-secret "; break;
+                    case 1: Rename(films); did += "rename-films "; break;
+                    // With the name of the excluded one and without its folders elsewhere, it may be the same one on another disk.
+                    case 2 when Unused("G"): Add(new(free, rules.Contains(ids[free]) && deleted.All(Unused), "G")); did += "create-G "; break;
+                    case 3 when secret != null: memory.Remove(ids[secret.Name]); disk.Remove(secret); deleted = [.. secret.Folders]; did += "delete-secret "; break;
+                    case 4 when Unused("P"): Extend(films, "P"); did += "P-to-films "; break;
+                    case 5 when secret != null && Unused("E"): Extend(secret, "E"); did += "E-to-secret "; break;
+                    case 6: Load(); map = new(map.Current); did += "restart "; break;
+                    case 7 when Unused("P"): Add(new(free, true, "P")); did += "create-P "; break;
+                    case 8 when secret?.Folders.Count > 1 && secret.Folders.Remove("P"): Show(secret); Extend(films, "P"); did += "P-from-secret-to-films "; break;
+                    case 9 when secret != null && Unused("Q"): secret.Folders.Clear(); Extend(secret, "Q"); did += "secret-to-another-disk "; break;
+                    default: step = steps; continue;
+                }
+                tainted |= disk.Any(l => l.Secret && l.Folders.Contains("G"));
+                if (!Excluded("P") && !Unused("P")) leaked = did;
+                if (polled || rest % actions == 6) Poll();
+                if (!Excluded("P") && !Unused("P")) leaked = did;
+            }
+            Load();
+            map = new(map.Current);
+            if (!Excluded("P") && !Unused2("P")) leaked = did;
+            Poll();
+            if (!Excluded("P") && !Unused2("P")) leaked = did;
+            bool Unused2(string folder) => disk.All(l => !l.Folders.Contains(folder));
+            if (!polled) continue;
+            if (Excluded("F") || (!tainted && !Unused2("G") && Excluded("G"))) extended = did;
+            if (disk.Find(l => l.Secret) is { } still && !did.Contains("delete-secret") && still.Folders.Any(f => !Excluded(f))) lost = did;
+        }
+        check(leaked == "", "nothing that an administrator does with the libraries shares an excluded folder: " + leaked);
+        check(extended == "", "an exclusion does not pass to other libraries: " + extended);
+        check(lost == "", "an excluded library stays whole when it is renamed: " + lost);
+    }
+
     // Jellyfin changes the ID of a library when it is renamed, and of a title when its file has another name.
     private static void Renamed(Action<bool, string> check, MediaKey movie)
     {
@@ -619,36 +695,54 @@ internal static class SyncChecks
         try
         {
             var file = Path.Combine(folder, "libraries.json");
-            var (secret, films, renamed) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            var (secret, films, renamed, unknown) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
             var map = new LibraryMap(file);
-            map.Remember([(secret, ["/media/private", "/more/private/"]), (films, ["/media/films"])]);
+            Guid[] Follow(Guid[] ids, params (Guid, string[])[] libraries)
+            {
+                map.Update(libraries, ids, follow => ids = follow(ids));
+                return ids;
+            }
+            bool Covers(Guid id, string? path) => map.Excludes([id], [], path);
+            Follow([], (secret, ["/media/private", "/more/private/"]), (films, ["/media/films"]));
             check(!File.ReadAllText(file).Contains("media"), "the folders of a library are not stored in clear");
             map = new LibraryMap(file);
-            check(map.Covers([secret], "/media/private/Film (2020)/film.mkv") && map.Covers([secret], "/more/private/film.mkv") &&
-                !map.Covers([secret], "/media/films/film.mkv") && !map.Covers([secret], "/media/private films/film.mkv") &&
-                !map.Covers([Guid.NewGuid()], "/media/private/film.mkv") && !map.Covers([secret], null), "a file is recognized by the folders of its library");
-            map.Remember([(secret, []), (films, ["/media/films"])]);
-            check(map.Covers([secret], "/media/private/film.mkv"), "a library that does not know its folders for a moment stays excluded");
-            var shared = Guid.NewGuid();
-            map.Remember([(secret, ["/media/private", "/more/private/"]), (films, ["/media/films"]), (shared, ["/media/films", "/media/other"])]);
-            check(map.Follow([films]).SequenceEqual([films]), "an exclusion does not extend to a library that shares a folder");
-            map.Remember([(renamed, []), (films, ["/media/films"])]);
-            check(map.Follow([secret, films]).SequenceEqual([secret, films]) && map.Covers([secret], "/media/private/film.mkv"),
-                "a library that is being renamed stays excluded");
-            map.Remember([(renamed, ["/media/private"]), (films, ["/media/films"])]);
-            var unknown = Guid.NewGuid();
-            check(map.Follow([secret, films, unknown]).SequenceEqual([renamed, films, unknown]), "a renamed library keeps its exclusion with its new ID");
+            check(Covers(secret, "/media/private/Film (2020)/film.mkv") && Covers(secret, "/more/private/film.mkv") &&
+                !Covers(secret, "/media/films/film.mkv") && !Covers(secret, "/media/private films/film.mkv") && !Covers(secret, null) &&
+                !Covers(unknown, "/media/private/film.mkv") && !map.Excludes([], [secret], "/media/private/film.mkv") &&
+                map.Excludes([unknown], [films, unknown], "/media/films/film.mkv"), "a file is recognized by its library or by its folder");
+            check(Follow([secret], (secret, []), (films, ["/media/films"])).Any(id => Covers(id, "/media/private/film.mkv")), "a library left without folders stays excluded");
+            check(Follow([films], (secret, ["/media/private"]), (films, ["/media/films"]), (unknown, ["/media/films", "/media/other"])).SequenceEqual([films])
+                && Follow([films], (secret, ["/media/private"]), (unknown, ["/media/films", "/media/other"])).SequenceEqual([films]),
+                "an exclusion does not extend to a library that shares a folder");
+            check(Follow([secret, films], (renamed, ["/media/private"]), (films, ["/media/films"])).SequenceEqual([renamed, films]),
+                "a renamed library keeps its exclusion with its new ID");
             var rules = new LinkRules(Exclude: [secret, films]);
             var link = new SyncLink(Guid.NewGuid(), "B", "t", Guid.NewGuid(), DateTimeOffset.UtcNow, [], Rules: rules);
             var account = new SyncAccount { Links = [link], Invites = [new("C", "code", "Future", DateTimeOffset.UtcNow, Rules: rules)],
                 Drafts = [new(link.Id, "B", "t", link.Other, "Future", "", "", DateTimeOffset.UtcNow, rules, Prepared: link)],
                 Jellyfin = [new() { Rules = rules }], Providers = [new() { Provider = 1, Exclude = [secret] }] };
             check(account.Excluded().SequenceEqual([secret, films]), "every exclusion of the account is checked");
-            account.Exclude(map.Follow);
+            account.Exclude(ids => [.. ids.Select(id => id == secret ? renamed : id)]);
             check(account.Excluded().ToHashSet().SetEquals([renamed, films]) && account.Links[0].Policy.Exclude!.Length == 2
                 && account.Links[0] with { Rules = null } == link with { Rules = null }, "every exclusion follows the library and the rest does not change");
-            map.Remember([(renamed, ["/media/private"]), (films, ["/media/films", "/more/private"])]);
-            check(!map.Covers([renamed], "/more/private/film.mkv"), "a folder moved to another library belongs to it");
+            var before = File.ReadAllText(file);
+            try { map.Update([(secret, ["/media/private"]), (films, ["/media/films"])], [renamed], _ => throw new IOException()); }
+            catch (IOException) { }
+            check(File.ReadAllText(file) == before && Follow([renamed], (secret, ["/media/private"]), (films, ["/media/films"])).SequenceEqual([secret]),
+                "a change that could not be saved in the accounts is tried again");
+            // The server stops after the account is saved and before the libraries are.
+            (Guid, string[])[] taken = [(secret, ["/media/films"]), (films, ["/media/private", "/media/other"])];
+            Guid[] kept = [], again = [];
+            try { map.Update(taken, [secret], follow => { kept = follow([secret]); throw new IOException(); }); }
+            catch (IOException) { }
+            map = new LibraryMap(file);
+            check(map.Excludes(kept, [], "/media/private/film.mkv") && !kept.Contains(secret), "a saved exclusion is never ahead of the folders");
+            map.Update(taken, [secret, .. kept], follow => again = follow([secret, .. kept]));
+            check(again.SequenceEqual(kept) && map.Excludes(again, [films], "/media/private/film.mkv") && !map.Excludes(again, [secret], "/media/films/film.mkv"),
+                "trying it again does not add another exclusion");
+            File.WriteAllText(file, "{\"Folders\":{\"" + secret + "\":null},\"Absent\":[]}");
+            map = new LibraryMap(file);
+            check(Follow([secret], (secret, ["/media/private"])).SequenceEqual([secret]) && Covers(secret, "/media/private/a.mkv"), "a damaged file is filled again");
         }
         finally { Directory.Delete(folder, true); }
 
@@ -665,6 +759,26 @@ internal static class SyncChecks
         upgraded.Local[old] = there;
         check(!upgraded.Move(old, item) && upgraded.Local[item] == cleared && !upgraded.Move(Guid.NewGuid(), Guid.NewGuid()),
             "a title that already has its own events keeps them");
+        foreach (var origin in new[] { "imported", "before the link", "from a closed link" })
+        {
+            var plain = new SyncAccount();
+            if (origin == "imported") plain.Observe(old, movie, new(true, 0, null), LocalChange.Import);
+            else if (origin == "before the link") plain.Resume(new SyncAccount(), false, [(old, movie, new(true, 0, null))]);
+            else { plain.Accept(old, there); plain.ForgetRemote(); }
+            check(plain.Identities().Single() == (old, movie) && plain.Expected(old) == -1 && plain.Move(old, item)
+                && plain.Identities().Single() == (item, movie) && !plain.Observe(item, movie, new(true, 0, null), LocalChange.Edit) && plain.Local.Count == 0,
+                "rating a title after its file was replaced is not a new view: " + origin);
+        }
+        var mixed = new SyncAccount();
+        mixed.Accept(old, ProgressPoint.New(Guid.NewGuid(), 1, movie, 30000000000, false, now, []));
+        mixed.Observe(old, movie, new(true, 0, null), LocalChange.Import);
+        check(mixed.Expected(old) == -1 && mixed.Identities().Length == 1 && mixed.Move(old, item) && mixed.Expected(item) == -1
+            && mixed.Applied[item].Position == 30000000000, "an import over a known event keeps both when the file is replaced");
+        mixed.Observe(item, movie, new(false, 0, now), LocalChange.Playback);
+        check(mixed.IsRestarted(item) && mixed.Expected(item) == 0 && mixed.Move(item, old) && mixed.IsRestarted(old), "a restarted title is empty and stays restarted");
+        var history = new SyncAccount();
+        history.Resume(new SyncAccount(), true, [(old, movie, new(true, 0, now)), (item, movie, new(false, 0, null))]);
+        check(history.Local.Count == 1 && history.Titles.Count == 0, "a title with an event does not store its identity twice");
         var remote = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15) };
         remote.Observe([new(old, movie, 24000000000, false, now)], false);
         var first = remote.Points().Single();
@@ -680,6 +794,11 @@ internal static class SyncChecks
         refused.Observe([new(item, movie, 0, false, DateTimeOffset.UnixEpoch)], false);
         check(refused.Delivered.GetValueOrDefault(item) == there.Id && refused.Delivered[sent] == cut && !refused.Delivered.ContainsKey(old),
             "a mark removed on a server without the plugin is not sent again when the file is replaced");
+        var emptied = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15), LastSync = now };
+        emptied.Seen[old] = new(-1, there);
+        emptied.Delivered[old] = there.Id;
+        emptied.Observe([new(item, movie, 0, false, DateTimeOffset.UnixEpoch)], false);
+        check(!emptied.Delivered.ContainsKey(item), "a title that comes back without its state receives it again");
         var copies = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15), Since = now.AddDays(-1) };
         CompatItem[] two = [new(old, movie, 0, true, now), new(item, movie, 0, false, DateTimeOffset.UnixEpoch)];
         copies.Observe(two, false);

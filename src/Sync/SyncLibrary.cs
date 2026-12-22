@@ -142,57 +142,56 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return (changed, skipped + inputs.Count - changed.Length);
     }
 
-    // Before the user can choose one of them.
-    internal Dictionary<Guid, string> Folders(User user)
-    {
-        RememberLibraries();
-        return library.GetUserRootFolder().GetChildren(user, true).OfType<Folder>().DistinctBy(f => f.Id).ToDictionary(f => f.Id, f => f.Name);
-    }
-
-    private void RememberLibraries()
-    {
-        try { store.Libraries.Remember(library.GetUserRootFolder().Children.OfType<CollectionFolder>().Select(f => (f.Id, f.PhysicalLocations))); }
-        // It stays in memory and the next poll saves it.
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-    }
+    internal Dictionary<Guid, string> Folders(User user) => library.GetUserRootFolder().GetChildren(user, true)
+        .OfType<Folder>().DistinctBy(f => f.Id).ToDictionary(f => f.Id, f => f.Name);
 
     // An administrator may have renamed an excluded library, which gives it another ID.
     internal void FollowLibraries()
     {
-        RememberLibraries();
-        foreach (var owner in store.Owners())
-            if (store.Read(owner, a => a.Excluded()) is { Length: > 0 } ids && !store.Libraries.Follow(ids).SequenceEqual(ids))
-                store.UpdateExisting(owner, a => a.Exclude(store.Libraries.Follow));
+        // This reads the disk. In memory, Jellyfin keeps a renamed library with its old ID until it restarts.
+        var folders = library.GetVirtualFolders();
+        // One that has just been created or renamed has no ID yet.
+        if (folders.Any(f => !Guid.TryParse(f.ItemId, out _) || f.Locations == null)) return;
+        var owners = store.Owners();
+        var excluded = owners.SelectMany(owner => store.Read(owner, a => a.Excluded())).Distinct().ToArray();
+        store.Libraries.Update(folders.Select(f => (Guid.Parse(f.ItemId), f.Locations)), excluded, follow =>
+        {
+            foreach (var owner in owners)
+                if (store.Read(owner, a => a.Excluded()) is { Length: > 0 } ids && !follow(ids).SequenceEqual(ids))
+                    store.UpdateExisting(owner, a => a.Exclude(follow));
+        });
     }
 
     internal bool Excluded(BaseItem item, Guid[] excluded) => excluded.Length > 0 &&
-        (library.GetCollectionFolders(item).Any(f => excluded.Contains(f.Id)) || store.Libraries.Covers(excluded, item.Path));
+        store.Libraries.Excludes(excluded, library.GetCollectionFolders(item).Select(f => f.Id), item.Path);
 
     // What is known about a title whose file was replaced by one with another name passes to its new ID.
     internal void FollowFiles(User user)
     {
         var account = store.Read(user.Id, a => a);
-        var known = account.Local.Concat(account.Applied).ToArray();
+        var known = account.Identities();
         if (known.Length == 0) return;
         HashSet<Guid> present;
         using (var db = database.CreateDbContext())
-            present = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(known.Select(k => k.Key).Distinct().ToArray(), e => e.Id).Select(e => e.Id).ToHashSet();
-        var gone = known.Where(k => !present.Contains(k.Key)).ToArray();
+            present = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(known.Select(k => k.Item).Distinct().ToArray(), e => e.Id).Select(e => e.Id).ToHashSet();
+        var gone = known.Where(k => !present.Contains(k.Item)).ToArray();
         if (gone.Length == 0) return;
-        var titles = Candidates(user, gone.Select(g => g.Value).ToArray()).Values.Where(i => account.Known(i.Id, null) == null).ToArray();
+        var recorded = account.Recorded().ToHashSet();
+        var titles = Catalog(user).Visible(Known(gone.Select(g => g.Media).ToArray())).Values.Where(i => !recorded.Contains(i.Id)).ToArray();
         if (titles.Length == 0) return;
+        var items = titles.Select(i => (i.Id, Media: Describe(i))).Where(i => i.Media != null).ToArray();
+        // Jellyfin keeps the state of a replaced file for some time. Without it, the title is as good as new. This has to be
+        // the same reading as in "Inspect", which may be late for a copy that was already there.
         var values = Shown(user, account, titles, data.GetUserDataBatch(titles, user));
-        var items = titles.Select(i => (i.Id, Media: Describe(i))).Where(i => i.Media != null && values.ContainsKey(i.Id)).ToArray();
-        // Jellyfin keeps the state of a replaced file. Another copy of the title has its own.
-        var moves = gone.OrderByDescending(g => g.Value.At).Select(g => (From: g.Key, g.Value, To: items.Where(i => i.Media!.Compatible(g.Value.Media)).ToArray()))
-            .Where(m => m.To.Length == 1 && Same(m.Value, values[m.To[0].Id])).ToArray();
+        var moves = gone.Select(g => (From: g.Item, To: items.Where(i => i.Media!.Compatible(g.Media)).ToArray()))
+            .Where(m => m.To.Length == 1 && (account.Expected(m.From) == 0 || Playback(values[m.To[0].Id]).Value != 0)).ToArray();
         if (moves.Length > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To[0].Id)));
     }
 
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
     {
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
-        var ids = Known(frame.Points);
+        var ids = Known(frame.Points.Select(p => p.Media).ToArray());
         if (ids.Length == 0) return frame;
         // Without the user's own filter, since an excluded library stays excluded when its owner stops seeing it.
         var blocked = library.GetItemList(new InternalItemsQuery
@@ -247,19 +246,19 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return new([account.Node], points, [], revisions);
     }
 
-    private Dictionary<Guid, BaseItem> Candidates(User user, ProgressPoint[] points) => Catalog(user).Visible(Known(points));
+    private Dictionary<Guid, BaseItem> Candidates(User user, ProgressPoint[] points) => Catalog(user).Visible(Known(points.Select(p => p.Media).ToArray()));
 
-    // Everything on this server with one of the identifiers of these events.
-    private Guid[] Known(ProgressPoint[] points)
+    // Everything on this server with one of the identifiers of these titles.
+    private Guid[] Known(MediaKey[] titles)
     {
-        if (points.Length == 0) return [];
+        if (titles.Length == 0) return [];
         using var db = database.CreateDbContext();
-        var values = points.SelectMany(p => p.Media.Ids.Values.Concat(p.Media.Series?.Values.AsEnumerable() ?? []))
+        var values = titles.SelectMany(t => t.Ids.Values.Concat(t.Series?.Values.AsEnumerable() ?? []))
             .Distinct().ToArray();
         // A long history has more values than SQLite accepts as separate parameters.
         var ids = db.Set<BaseItemProvider>().AsNoTracking().WhereOneOrMany(values, p => p.ProviderValue)
             .Select(p => p.ItemId).Distinct().ToArray();
-        if (points.Any(p => p.Media.Kind == "Episode"))
+        if (titles.Any(t => t.Kind == "Episode"))
         {
             var episodes = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(ids.Select(i => (Guid?)i).ToArray(), e => e.SeriesId)
                 .Select(e => e.Id).ToArray();

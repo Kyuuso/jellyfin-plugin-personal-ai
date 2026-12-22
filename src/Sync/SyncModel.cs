@@ -192,7 +192,9 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
     internal bool CanAnswer(int mask, bool forwarded) => Availability && (Send & mask) != 0 && (!forwarded || Forward);
     internal bool Valid() => Send is >= 0 and <= 15 && Receive is >= 0 and <= 15 && Services is >= 0 and <= 7
         && LastSend is >= 0 and <= 15 && LastReceive is >= 0 and <= 15
-        && (Exclude == null || (Exclude.Length <= 64 && !Exclude.Contains(Guid.Empty)));
+        && (Exclude == null || (Exclude.Length <= MaxExcluded && !Exclude.Contains(Guid.Empty)));
+    // Far more than the libraries of a server, since one that changes its folders can add to the list by itself.
+    internal const int MaxExcluded = 1024;
 
     internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0, bool clears = false) =>
         Limit(frame, Send & wanted, Services & services, node, clears && Clears);
@@ -307,6 +309,7 @@ internal sealed record SyncAccount
             // A title that appeared after linking can bring an old state. Keep it before this playback changes it.
             if (change == LocalChange.Start) Baseline[item] = state.Value;
             else Import(item, state.Value);
+            if (Known(item) == null) Titles[item] = media;
             return true;
         }
         var empty = state.Value == 0;
@@ -364,6 +367,11 @@ internal sealed record SyncAccount
     internal bool Recording => Links.Count > 0 || Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0 || c.LastSync != null)
         || Providers.Any(p => p.Mask != 0) || Invites.Count > 0 || Drafts.Count > 0;
 
+    private bool Has(Guid item) => Known(item) != null || Imported.ContainsKey(item) || Baseline.ContainsKey(item);
+    // The titles with something recorded, those with an event first and the last one before the others.
+    internal (Guid Item, MediaKey Media)[] Identities() => [.. Local.Concat(Applied).OrderByDescending(p => p.Value.At).Select(p => (p.Key, p.Value.Media))
+        .Concat(Titles.Where(t => Known(t.Key) == null && Has(t.Key)).Select(t => (t.Key, t.Value)))];
+
     internal Guid[] Recorded() => [.. Local.Keys.Concat(Applied.Keys).Concat(Imported.Keys).Concat(Baseline.Keys).Distinct()];
 
     // Brings the account up to date with these titles, read from Jellyfin after this copy of the account. What changed
@@ -378,9 +386,9 @@ internal sealed record SyncAccount
         {
             var held = Imported.TryGetValue(item, out var last);
             if ((!held || last != state.Value) && !(state.Value == 0 && Forget(item)) && (held || Known(item) != null)) Import(item, state.Value);
-            if (state.Value == 0) continue;
-            if (history) Track(item, media, state, true);
-            else Baseline[item] = state.Value;
+            if (state.Value != 0 && history) Track(item, media, state, true);
+            else if (state.Value != 0) Baseline[item] = state.Value;
+            if (media != null && Known(item) == null && Has(item)) Titles[item] = media;
         }
     }
 
@@ -413,16 +421,21 @@ internal sealed record SyncAccount
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
+    // The state that Jellyfin had when this account last saw the title.
+    internal long Expected(Guid item) => IsRestarted(item) ? 0
+        : Imported.TryGetValue(item, out var value) || Baseline.TryGetValue(item, out value) ? value : Known(item)?.Value ?? 0;
+
     // Jellyfin gives a title another ID when its file is replaced by one with another name.
     internal bool Move(Guid from, Guid to)
     {
-        if (Known(from) == null || Known(to) != null) return false;
+        if (!Has(from) || Has(to)) return false;
         void Rekey<T>(Dictionary<Guid, T> values) { if (values.Remove(from, out var value)) values[to] = value; }
         Rekey(Local);
         Rekey(Applied);
         Rekey(Baseline);
         Rekey(Imported);
         Rekey(Restarted);
+        Rekey(Titles);
         Conflicts = [.. Conflicts.Where(c => c.Item != to).Select(c => c.Item == from ? c with { Item = to } : c)];
         return true;
     }
@@ -448,7 +461,7 @@ internal sealed record SyncAccount
     internal void ForgetRemote()
     {
         if (Links.Count != 0 || Jellyfin.Count != 0) return;
-        foreach (var (item, point) in Applied) Baseline[item] = IsRestarted(item) ? 0 : point.Value;
+        foreach (var (item, point) in Applied) (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
         Applied.Clear();
         LastSync = null;
     }
@@ -462,6 +475,8 @@ internal sealed record SyncAccount
     public Dictionary<Guid, ProgressPoint> Local { get; set; } = [];
     public Dictionary<Guid, long> Baseline { get; set; } = [];
     public Dictionary<Guid, long> Imported { get; set; } = [];
+    // What the titles of those two are, since they have no event that says it.
+    public Dictionary<Guid, MediaKey> Titles { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> Applied { get; set; } = [];
     // Titles that playback stopped at the start left empty, with the point known at that moment.
     public Dictionary<Guid, Guid> Restarted { get; set; } = [];

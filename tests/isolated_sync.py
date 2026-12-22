@@ -961,18 +961,46 @@ def versions_lab():
             time.sleep(1)
         raise AssertionError(("the library was not updated", found))
     file = next(Path("/replace").glob("Versions*/*.mp4"))
-    other = file.with_name(file.stem + " - 2160p.mp4")
-    file.rename(other)
-    try:
-        upgraded = scan(lambda found: len(found) == 1 and found != [copy])[0]
-        for site in "ac":
+
+    @contextmanager
+    def replaced(edition):
+        other = file.with_name(file.stem + " - " + edition + ".mp4")
+        file.rename(other)
+        try:
+            yield scan(lambda found: len(found) == 1 and found != [copy])[0]
+        finally:
+            other.rename(file)
+            scan(lambda found: found == [copy])
+
+    def agreed(item, here, there):
+        for site in "acac":
             sync(site, "Now")
-        assert progress("a", main) == (0, True) and progress("c", upgraded) == (0, False), (progress("a", main), progress("c", upgraded))
+        assert (progress("a", main), progress("c", item)) == (here, there), (progress("a", main), progress("c", item))
         assert not status("a")["Conflicts"] and not status("c")["Conflicts"], (status("a")["Conflicts"], status("c")["Conflicts"])
-    finally:
-        other.rename(file)
-        scan(lambda found: found == [copy])
+    with replaced("2160p") as item:
+        agreed(item, (0, True), (0, False))
     print("PASS - a mark removed here does not come back when the file is replaced", flush=True)
+    issued = call("c", "/AI/Keys", "POST", {"Name": "Upgrade", "Permissions": {"Library": True, "WriteRatings": True, "WritePlayed": True}})
+
+    def imported():
+        use("c")
+        batch = api("/AI/Imports", "POST", {"Items": [{"Type": "Movie", "Id": copy, "Played": True}]}, key=issued["Key"])
+        call("c", "/AI/Imports/" + batch["Id"] + "/Confirm", "POST", {})
+        assert progress("c", copy) == (0, True), progress("c", copy)
+    for before in (0, 9000000000):
+        reset()
+        forget()
+        sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+        if before:
+            seek("a", main, before)
+            agreed(copy, (before, False), (before, False))
+        imported()
+        sync("c", "Now")
+        with replaced("1080p" if before else "720p") as item:
+            agreed(item, (before, False), (0, True))
+            call("c", "/UserItems/" + item + "/UserData", "POST", {"ItemId": item, "Rating": 7})
+            agreed(item, (before, False), (0, True))
+    print("PASS - an imported mark is still not activity when the file is replaced", flush=True)
     reset()
     forget()
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
@@ -1011,10 +1039,13 @@ def versions_lab():
         sync("a", "Rules", Id=status("a")["Links"][0]["Id"], Rules=dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=ids, Services=0))
     exclude(folders["Local"])
 
-    def rename(name, new):
+    def rename(name, new, another=None):
         """Jellyfin keeps the library with its old ID in memory until it restarts."""
         use("a")
         api("/Library/VirtualFolders/Name?" + urllib.parse.urlencode(dict(name=name, newName=new, refreshLibrary="true")), "POST", token=admin)
+        if another:
+            api("/Library/VirtualFolders?" + urllib.parse.urlencode(dict(name=another, collectionType="movies", refreshLibrary="true", paths="/editions")),
+                "POST", {"LibraryOptions": {"EnableInternetProviders": False, "EnableRealtimeMonitor": False, "TypeOptions": []}}, token=admin)
         time.sleep(5)
         api("/System/Restart", "POST", token=admin)
         time.sleep(5)
@@ -1028,7 +1059,8 @@ def versions_lab():
             time.sleep(1)
         raise AssertionError("the library was not renamed")
     try:
-        new = rename("Local", "Private")
+        # Another library takes the old name, and with it the old ID.
+        new = rename("Local", "Private", "Local")
         call("a", "/UserPlayedItems/" + main, "POST", {})
         for _ in range(9):
             sync("c", "Now")
@@ -1036,7 +1068,10 @@ def versions_lab():
             time.sleep(5)
         saved = status("a")["Links"][0]["Rules"]["Exclude"]
         assert saved == [new] != [folders["Local"]], (saved, new, folders)
+        assert {f["Name"]: f["Id"] for f in status("a")["Folders"]}["Local"] == folders["Local"].replace("-", ""), status("a")["Folders"]
     finally:
+        use("a")
+        api("/Library/VirtualFolders?name=Local&refreshLibrary=true", "DELETE", token=admin)
         assert rename("Private", "Local") == folders["Local"]
     exclude()
     print("PASS - a renamed library stays excluded", flush=True)
