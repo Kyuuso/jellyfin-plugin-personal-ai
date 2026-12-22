@@ -75,6 +75,13 @@ def availability_lab():
         lookup("Availability?UserId=1",movie,(400,))
         lookup("Requests/Send",dict(movie,Force=True),(400,))
         assert set(sites(lookup("Availability",movie))) == {"A"}
+        versions = sites(lookup("Availability",dict(Type="Movie",ProviderIds={"Tmdb":"87001"})))["A"]
+        assert versions["Status"] == "Available" and versions["Qualities"] == ["720p","SD"], versions
+        print("PASS - every version of a film counts for its quality", flush=True)
+        rules("a","b",Send=1,Receive=4)
+        for _ in range(2): rules("a","b",Send=0,Receive=0)
+        saved = next(l for l in status("a")["Links"] if l["Peer"] == "B")["Rules"]
+        assert (saved["Send"],saved["Receive"],saved["LastSend"],saved["LastReceive"]) == (0,0,1,4), saved
         rules("a","b")
         assert set(sites(lookup("Availability",movie))) == {"A"}
         for src, dst in (("b","a"),("b","c"),("c","b")): rules(src,dst)
@@ -869,6 +876,8 @@ def plain_lab():
     assert sync("b","Services/Disconnect",Provider=1,Session=auth)["Revoked"]
     print("PASS - Quick Connect playback reached B and produced no Trakt POST", flush=True)
     with agent("b", Availability=True) as lookup:
+        cuts = sites(lookup("Availability", dict(Type="Movie", ProviderIds={"Tmdb":"87003"})))["D"]
+        assert cuts["Status"] == "Available" and cuts["Qualities"] == ["720p","SD"], cuts
         available = lookup("Availability", dict(Type="Movie", ProviderIds={"Tmdb":"67890"}))
         assert available["Status"] == "AvailableElsewhere" and sites(available)["D"]["Status"] == "Available", available
         print("PASS - stock Jellyfin D, opt-in availability with its own Quick Connect identity", flush=True)
@@ -888,6 +897,8 @@ def plain_lab():
     after = read("d")
     assert after["PlaybackPositionTicks"] == 20000000000, status("b")["Jellyfin"]
     assert all(after.get(k)==before.get(k) for k in ("Rating","PlayCount","IsFavorite"))
+    assert before["LastPlayedDate"].startswith("2026-01-03") and after["LastPlayedDate"] > before["LastPlayedDate"], (before,after)
+    print("PASS - D receives the date of the activity", flush=True)
     sync("b","Now")
     assert status("b")["Jellyfin"]["Links"][0]["Sent"] == 1
     assert sync("b","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
@@ -929,12 +940,19 @@ def plain_lab():
     assert sync("a","Jellyfin/Poll",Server="D")["Connected"]
     session = status("a")["Jellyfin"]["Links"][0]["Session"]
     sync("a","Jellyfin/Settings",Server="D",Rules=dict(Send=0,Receive=15),Session=session)
+    # Until the first reading, saving the settings also restarts the period.
+    sync("a","Now")
     mine = movies["a"][0]["Id"]
     call("a","/UserItems/"+mine+"/UserData","POST",{"ItemId":mine,"Rating":7})
     sync("a","Jellyfin/Settings",Server="D",Rules=dict(Send=15,Receive=15),Session=session)
     sync("a","Now")
     assert read("a")["Played"] and not read("d")["Played"], (read("a"), read("d"))
     print("PASS - rating an old title on a receive-only link is not activity", flush=True)
+    for send, receive in ((1,4),(0,0),(0,0)):
+        sync("a","Jellyfin/Settings",Server="D",Rules=dict(Send=send,Receive=receive),Session=session)
+    saved = status("a")["Jellyfin"]["Links"][0]["Rules"]
+    assert (saved["Send"],saved["Receive"],saved["LastSend"],saved["LastReceive"]) == (0,0,1,4), saved
+    print("PASS - a paused link remembers its categories", flush=True)
     assert sync("a","Jellyfin/Disconnect",Server="D",Session=session)["Revoked"]
     reset()
     print("PASS - stock Jellyfin D, Quick Connect, opt-in, D ↔ empty B ↔ A, account isolation, permissions, logout and Future")

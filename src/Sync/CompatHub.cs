@@ -59,10 +59,12 @@ internal sealed class CompatAccount
             var discovered = old == null ? !Empty.Contains(item.Id) : old.Gone;
             var now = DateTimeOffset.UtcNow;
             var dated = item.At > DateTimeOffset.UnixEpoch && item.At <= now;
+            // A mark set by hand keeps the old date of the title. Only a date after the last reading belongs to this change.
+            var played = dated && (discovered || item.At > LastSync) ? item.At : now;
             var baseline = Mode == "Future" && (initial || (discovered && (!dated || item.At <= Since)));
             var value = baseline ? null :
                 ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
-                    discovered && dated ? item.At : now,
+                    played,
                     old?.Point is { } prior ? [prior] : [], initial || (discovered && (!dated || item.At <= Since)));
             if (value != null) Revision = value.Sequence;
             next[item.Id] = new(item.Value, value);

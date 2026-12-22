@@ -318,6 +318,14 @@ async function run() {
     assert.equal(rules.Receive, 0);
     assert.deepEqual(rules.Exclude, ['folder']);
     rules.Exclude = ['folder', 'gone'];
+    Object.assign(rules, { Send: 0, Receive: 0, LastSend: 1, LastReceive: 4 });
+    await click('Actualizar conexiones');
+    const paused = panel.querySelector('.sync-link .sync-direction');
+    assert.equal(paused.value, 'none');
+    paused.value = 'both';
+    await click('Guardar vínculo');
+    assert.deepEqual([rules.Send, rules.Receive], [1, 4], 'resuming a link must not widen it');
+    rules.Exclude = ['folder', 'gone'];
     await click('Actualizar conexiones');
     assert.match(panel.querySelector('.sync-link').textContent, /Bibliotecas que ahora no ves y siguen excluidas: 1\./);
     await click('Guardar Trakt');

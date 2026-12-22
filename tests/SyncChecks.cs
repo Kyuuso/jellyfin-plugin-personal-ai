@@ -141,6 +141,10 @@ internal static class SyncChecks
         var historical = later with { Historical = true };
         var frame = new SyncFrame([b, c], [historical, first], []);
         var defaults = new LinkRules();
+        var paused = new LinkRules(Send: 0, Receive: 0).Remember(new(Send: 1, Receive: 4));
+        check(paused is { LastSend: 1, LastReceive: 4 } && paused.Remember(paused) is { LastSend: 1, LastReceive: 4 }
+            && new LinkRules(Send: 2, Receive: 0).Remember(paused) is { LastSend: 0, LastReceive: 4 }, "a paused direction remembers its categories");
+        check(!new LinkRules(LastSend: 16).Valid(), "remembered categories are validated");
         var permission = defaults with { Availability = true };
         check(!defaults.CanAsk(3) && !defaults.CanAnswer(3, false) && permission.CanAsk(3) && permission.CanAnswer(12, true),
             "availability requires opt-in on each account");

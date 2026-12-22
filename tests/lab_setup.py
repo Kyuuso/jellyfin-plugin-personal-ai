@@ -31,6 +31,8 @@ ssl('req', '-config', 'empty.cnf', '-x509', '-newkey', 'rsa:2048', '-nodes', '-d
 shared = {p: secrets.token_urlsafe(32) for p in ['ab', 'ac', 'bc']}
 sub.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=128x72:r=1', '-t',
          '6000', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', str(w/'movie.mp4')], check=True)
+sub.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=1280x720:r=1', '-t',
+         '6000', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', str(w/'large.mp4')], check=True)
 
 # Test doubles exist solely inside these internal Docker networks. Never install their CA on the host.
 mock_hosts = ['auth.trakt.tv', 'api.trakt.tv', 'graphql.anilist.co', 'myanimelist.net', 'api.myanimelist.net', 'seerr.pai.test']
@@ -89,9 +91,16 @@ for s in 'abcd':
         grouped = d/'media/Versions (2026) [tmdbid-87001]'
         grouped.mkdir()
         for cut in ([' - 1080p', ' - 2160p'] if s == 'a' else ['']):
-            shutil.copy(w/'movie.mp4', grouped/f'Versions (2026) [tmdbid-87001]{cut}.mp4')
+            shutil.copy(w/('large.mp4' if '2160p' in cut else 'movie.mp4'), grouped/f'Versions (2026) [tmdbid-87001]{cut}.mp4')
         (grouped/'movie.nfo').write_text('<movie><title>Versions</title><year>2026</year>'
             '<uniqueid type="tmdb" default="true">87001</uniqueid><tmdbid>87001</tmdbid></movie>')
+    if s == 'd':
+        grouped = d/'media/Two Cuts (2026) [tmdbid-87003]'
+        grouped.mkdir()
+        for cut, source in ((' - 1080p', 'movie.mp4'), (' - 2160p', 'large.mp4')):
+            shutil.copy(w/source, grouped/f'Two Cuts (2026) [tmdbid-87003]{cut}.mp4')
+        (grouped/'movie.nfo').write_text('<movie><title>Two Cuts</title><year>2026</year>'
+            '<uniqueid type="tmdb" default="true">87003</uniqueid><tmdbid>87003</tmdbid></movie>')
     certificate(d/'tls', s, [f'{s}.pai.test'])
     (d/'tls/nginx.conf').write_text('''
 events {}

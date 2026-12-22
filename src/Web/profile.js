@@ -337,8 +337,8 @@
             direction.className = 'sync-direction';
             const masks = line(parent, 'div', '');
             masks.className = 'sync-masks';
-            const incoming = maskPicker(masks, 'Recibir', receive || 15);
-            const outgoing = maskPicker(masks, 'Enviar', send || 15);
+            const incoming = maskPicker(masks, 'Recibir', receive || t(rules, 'LastReceive') || 15);
+            const outgoing = maskPicker(masks, 'Enviar', send || t(rules, 'LastSend') || 15);
             direction.onchange = () => {
                 masks.children[0].hidden = ['out','none'].includes(direction.value);
                 masks.children[1].hidden = ['in','none'].includes(direction.value);

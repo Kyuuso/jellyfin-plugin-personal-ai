@@ -114,9 +114,12 @@ internal sealed partial class SyncLibrary
                 .Where(e => parents.Contains(e.SeriesId) && Included(e) && (e.ParentIndexNumber == null || query.Includes(e.ParentIndexNumber)));
         }
 
-        return AvailableSite.Describe(server, query.Type, videos.Select(i =>
+        // Other versions of a title may have another quality, or be in a library this account cannot see.
+        IEnumerable<BaseItem> Versions(BaseItem item) => item is Video video
+            ? video.GetAllVersions().Where(v => v.Id == item.Id || (v.IsVisibleStandalone(user) && Included(v))) : [item];
+        return AvailableSite.Describe(server, query.Type, videos.SelectMany(Versions, (main, i) =>
         {
-            var ep = i as Episode;
+            var ep = main as Episode;
             var stream = i.GetMediaStreams().FirstOrDefault(s => s.Type == MediaStreamType.Video && !s.IsExternal);
             var quality = AvailableSite.Quality(stream?.Width, stream?.Height, stream?.VideoRange.ToString() == "HDR");
             return new AvailableVideo(quality, ep?.ParentIndexNumber, ep?.IndexNumber, ep?.IndexNumberEnd, i.RunTimeTicks > 0);

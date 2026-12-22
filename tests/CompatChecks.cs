@@ -130,6 +130,18 @@ internal static class CompatChecks
 
         PlainHistory(check, key);
 
+        // A server that was unreachable for days reports when each title was really played.
+        var late = new CompatAccount { Mode = "Future", Rules = new(), Since = DateTimeOffset.UtcNow.AddDays(-9) };
+        late.Observe([halfway with { At = DateTimeOffset.UtcNow.AddDays(-8) }], true);
+        late.LastSync = DateTimeOffset.UtcNow.AddDays(-4);
+        var evening = DateTimeOffset.UtcNow.AddDays(-3);
+        late.Observe([halfway with { Position = 30000000000, At = evening }], false);
+        check(late.Points().Single().At == evening, "activity found late keeps the date it had");
+        late.LastSync = DateTimeOffset.UtcNow.AddDays(-2);
+        // Marking a title by hand keeps its old date.
+        late.Observe([halfway with { Position = 0, Played = true, At = evening }], false);
+        check(late.Points().Single() is { Played: true } marked && marked.At > DateTimeOffset.UtcNow.AddMinutes(-1), "a mark with an old date is dated when it is found");
+
         // Both sides had watched it. Removing the mark there is a decision of that server.
         var third = ProgressPoint.New(Guid.NewGuid(), 1, key, 0, true, DateTimeOffset.UtcNow, []);
         foreach (var state in new[] { done, halfway })
@@ -255,6 +267,14 @@ internal static class CompatChecks
             AvailabilityQuery.From(new SeerrInput(type, ProviderIds: new() { ["Tmdb"] = tmdb }, Seasons: seasons.Length > 0 ? seasons : null)), default)).Status;
         check(await Status("Movie", "1") == "Available", "a film inside a collection is found on a server that groups them");
         check((await api.Catalog(shelf.User, default)).Any(i => i.Media.Ids["Tmdb"] == "1"), "a film inside a collection is synchronized");
+        var cuts = await api.Lookup(shelf.User, "D", AvailabilityQuery.From(new SeerrInput("Movie", ProviderIds: new() { ["Tmdb"] = "1" })), default);
+        check(cuts.Qualities!.SequenceEqual(["1080p", "4K"]), "every version of a film counts for its quality");
+        var target = (await api.Catalog(shelf.User, default)).Single(i => i.Media.Ids.GetValueOrDefault("Tmdb") == "1");
+        var seen = new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero);
+        check(await api.Write(target, ProgressPoint.New(Guid.NewGuid(), 1, target.Media, 9000000000, false, seen, []), default)
+            && shelf.Saved!.LastPlayedDate == seen, "a plain Jellyfin receives the date of the activity");
+        await api.Write(target with { Position = 9000000000, At = seen }, ProgressPoint.New(Guid.NewGuid(), 1, target.Media, 9100000000, false, DateTimeOffset.UnixEpoch, []), default);
+        check(shelf.Saved is { PlaybackPositionTicks: 9100000000, LastPlayedDate: null }, "an unknown date does not replace the one it has");
         check(await Status("Movie", "2") == "Unknown", "a film without a known duration is not reported as missing");
         check(await Status("Series", "3", 1) == "Unknown", "a series whose files have no season is not reported as missing");
         check(await Status("Series", "4", 1) == "EpisodesAvailable" && await Status("Series", "4", 2) == "NotFound",
@@ -266,6 +286,8 @@ internal static class CompatChecks
     private sealed class Shelf : HttpMessageHandler
     {
         internal readonly Guid User = Guid.NewGuid();
+        internal sealed record State(bool Played, long PlaybackPositionTicks, DateTimeOffset? LastPlayedDate);
+        internal State? Saved;
         private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -278,7 +300,20 @@ internal static class CompatChecks
                 if (parent is { } show) row["SeriesId"] = Id(show);
                 if (season != null) row["ParentIndexNumber"] = season;
                 if (episode != null) row["IndexNumber"] = episode;
+                object[] Video(int width) => [new { Type = "Audio" }, new { Type = "Video", Width = width, VideoRange = "SDR" }];
+                if (id == 1) row["MediaStreams"] = Video(1920);
+                if (id == 1 && request.RequestUri!.Query.Contains("MediaSources"))
+                    row["MediaSources"] = new[] { new { RunTimeTicks = ticks, MediaStreams = Video(1920) }, new { RunTimeTicks = ticks, MediaStreams = Video(3840) } };
                 return row;
+            }
+            if (request.RequestUri!.AbsolutePath.StartsWith("/UserItems/"))
+            {
+                // Like Jellyfin, accept names in any case and leave out empty values.
+                if (request.Method == HttpMethod.Post)
+                    Saved = System.Text.Json.JsonSerializer.Deserialize<State>(request.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult(),
+                        System.Text.Json.JsonSerializerOptions.Web);
+                return Task.FromResult(new HttpResponseMessage { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(Saved ?? new(false, 0, null),
+                    new System.Text.Json.JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull })) });
             }
             var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
             const long hour = 36000000000;

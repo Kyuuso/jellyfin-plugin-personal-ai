@@ -78,7 +78,7 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
             while (true)
             {
                 var page = await Call(HttpMethod.Get, "Items?recursive=true&enableUserData=false&enableImages=false" +
-                    "&excludeLocationTypes=Virtual&collapseBoxSetItems=false&fields=ProviderIds" + (streams ? ",MediaStreams" : "") +
+                    "&excludeLocationTypes=Virtual&collapseBoxSetItems=false&fields=ProviderIds" + (streams ? ",MediaSources" : "") +
                     $"&includeItemTypes={type}&sortBy=SortName&startIndex={rows.Count}&limit=250" + extra, ct);
                 var total = page.GetProperty("TotalRecordCount").GetInt32();
                 var batch = page.GetProperty("Items").EnumerateArray().ToArray();
@@ -104,17 +104,23 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
                     Guid.Parse(row.GetProperty(movie ? "Id" : "SeriesId").GetString()!) != id) continue;
                 var season = Number(row, "ParentIndexNumber");
                 if (movie ? !query.Matches(Ids(row)) : season != null && !query.Includes(season)) continue;
-                string? quality = null;
-                if (row.TryGetProperty("MediaStreams", out var streams) && streams.ValueKind == JsonValueKind.Array)
-                    foreach (var stream in streams.EnumerateArray())
-                    {
-                        if (stream.GetProperty("Type").GetString() != "Video") continue;
-                        quality = AvailableSite.Quality(Number(stream,"Width"), Number(stream,"Height"),
-                            stream.TryGetProperty("VideoRange",out var range) && range.GetString() == "HDR");
-                        break;
-                    }
-                videos.Add(new(quality, season, Number(row,"IndexNumber"), Number(row,"IndexNumberEnd"),
-                    row.TryGetProperty("RunTimeTicks", out var duration) && duration.ValueKind == JsonValueKind.Number && duration.GetInt64() > 0));
+                // Each source is one version of the title.
+                var sources = row.TryGetProperty("MediaSources", out var list) && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() > 0
+                    ? list.EnumerateArray().ToArray() : [row];
+                foreach (var source in sources)
+                {
+                    string? quality = null;
+                    if (source.TryGetProperty("MediaStreams", out var streams) && streams.ValueKind == JsonValueKind.Array)
+                        foreach (var stream in streams.EnumerateArray())
+                        {
+                            if (stream.GetProperty("Type").GetString() != "Video") continue;
+                            quality = AvailableSite.Quality(Number(stream,"Width"), Number(stream,"Height"),
+                                stream.TryGetProperty("VideoRange",out var range) && range.GetString() == "HDR");
+                            break;
+                        }
+                    videos.Add(new(quality, season, Number(row,"IndexNumber"), Number(row,"IndexNumberEnd"), source.TryGetProperty("RunTimeTicks",
+                        out var duration) && duration.ValueKind == JsonValueKind.Number && duration.GetInt64() > 0));
+                }
             }
         }
         return AvailableSite.Describe(server, query.Type, videos);
@@ -178,7 +184,8 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
         var before = Parse(item.Id, item.Media, await Call(HttpMethod.Get, path, ct));
         if (before.Same(point)) return true;
         if (before.Played || before.Value != item.Value || before.At != item.At) return false;
-        await Call(HttpMethod.Post, path, ct, new { ItemId = item.Id, point.Played, PlaybackPositionTicks = point.Position });
+        await Call(HttpMethod.Post, path, ct, new { ItemId = item.Id, point.Played, PlaybackPositionTicks = point.Position,
+            LastPlayedDate = point.At == DateTimeOffset.UnixEpoch ? (DateTime?)null : point.At.UtcDateTime });
         return Parse(item.Id, item.Media, await Call(HttpMethod.Get, path, ct)).Same(point);
     }
 }

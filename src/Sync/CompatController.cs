@@ -28,8 +28,8 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
                 case "Preview" or "Settings" when request.Rules is { Services: 0 } rules && rules.Valid():
                     var folders = engine.Catalog.Folders(user).Keys;
                     if ((rules.Exclude ?? []).Except(folders).Any()) return BadRequest();
-                    rules = rules with { Exclude = LinkRules.Keep(engine.Store.Read(id, a => a.Jellyfin
-                        .Find(c => c.Server == request.Server && c.Node == request.Session)?.Rules.Exclude), rules.Exclude, folders) };
+                    var saved = engine.Store.Read(id, a => a.Jellyfin.Find(c => c.Server == request.Server && c.Node == request.Session)?.Rules);
+                    rules = rules.Remember(saved) with { Exclude = LinkRules.Keep(saved?.Exclude, rules.Exclude, folders) };
                     if (!rules.Valid()) return BadRequest();
                     if (operation == "Preview")
                     {

@@ -209,7 +209,8 @@ public sealed class SeerrHub : IDisposable
                 }
                 catch (SeerrFault) { /* The POST was refused even if the quota lookup failed. */ }
             }
-            Finish(owner, entries, entry, f.Code);
+            // A rate limit is temporary, and the request was not created. The owner can confirm it again.
+            Finish(owner, entries, entry, agent == null && f.Status == 429 ? "Pending" : f.Code);
             throw;
         }
         catch (SeerrFault) { return new("Uncertain", Item: entry.Item); }

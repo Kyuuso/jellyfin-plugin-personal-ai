@@ -172,6 +172,18 @@ internal static class SeerrChecks
                 check((await raceHub.List(owner, default))[0].Status == "SeerrDenied" && raceApi.Posts == 3,
                     "an unavailable quota check cannot turn a definitive refusal into uncertain delivery");
             }
+            var limitApi = new FakeSeerr(owner) { LimitPost = true };
+            using (var limitHub = new SeerrHub(Path.Combine(root, "limit"), keys, "https://seerr.test/sub", "fixture", limitApi))
+            {
+                var heldId = (await limitHub.Act(propose, "Propose", film, () => true, default)).Item!.Id;
+                await Fails(() => limitHub.Review(owner, heldId, true, () => true, default), "RateLimited");
+                check((await limitHub.List(owner, default)).Single().Status == "Pending" && limitApi.Posts == 1, "a rate limit keeps the proposal pending without a retry");
+                limitApi.LimitPost = false;
+                check((await limitHub.Review(owner, heldId, true, () => true, default)).Status == "Submitted", "it can be confirmed again later");
+                limitApi.LimitPost = true;
+                await Fails(() => limitHub.Act(send, "Send", new SeerrInput("Movie", ProviderIds: new() { ["Tmdb"] = "44" }), () => true, default), "RateLimited");
+                check((await limitHub.List(owner, default)).Count(i => i.Status == "Pending") == 0, "a direct request that was limited does not wait for the owner");
+            }
             var slowApi = new FakeSeerr(owner);
             using (var slowHub = new SeerrHub(Path.Combine(root, "closed-page"), keys, "https://seerr.test/sub", "fixture", slowApi))
             {
@@ -243,7 +255,7 @@ internal static class SeerrChecks
         public int Calls, Posts, Account = 10;
         public int? MoviesLeft, SeasonsLeft;
         public bool WrongUser, Unlinked, Available, Timeout, NoLink;
-        public bool DenyPost, ConsumeSlot, FailRecheck, QuotaUnavailable;
+        public bool LimitPost, DenyPost, ConsumeSlot, FailRecheck, QuotaUnavailable;
         public string? LastBody;
         public Action? OnPost;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
@@ -288,6 +300,7 @@ internal static class SeerrChecks
                 if (ConsumeSlot) SeasonsLeft--;
                 if (FailRecheck) QuotaUnavailable = true;
                 if (DenyPost) return Reply(new { }, 403);
+                if (LimitPost) return Reply(new { }, 429);
                 return Reply(new { id = 88, status = 1, requestedBy = new { id = Account },
                     seasons = LastBody.Contains("\"tv\"") ? new[] { new { seasonNumber = 2 } } : null }, 201);
             }

@@ -163,14 +163,23 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
 
 // Movie watched/resume = 1/2, episode watched/resume = 4/8. Services are independent and opt-in.
 public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = true, bool Forward = true,
-    Guid[]? Exclude = null, int Services = 0, bool Clears = false, bool Availability = false)
+    Guid[]? Exclude = null, int Services = 0, bool Clears = false, bool Availability = false,
+    int LastSend = 0, int LastReceive = 0)
 {
+    // Pausing a direction keeps its categories, so that resuming it does not open the others.
+    internal LinkRules Remember(LinkRules? saved) => this with
+    {
+        LastSend = Send != 0 ? 0 : saved is { Send: > 0 } s ? s.Send : saved?.LastSend ?? 0,
+        LastReceive = Receive != 0 ? 0 : saved is { Receive: > 0 } r ? r.Receive : saved?.LastReceive ?? 0
+    };
+
     // A library that is not visible now cannot be offered in the profile, so its exclusion stays.
     internal static Guid[] Keep(Guid[]? saved, Guid[]? chosen, ICollection<Guid> visible) =>
         (saved ?? []).Where(id => !visible.Contains(id) || (chosen ?? []).Contains(id)).Union(chosen ?? []).ToArray();
     internal bool CanAsk(int mask) => Availability && (Receive & mask) != 0;
     internal bool CanAnswer(int mask, bool forwarded) => Availability && (Send & mask) != 0 && (!forwarded || Forward);
     internal bool Valid() => Send is >= 0 and <= 15 && Receive is >= 0 and <= 15 && Services is >= 0 and <= 7
+        && LastSend is >= 0 and <= 15 && LastReceive is >= 0 and <= 15
         && (Exclude == null || (Exclude.Length <= 64 && !Exclude.Contains(Guid.Empty)));
 
     internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0, bool clears = false) =>
