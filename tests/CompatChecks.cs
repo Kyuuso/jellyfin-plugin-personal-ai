@@ -361,6 +361,26 @@ internal static class CompatChecks
             check(stock.Posts <= 2 && link.Error == "Authorization", "an invalid session stops the writes"));
     }
 
+    // Quick Connect hands over a session only once.
+    internal static async Task SignIn(Action<bool,string> check)
+    {
+        var root = Directory.CreateTempSubdirectory("sync-signin-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "sync.json"), System.Text.Json.JsonSerializer.Serialize(
+                new SyncConfig(true, "B", [], Jellyfin: [new("D", "https://d.test")])));
+            var store = new SyncStore(root.FullName);
+            using var closed = new CancellationTokenSource();
+            var stock = new Stock(1, _ => null) { OnSignIn = closed.Cancel };
+            using var hub = new CompatHub(store) { Http = new HttpClient(stock), Vault = new ProviderVault(new byte[32]) };
+            var owner = Guid.NewGuid();
+            await hub.Start(owner, "D", "Merge", default);
+            try { await hub.Poll(owner, "D", closed.Token); } catch (OperationCanceledException) { }
+            check(store.Read(owner, a => a.Jellyfin.SingleOrDefault()?.User) == stock.User, "closing the page does not leave an unknown session open");
+        }
+        finally { root.Delete(true); }
+    }
+
     // What the user changes while a poll of a slow server runs.
     internal static async Task Closing(Action<bool,string> check)
     {
@@ -443,6 +463,7 @@ internal static class CompatChecks
         internal readonly Guid User = Guid.NewGuid();
         internal readonly HashSet<int> Played = [];
         internal int Posts, PageDelay, WriteDelay, Pages, Closed;
+        internal Action? OnSignIn;
         private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -451,6 +472,14 @@ internal static class CompatChecks
             object? body = null;
             if (path == "/Users/Me") body = new { Id = User };
             else if (path == "/Sessions/Logout") Closed++;
+            else if (path == "/QuickConnect/Initiate") body = new { Code = "123456", Secret = "test-secret" };
+            else if (path == "/QuickConnect/Connect") body = new { Authenticated = true };
+            else if (path == "/Users/AuthenticateWithQuickConnect")
+            {
+                OnSignIn?.Invoke();
+                await Task.Delay(20, ct);
+                body = new { AccessToken = "test-token", User = new { Id = User, Name = "Test" } };
+            }
             else if (path.StartsWith("/UserItems/"))
             {
                 var n = Enumerable.Range(1, films).Single(n => path.Contains(Id(n).ToString("N")));

@@ -57,7 +57,8 @@ internal sealed class CompatApi(HttpClient http, string url, Guid device, string
     {
         var data = await Call(HttpMethod.Get, "QuickConnect/Connect?secret=" + Uri.EscapeDataString(secret), ct);
         if (!data.GetProperty("Authenticated").GetBoolean()) return null;
-        var auth = await Call(HttpMethod.Post, "Users/AuthenticateWithQuickConnect", ct, new { Secret = secret });
+        // The server opens the session at once. Closing the page now must not lose its token.
+        var auth = await Call(HttpMethod.Post, "Users/AuthenticateWithQuickConnect", CancellationToken.None, new { Secret = secret });
         var user = auth.GetProperty("User");
         return (auth.GetProperty("AccessToken").GetString()!, Guid.Parse(user.GetProperty("Id").GetString()!), user.GetProperty("Name").GetString()!);
     }

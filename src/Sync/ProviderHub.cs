@@ -48,7 +48,9 @@ internal sealed class ProviderHub : IDisposable
     {
         if (!Ready(4)) throw new InvalidOperationException();
         var ticket = _mal.Complete(owner, _options, callback);
-        await Connect(owner, 4, await _api.MalToken(ticket.Code, ticket.Verifier, null, ct), ct);
+        // The code works only once. Closing the page now must not lose the token.
+        ct.ThrowIfCancellationRequested();
+        await Connect(owner, 4, await _api.MalToken(ticket.Code, ticket.Verifier, null, CancellationToken.None), CancellationToken.None);
     }
 
     internal bool Ready(int provider) => _vault != null && _options.Enabled(provider);
@@ -81,12 +83,23 @@ internal sealed class ProviderHub : IDisposable
             throw new InvalidOperationException();
         if (item.Next > DateTimeOffset.UtcNow || !_pending.TryUpdate(owner,
             (item.Ticket, DateTimeOffset.UtcNow.AddSeconds(item.Ticket.Interval)), item)) return false;
-        var token = await _api.Poll(item.Ticket, ct);
+        ct.ThrowIfCancellationRequested();
+        // Trakt hands over the token only once. Closing the page now must not lose it.
+        var token = await _api.Poll(item.Ticket, CancellationToken.None);
         if (token == null) return false;
-        if (!_pending.TryGetValue(owner, out var now) || item.Ticket != now.Ticket ||
-            !_pending.TryRemove(new(owner, now))) throw new InvalidOperationException();
-        await Connect(owner, 1, token, ct);
-        return true;
+        try
+        {
+            if (!_pending.TryGetValue(owner, out var now) || item.Ticket != now.Ticket ||
+                !_pending.TryRemove(new(owner, now))) throw new InvalidOperationException();
+            await Connect(owner, 1, token, CancellationToken.None);
+            return true;
+        }
+        catch
+        {
+            // Nobody else knows this token.
+            try { await _api.Revoke(token, CancellationToken.None); } catch (Exception) { }
+            throw;
+        }
     }
 
     internal async Task Connect(Guid owner, int provider, ProviderToken token, CancellationToken ct)

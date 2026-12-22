@@ -159,6 +159,7 @@ internal static class ProviderChecks
             await CheckQueue(check, store, hub, fake, tok, ct);
             await CheckHeads(check, store, hub, fake, tok, movie, ct);
             await CheckRemoval(check, store, hub, fake, vault, tok, movie, ct);
+            await CheckSignIn(check, store, hub, fake);
             await hub.Connect(owner, 1, tok, ct);
             var saved = store.Read(owner, a => a.Providers.Single());
             check(saved.Mask == 0 && !saved.IncludeLinked && !JsonSerializer.Serialize(saved).Contains(tok.Access), "connection opts out initially");
@@ -292,6 +293,27 @@ internal static class ProviderChecks
                 after.RetryAfter == default && after.Error == null,
                 $"provider {provider} answering {(int)state} for one title cannot hold back the next one");
         }
+    }
+
+    // The service hands over a token only once, so it is either saved or revoked.
+    private static async Task CheckSignIn(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake)
+    {
+        var owners = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        foreach (var each in owners) await hub.Start(each, default);
+        await Task.Delay(TimeSpan.FromSeconds(5.1));
+        using var closed = new CancellationTokenSource();
+        fake.OnRequest = closed.Cancel;
+        var connected = false;
+        try { connected = await hub.Poll(owners[0], closed.Token); } catch (OperationCanceledException) { }
+        fake.OnRequest = null;
+        check(connected && store.Read(owners[0], a => a.Providers.Count) == 1, "closing the page does not lose a new authorization");
+        var revoked = fake.Revoked;
+        var failed = false;
+        fake.Unnamed = true;
+        try { await hub.Poll(owners[1], default); } catch (HttpRequestException) { failed = true; }
+        fake.Unnamed = false;
+        check(failed && fake.Revoked == revoked + 1 && store.Read(owners[1], a => a.Providers.Count) == 0,
+            "an authorization that cannot be saved is revoked");
     }
 
     private static async Task CheckRemoval(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake, ProviderVault vault,
@@ -673,6 +695,7 @@ internal static class ProviderChecks
         public Action? OnRequest;
         public Action? OnRenew;
         public int Revoked;
+        public bool Unnamed;
         public Exception? Fail;
         public string? BadRequest;
         public int History;
@@ -699,6 +722,7 @@ internal static class ProviderChecks
             if (body.Contains("SaveMediaListEntry")) Body = body;
             if (body.Contains("\"grant_type\":\"refresh_token\"")) { Renewals++; OnRenew?.Invoke(); }
             if (uri.AbsolutePath == "/oauth/revoke") Revoked++;
+            if (Unnamed && uri.AbsolutePath == "/users/settings") return new HttpResponseMessage(HttpStatusCode.BadGateway);
             var result = (uri.Host + uri.AbsolutePath) switch
             {
                 "auth.trakt.tv/oauth/device/code" => """{"device_code":"test","user_code":"ABCD","verification_url":"https://auth.trakt.tv/activate","expires_in":600,"interval":5}""",

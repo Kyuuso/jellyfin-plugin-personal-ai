@@ -221,6 +221,7 @@ try
     await CompatChecks.Writes(Check);
     await CompatChecks.Polls(Check);
     await CompatChecks.Closing(Check);
+    await CompatChecks.SignIn(Check);
     LoadChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);
