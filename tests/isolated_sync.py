@@ -577,9 +577,11 @@ def service_lab(resume=False):
 
     assert Path("/mock/cert.pem").exists() and status("c")["Services"]["Trakt"]
     local = {site:next(f["Id"] for f in status(site)["Folders"] if f["Name"]=="Local") for site in "ac"}
-    sample = {"Items":[{"Title":"Synthetic","Year":2026,"Rating":7.5}]}
+    # The second row has no usable identifier. It must not stop the others.
+    sample = {"Items":[{"Title":"Synthetic","Year":2026,"Rating":7.5},{"ProviderIds":{"Imdb":"tt0000000"},"Rating":5}]}
     proposal = call("c","/AI/Letterboxd/Import","POST",sample)
-    assert proposal["Matched"] == 1
+    assert (proposal["Matched"], proposal["Skipped"]) == (1, 1), proposal
+    call("c","/AI/Letterboxd/Import","POST",{"Items":sample["Items"][1:]},expect=(400,))
     before_csv = read("c").get("Rating")
     csv_batch = "/AI/Imports/"+proposal["Id"]
     call("c",csv_batch+"/Confirm","POST",{})

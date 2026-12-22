@@ -23,7 +23,10 @@ public sealed partial class PersonalAIController
             (request.Watched ? i.Rating.HasValue : i.Rating is not (>= 1 and <= 10)))) return BadRequest();
         var lookup = request.Items.Select(i => new ImportInput("Movie", ProviderIds: i.ProviderIds,
             Title: i.Title, Year: i.Year)).ToArray();
-        if (lookup.Any(i => !i.Valid(false))) return BadRequest();
+        // One odd row does not stop the others. It counts as skipped.
+        var rows = request.Items.Where((_, n) => lookup[n].Valid(false)).ToArray();
+        lookup = lookup.Where(i => i.Valid(false)).ToArray();
+        if (rows.Length == 0) return BadRequest();
         lock (imports.Gate(owner.Id))
         {
             if (imports.List(owner.Id).Count(b => b.Status is "Pending" or "Applying" or "Undoing") >= 10)
@@ -33,7 +36,7 @@ public sealed partial class PersonalAIController
             {
                 var matches = catalog.Resolve(lookup, false).Results;
                 var verified = matches.Where(m => m.Id != null).Select(m => new ImportInput("Movie", m.Id,
-                    Played: request.Watched ? true : null, Rating: request.Items[m.Index].Rating)).ToArray();
+                    Played: request.Watched ? true : null, Rating: rows[m.Index].Rating)).ToArray();
                 var changed = verified.Length == 0 ? [] :
                     catalog.Resolve(verified, true).Rows.Where(r => r.Before != r.After).ToArray();
                 var skipped = request.Items.Length - changed.Length;

@@ -47,7 +47,7 @@
                 if (++seen <= (page - 1) * 200) continue;
                 if (seen > page * 200) return { items, skipped, more: true };
                 const col = name => row[header.indexOf(name)] || '';
-                const title = col('name') || col('title'), year = Number(col('year'));
+                const title = (col('name') || col('title')).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim(), year = Number(col('year'));
                 const tmdb = col('tmdbid'), imdb = col('imdbid');
                 const rating = Number(col('rating10') || Number(col('rating')) * 2);
                 if (row.length !== header.length || (!watched && (!Number.isInteger(rating) || rating < 1 || rating > 10))) {
@@ -55,7 +55,7 @@
                 }
                 const item = watched ? {} : { Rating: rating };
                 if (/^[1-9]\d{0,14}$/.test(tmdb)) item.ProviderIds = { Tmdb: tmdb };
-                else if (/^tt\d{7,14}$/.test(imdb)) item.ProviderIds = { Imdb: imdb };
+                else if (/^tt(?!0+$)\d{7,14}$/.test(imdb)) item.ProviderIds = { Imdb: imdb };
                 else if (!tmdb && !imdb && title && title.length <= 300 && Number.isInteger(year) && year >= 1870 && year <= 2200) {
                     item.Title = title; item.Year = year;
                 } else { skipped++; continue; }

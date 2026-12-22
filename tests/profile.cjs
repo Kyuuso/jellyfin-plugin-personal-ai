@@ -256,12 +256,17 @@ async function run() {
     assert.ok(!remote);
     const picker = panel.querySelector('.letterboxd-file');
     const file = { name: 'ratings.csv', size: 130, text: async () =>
-        '\ufeffDate,Name,Year,Letterboxd URI,Rating,Review\r\n2026-01-03,"A, ""B""",2005,test,4.5,"private\nreview"\r\n2026-01-04,Other,2009,test,2,' };
+        '\ufeffDate,Name,Year,Letterboxd URI,Rating,Review\r\n2026-01-03,"A, ""B""",2005,test,4.5,"private\nreview"\r\n2026-01-04,Other,2009,test,2,'
+        + '\r\n2026-01-05,"Two\nlines\u0007",2011,test,3,' };
     Object.defineProperty(picker, 'files', {value:[file]});
     await click('Preparar CSV');
     assert.equal(csv.Items[0].Title, 'A, "B"');
     assert.equal(csv.Items[0].Rating, 9);
     assert.equal(csv.Items[1].Year, 2009);
+    assert.equal(csv.Items[2].Title, 'Two lines');
+    file.text = async () => 'imdbID,Rating\ntt0000000,4\ntt0133093,5\n';
+    await click('Preparar CSV');
+    assert.deepEqual(csv.Items.map(i => i.ProviderIds.Imdb), ['tt0133093']);
     assert.ok(!JSON.stringify(csv).includes('private') && !csv.Items[0].Played);
     assert.equal(panel.querySelector('.sync-invite .sync-direction').value, 'both');
     panel.querySelector('.sync-invite .sync-direction').value = 'in';
