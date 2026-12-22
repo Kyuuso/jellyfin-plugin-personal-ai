@@ -16,6 +16,10 @@ internal static class CompatChecks
         last.Jellyfin.Clear();
         last.ForgetRemote();
         check(last.Applied.Count == 0 && last.Baseline[applied] == -1, "last Quick Connect session leaves only a local baseline");
+        var paused = new CompatAccount { Rules = new(Send: 0, Receive: 0) };
+        check(!new SyncAccount { Jellyfin = [paused] }.Recording, "a connection that has not been opened records nothing");
+        paused.LastSync = DateTimeOffset.UtcNow;
+        check(new SyncAccount { Jellyfin = [paused] }.Recording, "a paused connection holds what is played here, like a paused link");
         var plain = new Plain();
         var films = new CompatApi(new HttpClient(plain), "https://d.test", Guid.NewGuid()).Catalog(plain.User, default).GetAwaiter().GetResult();
         check(films.Take(4).Select(f => f.Media.Edition).SequenceEqual(["extended", "director's cut", "", ""]),

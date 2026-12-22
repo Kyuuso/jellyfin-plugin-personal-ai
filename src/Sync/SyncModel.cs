@@ -345,8 +345,9 @@ internal sealed record SyncAccount
         Baseline.Remove(item);
     }
 
-    // Nothing is recorded while every connection is paused.
-    internal bool Recording => Links.Count > 0 || Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
+    // A paused link holds what is played until it resumes. Nothing is recorded before the first one opens, or with only
+    // paused services, which never receive what was played before.
+    internal bool Recording => Links.Count > 0 || Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0 || c.LastSync != null)
         || Providers.Any(p => p.Mask != 0) || Invites.Count > 0 || Drafts.Count > 0;
 
     internal Guid[] Recorded() => [.. Local.Keys.Concat(Applied.Keys).Concat(Imported.Keys).Concat(Baseline.Keys).Distinct()];
