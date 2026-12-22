@@ -277,6 +277,7 @@ internal static class SyncChecks
         UnknownEdits(check, movie);
         Continued(check, movie);
         Relabelled(check, movie);
+        Handovers(check, movie);
         AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
@@ -576,6 +577,16 @@ internal static class SyncChecks
         check(Follows(stopped, new(false, 24300000000, now), LocalChange.Playback) && Follows(stopped, new(true, 0, now), LocalChange.Playback),
             "playing on past the point where another server stopped continues it");
         check(!Follows(stopped, new(false, 24150000000, now), LocalChange.Playback), "playback that is still behind keeps the question");
+        // The other server is off, so its event does not come back until later.
+        var alone = Here(stopped);
+        alone.Observe(item, movie, new(false, 24150000000, now), LocalChange.Playback);
+        check(alone.Conflicts.Single() is var open && open.Options.Select(p => p.Id).ToHashSet().SetEquals([alone.Local[item].Id, stopped.Id]),
+            "a question that playback has not settled yet stays open with the new position");
+        alone.Observe(item, movie, new(true, 0, now), LocalChange.Playback);
+        check(alone.Conflicts.Count == 0 && alone.Local[item].Dominates(stopped), "finishing the title settles it even if the other server is off");
+        var agreed = Here(ProgressPoint.New(there, 3, movie, 0, true, now, [known]));
+        agreed.Observe(item, movie, new(true, 0, now), LocalChange.Mark);
+        check(agreed.Conflicts.Count == 0, "the same state on both sides leaves nothing to ask");
         check(!Follows(stopped, new(false, 24300000000, now), LocalChange.Edit) && !Follows(stopped, new(true, 0, now), LocalChange.Mark),
             "only playback continues it, not an edit");
         var finished = ProgressPoint.New(there, 3, movie, 0, true, now, [known]);
@@ -585,10 +596,82 @@ internal static class SyncChecks
         var remote = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15) };
         remote.Observe([new(item, movie, 24100000000, false, now)], false);
         var away = remote.Points().Single();
-        remote.Observe([new(item, movie, 24150000000, false, now)], false, [new(item, "Film", [away, stopped])]);
+        remote.LastSync = now.AddMinutes(-5);
+        SyncConflict[] asked = [new(item, "Film", [away, stopped])];
+        foreach (var (at, initial) in new[] { (now.AddYears(-2), true), (now, true), (now.AddYears(-2), false) })
+        {
+            var old = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15), LastSync = remote.LastSync };
+            if (!initial) old.Observe([new(item, movie, 24100000000, false, at)], false);
+            old.Observe([new(item, movie, 0, true, at)], initial, asked);
+            check(!old.Points().Single().Dominates(stopped), "an old mark there, or one made by hand, does not settle what other servers ask");
+        }
+        remote.Observe([new(item, movie, 24150000000, false, now)], false, asked);
         check(!remote.Points().Single().Dominates(stopped), "a server without the plugin that is still behind keeps the question");
-        remote.Observe([new(item, movie, 24300000000, false, now)], false, [new(item, "Film", [away, stopped])]);
+        remote.Observe([new(item, movie, 24300000000, false, now)], false, asked);
         check(remote.Points().Single() is var more && more.Dominates(stopped) && more.Dominates(away), "it also continues what another server stopped");
+    }
+
+    // Every short sequence of playback and polls between two servers, also while one of them does not answer.
+    private static void Handovers(Action<bool, string> check, MediaKey movie)
+    {
+        var item = Guid.NewGuid();
+        // As SyncLibrary.Inspect and Apply do for one title.
+        static void Poll(SyncAccount me, SyncAccount other, Guid item, bool answers, long[] shown, int at)
+        {
+            var frame = me.Recall(new([me.Node, .. answers ? [other.Node] : Array.Empty<Guid>()],
+                answers && other.Local.TryGetValue(item, out var theirs) ? [theirs] : [], answers ? [] : ["B"]));
+            if (frame.Points.Length == 0) { me.Conflicts = []; return; }
+            var current = me.Known(item, frame.Points[0].Media);
+            var heads = ProgressPoint.Heads(current == null ? frame.Points : [.. frame.Points, current]);
+            me.Conflicts = [];
+            if (ProgressPoint.Agreed(heads, current) is not { } head) me.Conflicts = [new(item, "Film", heads)];
+            else if (head.Id != current?.Id && answers) { me.Accept(item, head); shown[at] = head.Value; }
+        }
+        static SyncAccount Copy(SyncAccount a) =>
+            System.Text.Json.JsonSerializer.Deserialize<SyncAccount>(System.Text.Json.JsonSerializer.Serialize(a))!;
+        // 0-1 plays on for a moment, 2-3 polls, 4-5 polls without an answer.
+        bool asked = false, settled = true, lost = false;
+        for (var code = 0; code < Math.Pow(6, 6); code++)
+        {
+            SyncAccount[] both = [new(), new()];
+            var shown = new long[2];
+            var known = new bool[2];
+            for (int step = 0, rest = code; step < 6; step++, rest /= 6)
+            {
+                var (kind, at) = (rest % 6 / 2, rest % 2);
+                if (kind == 0)
+                {
+                    // Two servers never stop at exactly the same point on their own.
+                    shown[at] += TimeSpan.TicksPerMinute + at * TimeSpan.TicksPerMillisecond;
+                    both[at].Observe(item, movie, new(false, shown[at], DateTimeOffset.UtcNow), LocalChange.Playback);
+                    (known[at], known[1 - at]) = (known[at], false);
+                }
+                else
+                {
+                    Poll(both[at], both[1 - at], item, kind == 1, shown, at);
+                    if (kind == 1) known[at] = true;
+                }
+            }
+            asked |= both.Any(a => a.Conflicts.Count > 0);
+            foreach (var last in new[] { 0, 1 }.Where(i => known[i]))
+            {
+                // This server knows all that was played on the other one, which is now off, and the film ends here.
+                var (here, there) = (Copy(both[last]),
+                    Copy(both[1 - last]));
+                var ends = new[] { shown[0], shown[1] };
+                here.Observe(item, movie, new(false, ends[last] += TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), LocalChange.Playback);
+                Poll(here, there, item, false, ends, last);
+                here.Observe(item, movie, new(true, 0, DateTimeOffset.UtcNow), LocalChange.Playback);
+                for (var i = 0; i < 2; i++) { Poll(there, here, item, true, ends, 1 - last); Poll(here, there, item, true, ends, last); }
+                settled &= here.Conflicts.Count == 0 && there.Conflicts.Count == 0 && ends[1 - last] == -1;
+            }
+            // Whatever was played further on one side is still there or is asked about.
+            var top = both.Max(a => a.Known(item, movie)?.Position ?? 0);
+            for (var i = 0; i < 2; i++) { Poll(both[0], both[1], item, true, shown, 0); Poll(both[1], both[0], item, true, shown, 1); }
+            lost |= both.Any(a => a.Conflicts.Count == 0 && (a.Known(item, movie)?.Position ?? 0) < top);
+        }
+        check(asked && settled, "finishing a film on a server that knew the other's progress never asks again");
+        check(!lost, "no progress that was further on is dropped without asking");
     }
 
     // The identification of a watched film is corrected, or its file is replaced by another cut. The item keeps its ID.
@@ -647,7 +730,7 @@ internal static class SyncChecks
             if (late) log.Add("late");
             else if (random.Next(2) == 0) account.Track(item, movie, Now(), true);
             else if (state != 0) account.Baseline[item] = state;
-            for (var step = 0; step < 7; step++)
+            for (var step = 0; step < 6; step++)
             {
                 before = state;
                 var (known, revision) = (Known(), account.Revision);

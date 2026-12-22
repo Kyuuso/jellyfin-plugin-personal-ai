@@ -68,7 +68,8 @@ internal sealed class CompatAccount
                 ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
                     played,
                     [.. old?.Point is { } prior ? [prior] : Array.Empty<ProgressPoint>(),
-                        .. ProgressPoint.Passed(conflicts ?? [], item.Media, item.Value).Where(p => p.Origin != Node)], historical);
+                        // A mark set by hand keeps its old date. Only playback settles what other servers ask.
+                        .. historical || item.At <= LastSync ? [] : ProgressPoint.Passed(conflicts ?? [], item.Media, item.Value)], historical);
             if (value != null) Revision = value.Sequence;
             next[item.Id] = new(item.Value, value);
         }

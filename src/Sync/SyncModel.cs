@@ -281,7 +281,7 @@ internal sealed record SyncAccount
     }
     private ProgressPoint? Known(Guid item) => Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item);
     // After its identification is corrected, or its file replaced by another cut, the known event is about something else.
-    private ProgressPoint? Known(Guid item, MediaKey? media) =>
+    internal ProgressPoint? Known(Guid item, MediaKey? media) =>
         Known(item) is { } point && (media == null || point.Media.Compatible(media)) ? point : null;
 
     // A server that does not answer takes its events with it. The options that it had in a conflict still count,
@@ -341,7 +341,10 @@ internal sealed record SyncAccount
         Local[item] = point;
         Revision = point.Sequence;
         Applied.Remove(item);
-        Conflicts.RemoveAll(c => c.Item == item);
+        // What this does not settle stays open. The server that has the other option may not answer for a while.
+        Conflicts = [.. Conflicts.Select(c => c.Item != item ? c : c with { Local = null, Watched = state.Played,
+            Options = ProgressPoint.Heads([.. c.Options.Where(o => o.Media.Compatible(media)), point]) })
+            .Where(c => c.Item != item || ProgressPoint.Agreed(c.Options) == null)];
         return true;
     }
 

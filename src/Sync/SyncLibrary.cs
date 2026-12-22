@@ -59,7 +59,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         foreach (var item in items)
         {
             if (!versions.TryGetValue(item.Id, out var last) || last.VersionId == item.Id || !own.TryGetValue(item.Id, out var state)) continue;
-            var known = account.Applied.GetValueOrDefault(item.Id) ?? account.Local.GetValueOrDefault(item.Id);
+            var known = account.Known(item.Id, Describe(item));
             if (known != null && Same(known, state)) continue;
             if (library.GetItemById(last.VersionId) is { } file && SameCut(item, file)) shown[item.Id] = last.UserData;
         }
@@ -290,7 +290,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var states = Shown(user, account, titles, own);
         foreach (var (id, candidates) in groups)
         {
-            var current = account.Applied.GetValueOrDefault(id) ?? account.Local.GetValueOrDefault(id);
+            var current = account.Known(id, Describe(items[id]));
             if (current != null) candidates.Add(current);
             var heads = ProgressPoint.Heads(candidates);
             var head = ProgressPoint.Agreed(heads, current);
