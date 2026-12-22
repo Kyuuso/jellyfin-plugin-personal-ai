@@ -485,6 +485,20 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             await Call(link.Peer,link.Operation,new(id,link.Token,link.Node),ct);
     }
 
+    // Everything is removed here before the first answer, so a server that is down does not keep it.
+    internal async Task Forget(User user)
+    {
+        var account = store.Read(user.Id, a => a);
+        try
+        {
+            await Task.WhenAll([
+                ..account.Links.Select(l => l.Id).Concat(account.Drafts.Select(d => d.Id)).Select(id => Disconnect(user, id, CancellationToken.None)),
+                ..account.Providers.Select(p => providers.Remove(user.Id, p.Provider, p.Authorization)),
+                ..account.Jellyfin.Select(c => compat.Manage(user.Id, c.Server, c.Node, null))]);
+        }
+        finally { store.Erase(user.Id); }
+    }
+
     internal async Task<SyncReply> Receive(string peer, string action, SyncWire wire, CancellationToken ct)
     {
         if (wire.Token is not { Length: 43 } || wire.Link == Guid.Empty || wire.Node == Guid.Empty

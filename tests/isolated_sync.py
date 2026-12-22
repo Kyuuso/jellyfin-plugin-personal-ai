@@ -1,4 +1,5 @@
 """Runs only against the disposable three-server Personal AI lab on loopback."""
+import json
 import runpy
 import sys
 import time
@@ -903,6 +904,31 @@ def versions_lab():
         api("/Users/" + account["Id"] + "/Policy", "POST", account["Policy"], token=admin)
     print("PASS - an account without remote access can only withdraw its connections", flush=True)
     reset()
+    own = tokens["a"]
+    use("a")
+    leaver = api("/Users/New", "POST", dict(Name="Leaver", Password=password), admin)["Id"]
+    tokens["a"] = api("/Users/AuthenticateByName", "POST", dict(Username="Leaver", Pw=password),
+                      auth=fixture["client"].replace("demo", "leaver"))["AccessToken"]
+    ticket = sync("a", "Services/Start", Provider=1)
+    time.sleep(ticket["Interval"] + 0.1)
+    assert sync("a", "Services/Poll", Provider=1)["Connected"]
+    ticket = sync("a", "Jellyfin/Start", Server="D", Mode="Future")
+    call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
+    assert sync("a", "Jellyfin/Poll", Server="D")["Connected"]
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    issued = call("a", "/AI/Keys", "POST", {"Name": "Leaver", "Permissions": {"Library": True, "WriteRatings": True}})
+    api("/AI/Imports", "POST", {"Items": [{"Type": "Movie", "Id": movies["a"][0]["Id"], "Rating": 3}]}, key=issued["Key"])
+
+    def kept():
+        owner = leaver.replace("-", "")
+        return [str(p) for p in Path("/accounts").rglob("*") if owner in p.name] + \
+            [g["Info"]["Name"] for g in json.loads(Path("/accounts/keys.json").read_text()) if g["Owner"].replace("-", "") == owner]
+    assert len(kept()) == 3 and [l["Peer"] for l in status("c")["Links"]] == ["A"], (kept(), status("c")["Links"])
+    use("a")
+    api("/Users/" + leaver, "DELETE", token=admin, expect=(204,))
+    tokens["a"] = own
+    assert not kept() and not status("c")["Links"], (kept(), status("c")["Links"])
+    print("PASS - deleting a user withdraws its connections and leaves nothing on disk", flush=True)
 
 
 def plain_login():

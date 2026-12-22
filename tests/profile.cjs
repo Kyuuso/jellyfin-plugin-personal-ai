@@ -44,6 +44,7 @@ async function run() {
         const path = opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', '');
         let body;
         if (path === 'GET Keys') body = [];
+        else if (withdrawn && ['GET Imports','GET Requests'].includes(path)) return {ok:false,status:403};
         else if (path === 'GET Requests/Quota') body = { Movie: { Limit: 5, Remaining: 2, Days: 7 }, Tv: { Limit: 0 } };
         else if (path === 'GET Requests') body = { Enabled: seerr, Items: seerr ? [
             { ...batch, Status: ticket, Media: { Type: 'Series', Tmdb: 12, Title: '<img src=x>', Year: 2011, Seasons: [2] } }
@@ -371,6 +372,9 @@ async function run() {
     assert.deepEqual(withdrawn[1], {Provider:1,Session:'trakt-1'});
     assert.match(panel.textContent, /Revoca también la autorización en Trakt/);
     assert.ok(panel.querySelector('.sync-panel').hidden, 'nothing is left to withdraw');
+    panel.open = false; await tick();
+    panel.open = true; await tick(); await tick();
+    assert.match(panel.querySelector('[role=alert]').textContent, /permisos de dispositivos y acceso/, 'the refusal must not blame Seerr');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

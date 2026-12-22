@@ -2,9 +2,11 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
 using MediaBrowser.Common.Configuration;
+using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.PersonalAI.Sync;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
@@ -47,6 +49,25 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton<SyncEngine>();
         services.AddHostedService(provider => provider.GetRequiredService<SyncEngine>());
         services.AddHostedService<ProfileLink>();
+        services.AddScoped<IEventConsumer<UserDeletedEventArgs>, DeletedUser>();
+    }
+}
+
+// Without this, the history and the tokens of a deleted user stay on disk, and nobody can withdraw them.
+internal sealed class DeletedUser(SyncEngine engine, AccessStore keys, ImportStore imports, SeerrHub requests)
+    : IEventConsumer<UserDeletedEventArgs>
+{
+    public async Task OnEvent(UserDeletedEventArgs eventArgs)
+    {
+        var owner = eventArgs.Argument.Id;
+        var connections = engine.Forget(eventArgs.Argument);
+        try
+        {
+            foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id);
+            imports.Erase(owner);
+            await requests.Erase(owner);
+        }
+        finally { await connections; }
     }
 }
 

@@ -818,6 +818,12 @@ internal static class SyncChecks
         check(!File.Exists(Path.Combine(folder, stray.ToString("N") + ".json")) && File.Exists(Path.Combine(folder, connected.ToString("N") + ".json")),
             "an account left without any connection is removed after a restart");
         store.Tidy(stray);
+        store.Update(connected, a => { a.Invites.Add(new("B", SyncStore.Secret(), "Future", DateTimeOffset.UtcNow.AddMinutes(10))); return true; });
+        store.Erase(connected);
+        File.WriteAllText(Path.Combine(folder, stray.ToString("N") + ".json"), "{");
+        new SyncStore(Directory.GetParent(folder)!.FullName).Erase(stray);
+        check(new[] { connected, stray }.All(id => !File.Exists(Path.Combine(folder, id.ToString("N") + ".json"))),
+            "nothing of a deleted user stays on disk, even if its file was damaged");
         var (importer, title) = (Guid.NewGuid(), Guid.NewGuid());
         store.Update(importer, a => ++a.Revision);
         var reopened = new SyncStore(Directory.GetParent(folder)!.FullName);

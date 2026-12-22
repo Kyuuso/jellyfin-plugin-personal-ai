@@ -67,6 +67,14 @@ public sealed class SeerrHub : IDisposable
         finally { gate.Release(); }
     }
 
+    internal async Task Erase(Guid owner)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync();
+        try { if (File.Exists(FileName(owner))) File.Delete(FileName(owner)); }
+        finally { gate.Release(); }
+    }
+
     private void Check(Guid owner, Guid key, Func<bool> active)
     {
         if (!active() || !_keys.List(owner).Any(k => k.Id == key)) throw new SeerrFault(403, "Revoked");

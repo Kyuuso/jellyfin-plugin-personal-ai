@@ -214,7 +214,8 @@
                 },
                 body: body && JSON.stringify(body)
             });
-            if (!response.ok && section === 'Requests') throw Error(response.status === 403 ?
+            // A refused list means that the account cannot use the plugin now. Seerr has not been asked.
+            if (!response.ok && section === 'Requests' && (suffix || response.status !== 403)) throw Error(response.status === 403 ?
                 'Seerr ha denegado la petición o se revocó la clave. Comprueba los permisos y la cuota.' :
                 'Comprueba la conexión, la cuenta vinculada en Seerr y el estado de la petición.');
             if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429

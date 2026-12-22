@@ -186,4 +186,9 @@ public sealed class ImportStore(string directory)
     }
 
     internal void Remove(Guid owner, Guid id) => File.Delete(Filename(owner, id));
+
+    internal void Erase(Guid owner)
+    {
+        lock (Gate(owner)) if (Directory.Exists(Folder(owner))) Directory.Delete(Folder(owner), recursive: true);
+    }
 }

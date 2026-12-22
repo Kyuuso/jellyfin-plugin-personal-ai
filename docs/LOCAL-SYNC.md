@@ -36,6 +36,9 @@ El receptor entrega un identificador de sesión público mediante HTTP 428 al em
 
 ## Comportamiento y límites de esta prueba
 
+- Al borrar un usuario de Jellyfin se retiran sus vínculos y servicios, y se elimina todo lo que el plugin guardaba de su cuenta, también sus claves e importaciones.
+- Si cambias permisos en otra página mientras se confirma un vínculo, puede aparecer un error aunque el vínculo haya quedado activo. La lista de conexiones muestra el estado real.
+- Una consulta de disponibilidad que coincida con una actualización interna puede dar un servidor como desconocido. Al repetirla se resuelve.
 - Cada origen conserva los últimos cambios en `DataPath/personal-ai/sync`. Los enlaces usan credenciales propias. Las claves de IA no autorizan la vinculación ni la sincronización. Trata los archivos de sincronización y sus copias como privados.
 - Los vecinos consultan los orígenes conectados, conservando el identificador de cada cambio y su orden causal. El intermediario puede conocer los identificadores y avances aunque no tenga la película. No se transfieren archivos multimedia ni contraseñas de Jellyfin.
 - Solo se aplican coincidencias visibles y únicas con identificadores compatibles. La tolerancia de duración es el menor valor entre el 0,5 % y 60 segundos. La identificación de ediciones es conservadora y limitada a etiquetas reconocidas. Los capítulos requieren identificador propio o identificación de serie y numeración coincidente.
