@@ -46,7 +46,8 @@ public sealed record SeerrInput(string Type, string? Title = null, int? Year = n
             var host = uri.IdnHost.ToLowerInvariant();
             if (host.StartsWith("www.", StringComparison.Ordinal)) host = host[4..];
             var path = uri.AbsolutePath.TrimEnd('/');
-            if (host is "imdb.com" or "m.imdb.com" && Regex.Match(path, @"^/title/(tt[0-9]{7,14})$") is { Success: true } imdb)
+            // IMDb adds the language of the page, as in /es-es/title/.
+            if (host is "imdb.com" or "m.imdb.com" && Regex.Match(path, @"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/title/(tt[0-9]{7,14})$") is { Success: true } imdb)
                 Add("Imdb", imdb.Groups[1].Value);
             else if (host is "themoviedb.org" or "tmdb.org"
                 && Regex.Match(path, @"^/(movie|tv)/([0-9]+)(?:-[^/]+)?$") is { Success: true } tmdb && tmdb.Groups[1].Value == MediaType)

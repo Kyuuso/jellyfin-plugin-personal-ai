@@ -110,6 +110,7 @@ internal static class SeerrChecks
             await Fails(() => Act(send, "Propose", film), "Forbidden");
             foreach (var bad in new[] {
                 film with { Url = "https://www.imdb.com.evil.example/title/tt1234567" },
+                film with { Url = "https://www.imdb.com/name/title/tt1234567" },
                 film with { Url = "http://127.0.0.1/secret" }, film with { Url = "https://themoviedb.org/tv/42" },
                 film with { Seasons = [1] }, film with { ProviderIds = new() { ["Imdb"] = "tt9999999" } },
                 show with { Seasons = [0] }, show with { Seasons = [2,2] }, new("Movie", Year: 2000) })
@@ -134,6 +135,8 @@ internal static class SeerrChecks
             check((await Act(send, "Send", show with { Url = "https://thetvdb.com/series/900" })).Status == "ChooseMatch"
                 && new SeerrInput("Series", Url: "https://thetvdb.com/?tab=series&id=900").Parse().Ids["Tvdb"] == "900",
                 "a series called by a number is a name, not an ID");
+            check(new[] { "es-es", "es", "fr-ca" }.All(l => (film with { Url = $"https://www.imdb.com/{l}/title/tt1234567/?ref_=abc" }).Parse().Ids["Imdb"] == "tt1234567"),
+                "IMDb links carry the language of the page");
             check((await Act(send, "Search", byTvdb with { Title = "Dune", Year = 2021 })).Match?.Tmdb == 42,
                 "a film with a TVDB link is found by its title, because Seerr cannot search films by that ID");
             check((await Act(send, "Search", byTvdb)).Status == "NotFound", "a film with only a TVDB ID is not guessed");
