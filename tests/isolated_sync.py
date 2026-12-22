@@ -810,6 +810,12 @@ def versions_lab():
     update("a", 28520000000)
     print("PASS - titles emptied while Trakt was paused reach it when watched again", flush=True)
     sync("a", "Services/Disconnect", Provider=1, Session=session)
+    def stored():
+        return [f.name for f in Path("/accounts/sync").glob("*.json")]
+    assert not stored(), stored()
+    sync("a", "Services/Settings", (409,), Provider=1, Session=session, Mask=1, IncludeLinked=False, Minutes=0)
+    assert not stored(), "saving a connection removed from another page leaves the history on disk"
+    print("PASS - a rejected change leaves nothing on disk", flush=True)
     forget()
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
     play(alternate, 24000000000)

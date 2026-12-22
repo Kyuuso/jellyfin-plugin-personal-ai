@@ -88,7 +88,8 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
             }
         }
         catch (InvalidOperationException) { return Conflict("The proposed link is unavailable, expired or changed."); }
-        finally { if (actionName == "Preview") Engine.Store.Tidy(id); }
+        // A rejected request must not leave behind the history that it had read.
+        finally { if (actionName is "Preview" or "Invite") Engine.Store.Tidy(id); }
     }
 
     [AllowAnonymous, HttpPost("Peer/{operation}"), RequestSizeLimit(PeerChannel.MaxEnvelope)]

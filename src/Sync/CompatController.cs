@@ -50,5 +50,7 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException
             or InvalidOperationException or InvalidDataException or KeyNotFoundException or FormatException or System.Security.Cryptography.CryptographicException)
         { return Conflict("Quick Connect unavailable or expired."); }
+        // As in ServiceController.
+        finally { if (operation == "Settings") engine.Store.Tidy(id); }
     }
 }

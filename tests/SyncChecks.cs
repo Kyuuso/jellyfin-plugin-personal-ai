@@ -811,6 +811,13 @@ internal static class SyncChecks
         badPath.Delete();
         store.Expire();
         check(store.Read(blocked, a => a.Revision) == 0, "queued cleanup runs even after expired drafts are gone");
+        var (stray, connected) = (Guid.NewGuid(), Guid.NewGuid());
+        store.Update(stray, a => ++a.Revision);
+        store.Update(connected, a => { a.Providers.Add(new() { Provider = 1 }); return true; });
+        new SyncStore(Directory.GetParent(folder)!.FullName).Expire();
+        check(!File.Exists(Path.Combine(folder, stray.ToString("N") + ".json")) && File.Exists(Path.Combine(folder, connected.ToString("N") + ".json")),
+            "an account left without any connection is removed after a restart");
+        store.Tidy(stray);
         var (importer, title) = (Guid.NewGuid(), Guid.NewGuid());
         store.Update(importer, a => ++a.Revision);
         var reopened = new SyncStore(Directory.GetParent(folder)!.FullName);

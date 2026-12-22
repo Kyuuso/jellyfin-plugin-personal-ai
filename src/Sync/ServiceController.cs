@@ -79,5 +79,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
         {
             return Conflict("Service unavailable or authorization expired.");
         }
+        // The connection may have been removed from another page. Do not leave behind the history read for it.
+        finally { if (operation == "Settings") engine.Store.Tidy(id); }
     }
 }

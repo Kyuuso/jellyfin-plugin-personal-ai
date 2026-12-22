@@ -47,6 +47,8 @@ internal sealed class SyncStore
                 account.ObserveClocks(account.Local.Values.Concat(account.Applied.Values).Concat(account.Pending)
                     .Concat(account.Conflicts.SelectMany(c => c.Options)));
                 _accounts[id] = account;
+                // The server may have stopped before the first connection was saved. Expire removes the accounts without one.
+                _cleanup[id] = 0;
             }
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
             {
