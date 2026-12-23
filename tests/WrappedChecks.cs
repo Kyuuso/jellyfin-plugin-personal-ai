@@ -302,6 +302,17 @@ internal static class WrappedChecks
         check(!store.Add(user, Row("late", now), false) && store.Settings(user)?.ActivatedAt == clock.Now.UtcDateTime,
             "wrapped: nothing from before the erasure comes back, and the activation is a new one");
 
+        // Erased, turned on again and playing within the same second.
+        clock.Now += TimeSpan.FromSeconds(0.2);
+        store.Erase(user, clock.Now.UtcDateTime);
+        clock.Now += TimeSpan.FromSeconds(0.1);
+        store.Enable(user, true, clock.Now.UtcDateTime);
+        clock.Now += TimeSpan.FromSeconds(0.5);
+        p = new Player(tracker, clock, user);
+        p.Start();
+        p.Stop(p.Watch(0, 100));
+        check(store.Read(user, 2026) is [{ Seconds: 100 }], "wrapped: what starts right after erasing and turning it on again counts");
+
         store.Forget(other);
         check(!Directory.Exists(Path.Combine(folder, other.ToString("N"))) && !store.Enabled(other) && File.ReadAllLines(store.ImportFile) is ["not json"],
             "wrapped: deleting the account leaves nothing");

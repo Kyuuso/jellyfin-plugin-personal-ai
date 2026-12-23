@@ -50,7 +50,7 @@ internal sealed class PlayTracker(PlayStore store, TimeProvider clock)
                 title ??= describe();
                 if (title == null) break;
                 if (open != null) closed.Add((user, open));
-                _open[key] = new(title with { Start = Second(clock.GetUtcNow().UtcDateTime) }, report.Play, report.Position ?? 0, clock.GetTimestamp())
+                _open[key] = new(title with { Start = clock.GetUtcNow().UtcDateTime }, report.Play, report.Position ?? 0, clock.GetTimestamp())
                     { Paused = report.Paused };
             }
         }
@@ -124,6 +124,4 @@ internal sealed class PlayTracker(PlayStore store, TimeProvider clock)
         }
         if (failed != null) throw new AggregateException(failed);
     }
-
-    private static DateTime Second(DateTime time) => new(time.Ticks - time.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 }
