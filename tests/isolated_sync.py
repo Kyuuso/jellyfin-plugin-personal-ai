@@ -1141,6 +1141,54 @@ def versions_lab():
     print("PASS - a watched film stays shared when a better version joins it", flush=True)
     reset()
     forget()
+    # Two copies become versions of one film. The main one had been started before the link and the other is watched after it.
+    second = file.parent.with_name("Copy " + file.parent.name)
+    shutil.copytree(file.parent, second)
+    pair = [copy]
+    try:
+        pair += [i for i in scan(lambda found: len(found) == 2 and copy in found) if i != copy]
+        seek("c", copy, 6000000000)
+        sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+        lost.touch()
+        call("c", "/UserPlayedItems/" + pair[1], "POST", {})
+        manage("/Videos/MergeVersions?ids=" + ",".join(pair))
+        assert film("c")["Id"] == copy
+        sync("c", "Now")
+        lost.unlink()
+        sync("a", "Now")
+        assert progress("a", main) == (0, True), progress("a", main)
+    finally:
+        lost.unlink(missing_ok=True)
+        for item in pair:
+            manage("/Videos/" + item + "/AlternateSources", "DELETE")
+        shutil.rmtree(second)
+        scan(lambda found: found == [copy])
+    print("PASS - a watched copy stays shared when it becomes a version of another one", flush=True)
+    reset()
+    forget()
+    # Rating the version that was left behind, by hand or through an agent, is not progress.
+    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+    play(main, 6000000000)
+    settled(6000000000)
+    play(alternate, 30000000000)
+    settled(30000000000)
+    call("a", "/UserItems/" + main + "/UserData", "POST", {"ItemId": main, "Rating": 7})
+    settled(30000000000)
+    hidden = Path("/faults/a/AI/Sync/Peer/Read")
+    hidden.parent.mkdir(parents=True, exist_ok=True)
+    hidden.touch()
+    try:
+        play(alternate, 36000000000)
+        issued = call("a", "/AI/Keys", "POST", {"Name": "Versions", "Permissions": {"Library": True, "WriteRatings": True}})
+        use("a")
+        batch = api("/AI/Imports", "POST", {"Items": [{"Type": "Movie", "Id": main, "Rating": 4}]}, key=issued["Key"])
+        call("a", "/AI/Imports/" + batch["Id"] + "/Confirm", "POST", {})
+    finally:
+        hidden.unlink()
+    settled(36000000000)
+    print("PASS - rating an earlier version does not bring back its progress", flush=True)
+    reset()
+    forget()
     sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
     # Only another copy of the film is left. Jellyfin gives it the same state.
     second = file.parent.with_name("Copy " + file.parent.name)

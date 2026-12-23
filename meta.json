@@ -1,6 +1,6 @@
 {
   "guid": "a4198b25-662f-4296-871b-e40e1fb166a1",
-  "name": "Jellyfin Personal Sync & AI",
+  "name": "Personal AI",
   "description": "Sincronización entre cuentas, claves por agente e importaciones con revisión personal.",
   "overview": "Sincronización personal e integraciones de IA",
   "version": "1.5.0.0",

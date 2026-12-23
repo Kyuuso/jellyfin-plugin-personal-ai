@@ -435,11 +435,21 @@ internal sealed record SyncAccount
     internal long Expected(Guid item) => IsRestarted(item) ? 0
         : Imported.TryGetValue(item, out var value) || Baseline.TryGetValue(item, out value) ? value : Known(item)?.Value ?? 0;
 
+    // Without the state that this account expects, the title is as good as new. One with a record of its own only takes a
+    // later event, when it shows the state of that event.
+    internal bool Movable(Guid from, Guid to, long shown) => Has(from) && (!Has(to) ? shown != 0 || Expected(from) == 0
+        : Known(from) is { } later && shown == Expected(from) && Known(to)?.Id != later.Id
+            && (Known(to) is not { } earlier || later.Dominates(earlier)) && !Conflicts.Any(c => c.Item == to));
+
     // Jellyfin gives a title another ID when its file is replaced by one with another name.
-    internal bool Move(Guid from, Guid to)
+    internal bool Move(Guid from, Guid to, long shown)
     {
-        if (!Has(from) || Has(to)) return false;
-        void Rekey<T>(Dictionary<Guid, T> values) { if (values.Remove(from, out var value)) values[to] = value; }
+        if (!Movable(from, to, shown)) return false;
+        void Rekey<T>(Dictionary<Guid, T> values)
+        {
+            values.Remove(to);
+            if (values.Remove(from, out var value)) values[to] = value;
+        }
         Rekey(Local);
         Rekey(Applied);
         Rekey(Baseline);

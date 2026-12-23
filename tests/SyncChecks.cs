@@ -806,29 +806,49 @@ internal static class SyncChecks
         upgraded.Observe(old, movie, new(false, 0, now), LocalChange.Mark);
         upgraded.Conflicts.Add(new(old, "Film", [there]));
         var cleared = upgraded.Local[old];
-        check(upgraded.Move(old, item) && upgraded.Local[item] == cleared && upgraded.Conflicts.Single().Item == item
+        check(upgraded.Move(old, item, upgraded.Expected(old)) && upgraded.Local[item] == cleared && upgraded.Conflicts.Single().Item == item
             && !upgraded.Recorded().Contains(old) && ProgressPoint.Heads([there, upgraded.Known(item, movie)!]).Single() == cleared,
             "a mark removed here does not come back when the file is replaced");
         upgraded.Local[old] = there;
-        check(!upgraded.Move(old, item) && upgraded.Local[item] == cleared && !upgraded.Move(Guid.NewGuid(), Guid.NewGuid()),
+        check(!upgraded.Move(old, item, upgraded.Expected(old)) && upgraded.Local[item] == cleared && !upgraded.Move(Guid.NewGuid(), Guid.NewGuid(), 0),
             "a title that already has its own events keeps them");
+        // Jellyfin groups two files that this account knew as separate titles.
+        var watched = ProgressPoint.New(upgraded.Node, 8, movie, 0, true, now, []);
+        foreach (var main in new[] { "baseline", "import", "earlier event" })
+        {
+            var grouped = new SyncAccount { Node = upgraded.Node };
+            grouped.Local[old] = watched;
+            if (main == "baseline") grouped.Baseline[item] = 9000000000;
+            else if (main == "import") grouped.Imported[item] = 9000000000;
+            else grouped.Local[item] = ProgressPoint.New(upgraded.Node, 3, movie, 9000000000, false, now, []);
+            check(!grouped.Movable(old, item, 9000000000) && grouped.Move(old, item, -1) && grouped.Known(item, movie) == watched && grouped.Expected(item) == -1
+                && grouped.Recorded().SequenceEqual([item]) && !grouped.Movable(item, item, -1), "the later event passes to the main version, which had an " + main);
+        }
+        var rival = new SyncAccount { Node = upgraded.Node };
+        rival.Local[old] = watched;
+        rival.Applied[item] = there;
+        check(!rival.Movable(old, item, -1), "an independent event of the main version is not replaced");
+        rival.Applied.Remove(item);
+        rival.Baseline[item] = 5;
+        rival.Conflicts.Add(new(item, "Film", [there]));
+        check(!rival.Movable(old, item, -1), "nor is a question about it");
         foreach (var origin in new[] { "imported", "before the link", "from a closed link" })
         {
             var plain = new SyncAccount();
             if (origin == "imported") plain.Observe(old, movie, new(true, 0, null), LocalChange.Import);
             else if (origin == "before the link") plain.Resume(new SyncAccount(), false, [(old, movie, new(true, 0, null))]);
             else { plain.Accept(old, there); plain.ForgetRemote(); }
-            check(plain.Identities().Single() == (old, movie) && plain.Expected(old) == -1 && plain.Move(old, item)
+            check(plain.Identities().Single() == (old, movie) && plain.Expected(old) == -1 && plain.Move(old, item, plain.Expected(old))
                 && plain.Identities().Single() == (item, movie) && !plain.Observe(item, movie, new(true, 0, null), LocalChange.Edit) && plain.Local.Count == 0,
                 "rating a title after its file was replaced is not a new view: " + origin);
         }
         var mixed = new SyncAccount();
         mixed.Accept(old, ProgressPoint.New(Guid.NewGuid(), 1, movie, 30000000000, false, now, []));
         mixed.Observe(old, movie, new(true, 0, null), LocalChange.Import);
-        check(mixed.Expected(old) == -1 && mixed.Identities().Length == 1 && mixed.Move(old, item) && mixed.Expected(item) == -1
+        check(mixed.Expected(old) == -1 && mixed.Identities().Length == 1 && mixed.Move(old, item, mixed.Expected(old)) && mixed.Expected(item) == -1
             && mixed.Applied[item].Position == 30000000000, "an import over a known event keeps both when the file is replaced");
         mixed.Observe(item, movie, new(false, 0, now), LocalChange.Playback);
-        check(mixed.IsRestarted(item) && mixed.Expected(item) == 0 && mixed.Move(item, old) && mixed.IsRestarted(old), "a restarted title is empty and stays restarted");
+        check(mixed.IsRestarted(item) && mixed.Expected(item) == 0 && mixed.Move(item, old, mixed.Expected(item)) && mixed.IsRestarted(old), "a restarted title is empty and stays restarted");
         var history = new SyncAccount();
         history.Resume(new SyncAccount(), true, [(old, movie, new(true, 0, now)), (item, movie, new(false, 0, null))]);
         check(history.Local.Count == 1 && history.Titles.Count == 0, "a title with an event does not store its identity twice");

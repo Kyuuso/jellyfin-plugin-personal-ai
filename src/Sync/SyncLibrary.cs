@@ -83,8 +83,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // An account that cannot exchange now, for example without remote access, shares this when it can again.
         if (LocalOwner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
         var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
-        // Rating a version that was never played must not clear the progress of another one.
-        if (empty && args.SaveReason != UserDataSaveReason.TogglePlayed && data.GetResumeUserData(user, item) != null) return;
+        // Like Jellyfin, the version played last counts. Rating another one brings neither its old progress nor an empty one.
+        if ((empty ? args.SaveReason != UserDataSaveReason.TogglePlayed : args.SaveReason is UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import)
+            && data.GetResumeUserData(user, item) is { } last && last.VersionId != args.Item.Id) return;
         if (args.SaveReason == UserDataSaveReason.PlaybackProgress) store.Progress(user.Id, Save);
         else store.Record(user.Id, Save);
 
@@ -182,16 +183,23 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var gone = known.Where(k => !present.TryGetValue(k.Item, out var main) || main != null).ToArray();
         if (gone.Length == 0) return;
         var recorded = account.Recorded().ToHashSet();
-        var titles = Catalog(user).Visible(Known(gone.Select(g => g.Media).ToArray())).Values.Where(i => !recorded.Contains(i.Id)).ToArray();
+        var titles = Catalog(user).Visible(Known(gone.Select(g => g.Media).ToArray())).Values.ToArray();
         if (titles.Length == 0) return;
         var items = titles.Select(i => (i.Id, Media: Describe(i))).Where(i => i.Media != null).ToArray();
         // Jellyfin keeps the state of a replaced file for some time. Without it, the title is as good as new. This has to be
         // the same reading as in "Inspect", which may be late for a copy that was already there.
         var values = Shown(user, account, titles, data.GetUserDataBatch(titles, user));
-        var moves = gone.Select(g => (From: g.Item, To: items.Where(i => i.Media!.Compatible(g.Media)
-                && (present.GetValueOrDefault(g.Item) is not { } main || i.Id == main)).ToArray()))
-            .Where(m => m.To.Length == 1 && (account.Expected(m.From) == 0 || Playback(values[m.To[0].Id]).Value != 0)).ToArray();
-        if (moves.Length > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To[0].Id)));
+        var versions = data.GetResumeUserDataBatch(titles, user);
+        var moves = new List<(Guid From, Guid To, long Shown)>();
+        foreach (var (from, media) in gone)
+        {
+            var fit = items.Where(i => i.Media!.Compatible(media) && (present.GetValueOrDefault(from) is not { } main || i.Id == main))
+                .ToLookup(i => recorded.Contains(i.Id), i => i.Id);
+            if ((fit[false].Any() ? fit[false] : fit[true]).ToArray() is not [var to]) continue;
+            var state = versions.TryGetValue(to, out var last) && last.VersionId == from ? last.UserData : values[to];
+            if (account.Movable(from, to, Playback(state).Value)) moves.Add((from, to, Playback(state).Value));
+        }
+        if (moves.Count > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To, m.Shown)));
     }
 
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)

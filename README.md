@@ -146,4 +146,4 @@ Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` con `
 
 ## Publicar una actualización
 
-Incrementa la versión de cuatro componentes en el proyecto y en `meta.json`. Ejecuta `./package.ps1 -Changelog "Cambios de la versión"` con PowerShell 7.5 o superior. El script compila, prueba y crea el ZIP y el manifiesto actualizado. Publica el ZIP sin modificar en la release de GitHub con la etiqueta indicada. Comprueba la descarga antes de subir `manifest.json` a la rama `main`. Conserva las versiones anteriores para clientes compatibles.
+Incrementa la versión de cuatro componentes en el proyecto y en `meta.json`. No cambies su campo `name`: Jellyfin retira la versión anterior por ese nombre y, con otro, mantiene las dos. Ejecuta `./package.ps1 -Changelog "Cambios de la versión"` con PowerShell 7.5 o superior. El script compila, prueba y crea el ZIP y el manifiesto actualizado. Publica el ZIP sin modificar en la release de GitHub con la etiqueta indicada. Comprueba la descarga antes de subir `manifest.json` a la rama `main`. Conserva las versiones anteriores para clientes compatibles.
