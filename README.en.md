@@ -14,6 +14,26 @@ Give a recommendation agent a personal key for your own Jellyfin profile. Each a
 
 Administrators can [configure Seerr and review API examples](docs/SEERR.md). Each user chooses whether an agent can propose requests for review, submit requests directly, or both. Both options default to off. Existing keys retain their original permissions. Requests use the linked user's Seerr account. The profile and authorized agents can check the remaining movie and season quotas.
 
+## Wrapped · Development branch
+
+A yearly summary of what each user watches and listens to, with screens that can be shared as images. It is off by default. Each user turns it on in their profile, under **Wrapped · Tu resumen del año**, and sees only their own. The server administrator can see the one of anyone who has it on.
+
+- **What is stored:** one line for each film, episode or song played, with its title, genres, IDs, date, seconds really watched, length, whether it was finished, and the device name. No IP address. Pauses and jumps do not count. Less than 60 seconds, or 30 for a song, is not stored.
+- **Where:** in `DataPath/personal-ai/wrapped/<user id>/<year>.jsonl`, with the preferences in `settings.json`. Nothing leaves the server.
+- **When it can be seen:** each year appears once it has ended.
+- **Ranking:** video hours of those who have it on, without names. It needs at least three people. In a small group, someone could still guess whose they are.
+- **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox only stops recording. Deleting a Jellyfin account erases its data too.
+
+To import an older history, the administrator can leave `DataPath/personal-ai/wrapped/import.jsonl`, with one JSON line for each playback:
+
+```json
+{"User":"00000000000000000000000000000000","Id":"source:1","Group":"source:1","Item":null,"Type":"Movie","Title":"Example","Series":null,"SeriesItem":null,"Season":null,"Episode":null,"Year":2023,"Genres":["Drama"],"ProviderIds":{"Imdb":"tt0000000"},"Start":"2025-03-01T20:00:00Z","Seconds":4500,"Runtime":5400,"Finished":false,"Device":"TV"}
+```
+
+`User` is the Jellyfin account ID, not its name. `Id` prevents importing a row twice, and `Group` joins the pieces of one playback. `Type` is `Movie`, `Episode` or `Audio`. In an episode, `ProviderIds` are those of the series. A song also has `Artist` and `Album`. `Start` needs a time zone. When `Runtime` is `null`, `Seconds` cannot exceed four hours.
+
+Each user imports their own rows when they turn the Wrapped on, only from before that moment. After leaving a newer file, restart Jellyfin to add what is missing. What someone erased does not come back. The log only has counts, without titles or names. Importing never changes watched states, ratings or favorites. The file holds everyone's history, so protect it and delete it when it is no longer needed.
+
 ## Server setup
 
 1. Use Jellyfin 12.4 with [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) enabled. The web profile hook was tested with version 3.0.3.0.

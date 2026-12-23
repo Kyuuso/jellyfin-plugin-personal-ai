@@ -39,6 +39,32 @@ Se admiten hasta 10 claves por cuenta. Las cuentas limitadas a una lista de disp
 
 El administrador puede [activar Seerr y consultar ejemplos para agentes](docs/SEERR.md). Cada usuario decide si una clave puede proponer peticiones para su revisión, enviarlas directamente o ambas cosas. Las dos opciones vienen desactivadas. Las claves actuales se mantienen sin cambios. El perfil y los agentes autorizados pueden consultar cuántas películas y temporadas le quedan a la cuenta vinculada en Seerr.
 
+## Wrapped · Rama de desarrollo
+
+Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se pueden compartir como imagen. Viene apagado. Cada uno lo activa en su perfil, en **Wrapped · Tu resumen del año**, y ve solo el suyo. El administrador del servidor puede ver el de quien lo tenga activado.
+
+- **Qué se guarda:** una línea por reproducción de película, episodio o canción, con el título, los géneros, sus identificadores, la fecha, los segundos vistos de verdad, la duración, si se terminó y el nombre del dispositivo. No se guarda la IP. Las pausas y los saltos no cuentan. Tampoco se guarda lo visto menos de 60 segundos ni una canción escuchada menos de 30.
+- **Dónde:** en `DataPath/personal-ai/wrapped/<id del usuario>/<año>.jsonl`, y las preferencias en `settings.json`. Nada sale del servidor.
+- **Cuándo se ve:** el de cada año aparece cuando termina. Los anteriores están en **Años anteriores**.
+- **Clasificación:** muestra las horas de vídeo de quienes lo tienen activado, sin nombres. Con menos de tres personas no sale. En un grupo pequeño, alguien podría adivinar de quién son.
+- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer. Desmarcar la casilla solo deja de apuntar. Al eliminar una cuenta de Jellyfin también se borra lo suyo.
+
+### Importar un historial anterior
+
+El administrador puede dejar un archivo en `DataPath/personal-ai/wrapped/import.jsonl`, con una línea JSON por reproducción:
+
+```json
+{"User":"00000000000000000000000000000000","Id":"origen:1","Group":"origen:1","Item":null,"Type":"Movie","Title":"Ejemplo","Series":null,"SeriesItem":null,"Season":null,"Episode":null,"Year":2023,"Genres":["Drama"],"ProviderIds":{"Imdb":"tt0000000"},"Start":"2025-03-01T20:00:00Z","Seconds":4500,"Runtime":5400,"Finished":false,"Device":"TV"}
+```
+
+- `User` es el id de la cuenta de Jellyfin, no su nombre. `Id` evita importar dos veces una fila y `Group` une los trozos de una misma reproducción.
+- `Type` es `Movie`, `Episode` o `Audio`. En un episodio, `ProviderIds` son los de la serie. Una canción lleva además `Artist` y `Album`.
+- `Start` necesita zona horaria. `Runtime` puede ser `null`, y entonces `Seconds` no puede pasar de cuatro horas.
+
+Cada usuario importa lo suyo al activar el Wrapped, solo de antes de ese momento. Si dejas un archivo más nuevo, reinicia Jellyfin para añadir lo que falte. Lo que alguien haya borrado no vuelve. Al arrancar, también se quitan del archivo las filas borradas y las de cuentas que ya no existen. El registro indica cuántas filas se han importado, enlazado con la biblioteca y descartado, sin títulos ni nombres. Importar no cambia lo visto, las notas ni los favoritos.
+
+El archivo contiene el historial de todos. Protégelo como el resto de los datos de Jellyfin y elimínalo cuando no lo necesites.
+
 ## En desarrollo local · Letterboxd
 
 En esta rama, `POST /AI/Match` admite `{"Items":[{"Type":"Movie","Title":"The Godfather","Year":1972}]}`. El agente extrae el título y el año del CSV. Se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay varias películas visibles del mismo año se devuelve `Ambiguous`. No se selecciona una automáticamente. Usa el `Id` verificado al enviar `/AI/Imports`. La versión publicada 1.5.0.0 requiere identificadores también para buscar.
@@ -138,11 +164,12 @@ dotnet build src/Jellyfin.Plugin.PersonalAI.csproj -c Release -v q /clp:ErrorsOn
 dotnet build tests/Tests.csproj -v q /clp:ErrorsOnly
 dotnet tests/bin/Debug/net10.0/Tests.dll
 node --check src/Web/profile.js
+node --check src/Web/wrapped.js
 ```
 
-La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
+La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Añade también una canción de tres minutos en `/media/Music/`. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
 
-Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
+Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` y `node tests/wrapped.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
 
 ## Publicar una actualización
 
