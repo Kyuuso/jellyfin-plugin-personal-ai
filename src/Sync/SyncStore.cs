@@ -38,7 +38,7 @@ internal sealed class SyncStore
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
                     Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
-                    Imported: not null, Baseline: not null, Restarted: not null, Titles: not null, Pending: not null, Offline: not null }
+                    Imported: not null, Baseline: not null, Restarted: not null, Titles: not null, Plain: not null, Pending: not null, Offline: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();

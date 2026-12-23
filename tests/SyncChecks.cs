@@ -39,6 +39,14 @@ internal static class SyncChecks
         var own = a.Local[ids[0]];
         check(own.Valid() && own.Origin == a.Node && own is { Historical: true, Played: true } && own.At == seen.At && own.Dominates(seen)
             && a.Revision == 42, "it follows the event it replaces, with its date");
+        var on = ProgressPoint.New(retired, 9, Film(1), 7000000000, false, DateTimeOffset.UtcNow, [seen]);
+        var other = new SyncAccount { Applied = new() { [ids[0]] = seen } };
+        check(other.Adopt([]) && ProgressPoint.Heads([own, other.Local[ids[0]]]).Length == 2 && ProgressPoint.Heads([own, seen]).Single().Id == own.Id,
+            "two copies of the same event do not cancel each other");
+        check(ProgressPoint.Heads([own, other.Local[ids[0]], on]).Single().Id == on.Id, "its origin can come back further on");
+        var here = ProgressPoint.New(a.Node, own.Sequence + 1, Film(1), 8000000000, false, DateTimeOffset.UtcNow, [own]);
+        check(ProgressPoint.Heads([here, on]).Length == 2 && ProgressPoint.Heads([here, own]).Single().Id == here.Id,
+            "playback after the copy is independent of what its origin does later");
         check(a.IsRestarted(ids[7]) && a.Jellyfin[0].Delivered[ids[0]] == own.Id, "a restarted title and a delivered mark are still recognized");
         var service = new ProviderAccount { Provider = 1, Mask = 15, IncludeLinked = true, Starts = new() { [a.Node] = 0 } };
         check(!service.Allowed(a.Node, own), "it is not a new view for the services");

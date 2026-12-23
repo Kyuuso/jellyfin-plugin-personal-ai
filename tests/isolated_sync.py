@@ -1087,41 +1087,50 @@ def versions_lab():
     finally:
         lost.unlink()
     print("PASS - changing a permission does not close what an offline server asks", flush=True)
-    reset()
-    forget()
-    plain_login()
-    third = film("d")["Id"]
-    sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
-    ticket = sync("a", "Jellyfin/Start", Server="D", Mode="Future")
-    call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
-    assert sync("a", "Jellyfin/Poll", Server="D")["Connected"]
-    plain_session = status("a")["Jellyfin"]["Links"][0]["Session"]
-    sync("a", "Jellyfin/Settings", Server="D", Session=plain_session, Rules=dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=[], Services=0))
-    sync("a", "Now")
-    # C's answers get lost from here, so that both changes arrive at once.
-    lost.touch()
-    try:
-        seek("d", third, 15000000000)
-        seek("c", copy, 12000000000)
-        lost.unlink()
+    def last_option():
+        reset()
+        forget()
+        plain_login()
+        third = film("d")["Id"]
+        sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
+        ticket = sync("a", "Jellyfin/Start", Server="D", Mode="Future")
+        call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
+        assert sync("a", "Jellyfin/Poll", Server="D")["Connected"]
+        plain_session = status("a")["Jellyfin"]["Links"][0]["Session"]
+        sync("a", "Jellyfin/Settings", Server="D", Session=plain_session, Rules=dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=[], Services=0))
         sync("a", "Now")
+        # C's answers get lost from here, so that both changes arrive at once.
         lost.touch()
-        both = status("a")["Conflicts"]
-        assert len(both) == 1 and sorted(o["Position"] for o in both[0]["Options"]) == [12000000000, 15000000000], both
-        sync("a", "Jellyfin/Disconnect", Server="D", Session=plain_session)
-        sync("a", "Now")
-        left = status("a")["Conflicts"]
-        assert status("a")["Offline"] == ["C"] and [o["Position"] for o in left[0]["Options"]] == [12000000000], left
-        sync("a", "Resolve", Item=main, Choice=left[0]["Options"][0]["Id"], Version=left[0]["Version"])
-        assert not status("a")["Conflicts"] and progress("a", main) == (12000000000, False), (status("a")["Conflicts"], progress("a", main))
-    finally:
-        lost.unlink(missing_ok=True)
-        call("d", "/UserPlayedItems/" + third, "DELETE")
+        try:
+            seek("d", third, 15000000000)
+            seek("c", copy, 12000000000)
+            lost.unlink()
+            sync("a", "Now")
+            lost.touch()
+            both = status("a")["Conflicts"]
+            if progress("a", main)[0]:
+                # The poll that A does by itself came first and applied one of them before it read the other.
+                return False
+            assert len(both) == 1 and sorted(o["Position"] for o in both[0]["Options"]) == [12000000000, 15000000000], both
+            sync("a", "Jellyfin/Disconnect", Server="D", Session=plain_session)
+            sync("a", "Now")
+            left = status("a")["Conflicts"]
+            assert status("a")["Offline"] == ["C"] and [[o["Position"] for o in c["Options"]] for c in left] == [[12000000000]], (
+                left, progress("a", main), {k: status("a")[k] for k in ("Offline", "Pending", "LastSync")})
+            sync("a", "Resolve", Item=main, Choice=left[0]["Options"][0]["Id"], Version=left[0]["Version"])
+            assert not status("a")["Conflicts"] and progress("a", main) == (12000000000, False), (status("a")["Conflicts"], progress("a", main))
+        finally:
+            lost.unlink(missing_ok=True)
+            call("d", "/UserPlayedItems/" + third, "DELETE")
+        return True
+    assert last_option() or last_option()
     print("PASS - the last option of an offline server can be chosen", flush=True)
     reset()
     forget()
     # A better file joins the film. Jellyfin makes it the main version, with an ID of its own.
     with replaced("480p") as item:
+        # Jellyfin may remember this file from an earlier run.
+        call("c", "/UserPlayedItems/" + item, "DELETE")
         sync("c", "Confirm", Id=preview("a", "c", "Future")["Id"])
         better = file.with_name(file.stem + " - 4320p.mp4")
         lost.touch()
@@ -1573,8 +1582,8 @@ def played(site, item, first, last):
     call(site, "/Sessions/Playing/Stopped", "POST", body)
 
 
-def quick(site, send=15, receive=15):
-    ticket = sync(site, "Jellyfin/Start", Server="D", Mode="Merge")
+def quick(site, send=15, receive=15, mode="Merge"):
+    ticket = sync(site, "Jellyfin/Start", Server="D", Mode=mode)
     call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
     assert sync(site, "Jellyfin/Poll", Server="D")["Connected"]
     session = status(site)["Jellyfin"]["Links"][0]["Session"]
@@ -1637,6 +1646,201 @@ def shared_lab():
     assert all(done for _, done in state().values()), state()
     reset()
     print("PASS - the connection that waited takes over when the other one closes", flush=True)
+
+
+def handover_lab():
+    """The same as shared_lab, when the servers do not hold the same state at the moment of the change."""
+    items = {}
+    def state(names="abcd"):
+        return {s: (progress(s, items[s])[0] // 600000000, progress(s, items[s])[1]) for s in names}
+    def rounds(*order):
+        for s in order:
+            sync(s, "Now")
+        time.sleep(1)
+    def calm(label, value):
+        found = {s: disputed(s, items[s]) for s in "abc"}
+        good = not any(found.values()) and set(state().values()) == {value}
+        print("PASS" if good else "FAIL", "-", label, "" if good else (state(), [len(v) for v in found.values()]), flush=True)
+        return good
+    def errors():
+        return [status(s)["Jellyfin"]["Links"][0].get("Error") for s in "ac"]
+    results = []
+    # Both were connected to D before they were linked, and B already had what C read there.
+    items.update(fresh("abcd"))
+    sync("b", "Confirm", Id=preview("c", "b", "Merge")["Id"])
+    sessions = {s: quick(s) for s in "ac"}
+    played("d", items["d"], 0, 5)
+    rounds("a", "c", "b")
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    rounds("a", "c", "b", "a", "c")
+    assert sorted(map(str, errors())) == ["Elsewhere", "None"], errors()
+    played("d", items["d"], 5, 8)
+    rounds("a", "c", "a", "c", "b")
+    results.append(calm("a third server follows D through the connection that stays", (8, False)))
+    # The one in use closes before it has sent the last minutes to D.
+    active, other = ("a", "c") if errors()[0] is None else ("c", "a")
+    played(active, items[active], 8, 12)
+    rounds(other, "b")
+    sync(active, "Jellyfin/Disconnect", Server="D", Session=sessions[active])
+    # The others ask it before it has read D again.
+    rounds(other, active, "b", other, active, "b", other)
+    results.append(calm("the one that takes over knows that D is behind", (12, False)))
+    # D never receives anything, so it still holds what the one that waited had read there.
+    items.update(fresh("abcd"))
+    sessions = {s: quick(s, send=0) for s in "ac"}
+    played("d", items["d"], 0, 5)
+    rounds("a", "c")
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    rounds("a", "c", "a", "c")
+    active, other = ("a", "c") if errors()[0] is None else ("c", "a")
+    played(active, items[active], 5, 9)
+    rounds(other)
+    sync(active, "Jellyfin/Disconnect", Server="D", Session=sessions[active])
+    rounds(other, active, other, active, other)
+    found = {s: len(disputed(s, items[s])) for s in "ac"}
+    results.append(not any(found.values()) and set(state("ac").values()) == {(9, False)} and state("d")["d"] == (5, False))
+    print("PASS" if results[-1] else "FAIL", "- what it had read in D before is not newer", state("acd"), found, flush=True)
+    # D is played after one connection closes and before the other one reads it.
+    items.update(fresh("abcd"))
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    session = quick("a")
+    quick("c")
+    played("a", items["a"], 0, 6)
+    rounds("a", "c")
+    sync("a", "Jellyfin/Disconnect", Server="D", Session=session)
+    played("d", items["d"], 6, 10)
+    rounds("c", "c", "a", "c")
+    found = {s: len(disputed(s, items[s])) for s in "ac"}
+    results.append(not any(found.values()) and set(state("acd").values()) == {(10, False)})
+    print("PASS" if results[-1] else "FAIL", "- what is played in D meanwhile continues", state("acd"), found, flush=True)
+    # The same with something set by hand: a mark on D, which keeps the date of the progress, or progress removed on C.
+    for label, site, method, end in (("a mark set by hand in D meanwhile counts", "d", "POST", dict.fromkeys("acd", (0, True))),
+            ("progress removed on the other server does not come back", "c", "DELETE", dict(a=(6, False), c=(0, False), d=(6, False)))):
+        items.update(fresh("abcd"))
+        sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+        session = quick("a")
+        quick("c")
+        played("d", items["d"], 0, 6)
+        rounds("a", "c", "a")
+        assert set(state("acd").values()) == {(6, False)}, state("acd")
+        sync("a", "Jellyfin/Disconnect", Server="D", Session=session)
+        call(site, "/UserPlayedItems/" + items[site], method, {} if method == "POST" else None)
+        rounds("c", "c", "a", "c")
+        found = {s: len(disputed(s, items[s])) for s in "ac"}
+        results.append(not any(found.values()) and state("acd") == end)
+        print("PASS" if results[-1] else "FAIL", "-", label, state("acd"), found, flush=True)
+    # C only wants what is played from now on, and has waited since it was connected.
+    items.update(fresh("abcd"))
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    session = quick("a")
+    quick("c", mode="Future")
+    played("d", items["d"], 0, 6)
+    rounds("a", "c")
+    sync("a", "Jellyfin/Disconnect", Server="D", Session=session)
+    played("d", items["d"], 6, 10)
+    rounds("c", "c", "a", "c")
+    found = {s: len(disputed(s, items[s])) for s in "ac"}
+    results.append(not any(found.values()) and set(state("acd").values()) == {(10, False)})
+    print("PASS" if results[-1] else "FAIL", "- a first reading after waiting is not history", state("acd"), found, flush=True)
+    # D is connected again while it still holds what everyone knows, and then goes on there or here.
+    for site in "da":
+        items.update(fresh("abcd"))
+        sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+        session = quick("a")
+        played("d", items["d"], 0, 6)
+        rounds("a", "c", "a")
+        sync("a", "Jellyfin/Disconnect", Server="D", Session=session)
+        quick("a")
+        rounds("a", "c", "a")
+        played(site, items[site], 6, 10)
+        rounds("a", "c", "a")
+        found = {s: len(disputed(s, items[s])) for s in "ac"}
+        results.append(not any(found.values()) and set(state("acd").values()) == {(10, False)})
+        print("PASS" if results[-1] else "FAIL", "- D connected again goes on from", site, state("acd"), found, flush=True)
+    # D is marked after one connection closes, and something is played on C before it reads D.
+    items.update(fresh("abcd"))
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    session = quick("a")
+    quick("c")
+    played("d", items["d"], 0, 6)
+    rounds("a", "c", "a")
+    sync("a", "Jellyfin/Disconnect", Server="D", Session=session)
+    call("d", "/UserPlayedItems/" + items["d"], "POST", {})
+    played("c", items["c"], 6, 9)
+    rounds("c", "c", "a", "c")
+    results.append(state("d")["d"] == (0, True) and state("c")["c"] == (9, False) and len(disputed("c", items["c"])) == 1)
+    print("PASS" if results[-1] else "FAIL", "- a mark in D is not dropped without asking", state("acd"), len(disputed("c", items["c"])), flush=True)
+    # A never shared what D holds. C has something newer that goes less far.
+    items.update(fresh("abcd"))
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    session = quick("a", receive=0)
+    quick("c")
+    played("d", items["d"], 0, 30)
+    played("c", items["c"], 0, 6)
+    rounds("a", "c")
+    sync("a", "Jellyfin/Disconnect", Server="D", Session=session)
+    rounds("c", "c", "a", "c")
+    results.append(state("d")["d"] == (30, False) and state("c")["c"] == (6, False) and len(disputed("c", items["c"])) == 1)
+    print("PASS" if results[-1] else "FAIL", "- progress in D is not taken back without asking", state("acd"), len(disputed("c", items["c"])), flush=True)
+    # A paused link exchanges nothing, so nobody has to wait.
+    items.update(fresh("abcd"))
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    quick("a")
+    quick("c")
+    assert errors() == [None, "Elsewhere"], errors()
+    sync("a", "Rules", Id=status("a")["Links"][0]["Id"], Rules=dict(Send=0, Receive=0, Relay=True, Forward=True))
+    rounds("c", "a", "c")
+    results.append(errors() == [None, None])
+    print("PASS" if results[-1] else "FAIL", "- a paused link makes nobody wait", errors(), flush=True)
+    # C is retired from A but keeps B, and comes back further on. A had shared its history with another server.
+    items.update(fresh("abcd"))
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    quick("c", send=0, receive=0)
+    quick("a", send=0)
+    played("c", items["c"], 0, 5)
+    rounds("a")
+    sync("a", "Unlink", Id=status("a")["Links"][0]["Id"])
+    sync("b", "Confirm", Id=preview("a", "b", "Merge")["Id"])
+    played("c", items["c"], 5, 8)
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    rounds("a", "b", "c", "a")
+    found = {s: len(disputed(s, items[s])) for s in "abc"}
+    results.append(not any(found.values()) and set(state("abc").values()) == {(8, False)})
+    print("PASS" if results[-1] else "FAIL", "- a retired server comes back further on", state("abc"), found, flush=True)
+    assert all(results)
+    reset()
+
+
+def waiting_lab(step):
+    """C waits for A to leave D. B is linked to C, has nothing to do with D, and does not answer when A leaves."""
+    if step == "waiting":
+        items = fresh("abcd")
+        sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+        sync("b", "Confirm", Id=preview("c", "b", "Merge")["Id"])
+        quick("a")
+        quick("c")
+        played("d", items["d"], 0, 6)
+        for s in "aca":
+            sync(s, "Now")
+        assert status("c")["Jellyfin"]["Links"][0].get("Error") == "Elsewhere", status("c")["Jellyfin"]["Links"]
+        return
+    login()
+    plain_login()
+    items = {s: film(s)["Id"] for s in "acd"}
+    def now(*order):
+        for s in order:
+            sync(s, "Now", expect=(200, 204, 409))
+    now("c")
+    before = status("c")
+    assert "B" in before["Offline"] and before["Jellyfin"]["Links"][0].get("Error") == "Elsewhere", (before["Offline"], before["Jellyfin"]["Links"])
+    sync("a", "Jellyfin/Disconnect", Server="D", Session=status("a")["Jellyfin"]["Links"][0]["Session"])
+    played("d", items["d"], 6, 10)
+    now("c", "c", "a", "c")
+    after = status("c")
+    assert "B" in after["Offline"] and not after["Jellyfin"]["Links"][0].get("Error"), (after["Offline"], after["Jellyfin"]["Links"])
+    assert all(progress(s, items[s]) == (6000000000, False) for s in "acd"), {s: progress(s, items[s]) for s in "acd"}
+    assert not disputed("c", items["c"]) and not disputed("a", items["a"])
+    print("PASS - a server that has nothing to do with D does not keep the other connection waiting", flush=True)
 
 
 def replaced_lab():
@@ -2012,6 +2216,10 @@ if __name__ == "__main__":
         plain_lab()
     elif sys.argv[1] == "shared":
         shared_lab()
+    elif sys.argv[1] == "handover":
+        handover_lab()
+    elif sys.argv[1] in ("waiting", "waited"):
+        waiting_lab(sys.argv[1])
     elif sys.argv[1] == "replaced":
         replaced_lab()
     elif sys.argv[1] in ("backup", "advance", "damaged", "restored"):

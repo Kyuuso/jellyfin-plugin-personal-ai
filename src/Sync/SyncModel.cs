@@ -100,7 +100,11 @@ internal sealed record ChosenEvent(Guid Id, Guid Origin, long Sequence, DateTime
 internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaKey Media, long Position,
     bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false,
     bool MayForward = true, Guid? DecisionOrigin = null, int Services = 7, int Handled = 0, int Confirmed = 0,
-    int ClearedCategory = 0, ChosenEvent? Chosen = null)
+    int ClearedCategory = 0, ChosenEvent? Chosen = null,
+    // A copy of an event whose origin is gone, with the counter that its new origin had in that event. See Adopt and Inherit.
+    long? Adopted = null,
+    // The new origin has read the same state on its own, as the event that this counter names. See Inherit.
+    bool Reread = false)
 {
     // Services receive the event the user chose, not the decision. Its own identity keeps its receipts valid.
     internal ProgressPoint Delivery => Chosen is not { } c ? this :
@@ -147,6 +151,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         && Clock.All(pair => pair.Key != Guid.Empty && pair.Value is > 0 and <= MaxRevision)
         && (Chosen == null || (Chosen.Id != Guid.Empty && Chosen.Origin == DecisionOrigin
             && Chosen.Sequence is > 0 and <= MaxRevision && Chosen.At <= DateTimeOffset.UtcNow.AddMinutes(10)))
+        && (Adopted == null ? !Reread : Adopted >= 0 && Adopted <= Sequence)
         && Services is >= 0 and <= 7 && (Handled & ~Services) == 0 && (Confirmed & ~Handled) == 0
         && Media is { Kind: "Movie" or "Episode", Ids.Count: <= 6, Duration: > 0, Edition.Length: <= 128 }
         && (Media.Ids.Count == 0 || Recommendations.ExternalIds(Media.Ids)?.Count == Media.Ids.Count)
@@ -172,9 +177,26 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         conflicts.SelectMany(c => c.Options).Where(p => p is { Played: false, ClearedCategory: 0 } && p.Media.Compatible(media)
             && (value == -1 || value > p.Position));
 
-    internal bool Dominates(ProgressPoint other) =>
-        other.Clock.All(k => Clock.GetValueOrDefault(k.Key) >= k.Value) &&
-        Clock.Any(k => k.Value > other.Clock.GetValueOrDefault(k.Key));
+    // The clock without what being a copy has added to it.
+    internal Dictionary<Guid, long> Original
+    {
+        get
+        {
+            var clock = new Dictionary<Guid, long>(Clock);
+            if (Adopted is > 0 and var counter) clock[Origin] = counter;
+            else if (Adopted == 0) clock.Remove(Origin);
+            return clock;
+        }
+    }
+
+    // What continues the original also continues its copy, although it has not seen it. So does any other state that the
+    // new origin reads later, even if it never knew the original.
+    internal bool Dominates(ProgressPoint other) => Follows(Clock, other.Clock) || (other.Adopted != null
+        && ((Adopted == null && Follows(Clock, other.Original) && !Follows(other.Clock, Clock))
+            || (Clock.GetValueOrDefault(other.Origin) > other.Sequence - (other.Reread ? 1 : 0) && (Value != other.Value || ClearedCategory != other.ClearedCategory))));
+
+    private static bool Follows(Dictionary<Guid, long> later, Dictionary<Guid, long> earlier) =>
+        earlier.All(k => later.GetValueOrDefault(k.Key) >= k.Value) && later.Any(k => k.Value > earlier.GetValueOrDefault(k.Key));
 }
 
 // Movie watched/resume = 1/2, episode watched/resume = 4/8. Services are independent and opt-in.
@@ -219,6 +241,9 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
         frame = frame.Only(p => (local == null || p.Valid()) && (p.ClearedCategory == 0 || clears) && (p.Category & mask) != 0);
         return frame with
         {
+            // A paused link exchanges nothing, so both sides can use the same plain Jellyfin.
+            Plain = (Send | Receive) == 0 ? null : frame.Plain,
+            Holders = (Send | Receive) == 0 ? null : frame.Holders,
             Points = frame.Points.Select(p => p with { MayForward = p.MayForward && (local == null || Forward),
                     Services = p.Services & services, Handled = p.Handled & services, Confirmed = p.Confirmed & services }).ToArray()
         };
@@ -481,17 +506,55 @@ internal sealed record SyncAccount
     internal void ForgetRemote()
     {
         if (Links.Count != 0 || Jellyfin.Count != 0) return;
-        Detach(_ => true);
+        foreach (var (item, point) in Applied) (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
+        Applied.Clear();
         LastSync = null;
     }
 
-    internal void Detach(Func<ProgressPoint, bool> closed)
+    // Only one of the connections to the same account of a plain Jellyfin is in use. When another one takes its place, what
+    // was read there through the first becomes the start of what the second reads. Otherwise they would look independent.
+    // The event keeps its clock, so that what it had replaced and what already continues it stay in order. It takes the place
+    // of the last event of the second session, or the one before if that session has read the title again since.
+    internal bool Inherit(Dictionary<Guid, string> open, SyncFrame frame)
     {
-        foreach (var (item, point) in Applied.Where(p => closed(p.Value)).ToArray())
+        var offered = frame.Points.Where(p => open.ContainsKey(p.Origin)).SelectMany(p => p.Media.Keys().Select(k => ((p.Origin, k), p)))
+            .ToLookup(e => e.Item1, e => e.p);
+        var known = Plain.Concat(open).DistinctBy(p => p.Key).ToDictionary();
+        var changed = false;
+        ProgressPoint Heir(ProgressPoint p)
         {
-            (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
-            Applied.Remove(item);
+            if (open.ContainsKey(p.Origin) || !known.TryGetValue(p.Origin, out var there)
+                || open.Where(o => o.Value == there).Select(o => o.Key).Order().ToArray() is not [var heir, ..]) return p;
+            var session = Jellyfin.Find(c => c.Node == heir);
+            if (session != null) session.Revision = Math.Max(session.Revision, 1);
+            // On another server, wait until it has read that Jellyfin.
+            if ((session?.Revision ?? frame.Revisions?.GetValueOrDefault(heir)) is not (> 0 and var last)) return p;
+            changed = true;
+            var readings = p.Media.Keys().SelectMany(k => offered[(heir, k)]).Where(q => q.Media.Compatible(p.Media)).ToArray();
+            if (readings.FirstOrDefault(q => q.Id == p.Id) is { } same)
+                return p with { Origin = heir, Sequence = same.Sequence, Clock = same.Clock, Adopted = same.Adopted, Reread = same.Reread };
+            var clock = p.Original;
+            var before = clock.GetValueOrDefault(heir);
+            var later = readings.Where(q => q.At >= p.At).MaxBy(q => q.Sequence);
+            // With the same state there, what goes on from either of them continues both.
+            var reread = later != null && later.Sequence >= before && later.Value == p.Value && later.ClearedCategory == p.ClearedCategory;
+            if (later != null) last = reread ? later.Sequence : later.Sequence - 1;
+            clock[heir] = Math.Max(Math.Max(last, before), 1);
+            return p with { Origin = heir, Sequence = clock[heir], Clock = clock, Adopted = before, Reread = reread };
         }
+        foreach (var (item, p) in Applied.ToArray()) Applied[item] = Heir(p);
+        // Every copy has to say the same, or what comes later would only follow one of them. A question that is open stays so.
+        foreach (var c in Jellyfin)
+            foreach (var (item, state) in c.Seen.ToArray())
+                if (state.Point is { } p) c.Seen[item] = state with { Point = Heir(p) };
+        Pending = [.. Pending.Select(Heir)];
+        Conflicts = [.. Conflicts.Select(c => c with { Options = [.. c.Options.Select(Heir)] })];
+        var origins = Applied.Values.Concat(Jellyfin.SelectMany(c => c.Seen.Values).Select(s => s.Point).OfType<ProgressPoint>())
+            .Concat(Pending).Concat(Conflicts.SelectMany(c => c.Options)).Select(p => p.Origin).ToHashSet();
+        var kept = known.Where(k => open.ContainsKey(k.Key) || origins.Contains(k.Key)).ToDictionary();
+        if (kept.Count == Plain.Count && kept.Keys.All(Plain.ContainsKey)) return changed;
+        Plain = kept;
+        return true;
     }
 
     // What came from an account that no link reaches any more would never get to a new connection that merges history.
@@ -504,7 +567,7 @@ internal sealed record SyncAccount
             && !Imported.ContainsKey(p.Key) && !Baseline.ContainsKey(p.Key) && !Conflicts.Any(c => c.Item == p.Key)).ToArray();
         foreach (var (item, old) in retired)
         {
-            var own = ProgressPoint.New(Node, ++Revision, old.Media, old.Position, old.Played, old.PlayedAt, [old], true);
+            var own = ProgressPoint.New(Node, ++Revision, old.Media, old.Position, old.Played, old.PlayedAt, [old with { Clock = old.Original }], true) with { Adopted = old.Clock.GetValueOrDefault(Node) };
             Revision = own.Sequence;
             Local[item] = own;
             Applied.Remove(item);
@@ -517,6 +580,8 @@ internal sealed record SyncAccount
     }
     public long PolicyRevision { get; set; }
     public List<CompatAccount> Jellyfin { get; set; } = [];
+    // The Quick Connect sessions seen here or on other servers, as in SyncFrame.
+    public Dictionary<Guid, string> Plain { get; set; } = [];
     public List<ProviderAccount> Providers { get; set; } = [];
     public Dictionary<int, DeliveryLog> PastDeliveries { get; set; } = [];
     public List<SyncLink> Links { get; set; } = [];
@@ -536,9 +601,10 @@ internal sealed record SyncAccount
     public string[] Offline { get; set; } = [];
 }
 
-// "Plain" names the open Quick Connect sessions, each with a digest of its account. See CompatHub.Yield.
+// "Plain" names the open Quick Connect sessions, each with a digest of its account, and "Holders" the
+// account that uses each one. See CompatHub.Yield.
 internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null,
-    Dictionary<Guid, string>? Plain = null)
+    Dictionary<Guid, string>? Plain = null, Dictionary<Guid, Guid>? Holders = null)
 {
     internal const int Limit = 30000;
     // Up to eight accounts, each with sixteen peers and sixteen Jellyfin servers without the plugin.
@@ -560,7 +626,8 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
         var approved = edge.Reviewed.ToHashSet();
         return Only(p => approved.Contains(p.Id)
             || (p.ClearedCategory == 0 && edge.MergeNodes != null && !edge.MergeNodes.Contains(p.Origin))
-            || (!p.Historical && (edge.Floors != null && edge.Floors.TryGetValue(p.Origin, out var floor)
+            // The counter of an inherited event says nothing about when it was played.
+            || (!p.Historical && (p.Adopted == null && edge.Floors != null && edge.Floors.TryGetValue(p.Origin, out var floor)
                 ? p.Sequence > floor : p.AllowedAfter(edge.Start)))
             // A decision about merged history is itself historical, but the other side is waiting for it.
             || (edge.MergeNodes != null && p.DecisionOrigin != null && p.ClearedCategory == 0
@@ -583,7 +650,8 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
             })).OrderBy(p => p.Id).ToArray(),
             pieces.SelectMany(f => f.Offline).Distinct().Order().ToArray(),
             pieces.SelectMany(f => f.Revisions ?? []).GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value)),
-            pieces.SelectMany(f => f.Plain ?? []).DistinctBy(k => k.Key).OrderBy(k => k.Key).ToDictionary() is { Count: > 0 } plain ? plain : null);
+            pieces.SelectMany(f => f.Plain ?? []).DistinctBy(k => k.Key).OrderBy(k => k.Key).ToDictionary() is { Count: > 0 } plain ? plain : null,
+            pieces.SelectMany(f => f.Holders ?? []).DistinctBy(k => k.Key).OrderBy(k => k.Key).ToDictionary() is { Count: > 0 } holders ? holders : null);
     }
     internal string Stamp() => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         string.Join(',', Nodes.Order()) + "/" + string.Join(',', Points.Select(p => p.Id).Order()))));

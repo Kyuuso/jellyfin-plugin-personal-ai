@@ -127,6 +127,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         && (frame.Revisions == null || (frame.Revisions.Count <= SyncFrame.MaxNodes && frame.Revisions.All(r =>
             r.Key != Guid.Empty && frame.Nodes.Contains(r.Key) && r.Value is >= 0 and <= ProgressPoint.MaxRevision)))
         && (frame.Plain == null || (frame.Plain.Count <= SyncFrame.MaxNodes && frame.Plain.Values.All(v => v is { Length: 64 })))
+        && (frame.Holders == null || frame.Holders.Count <= SyncFrame.MaxNodes)
         && frame.Offline is { Length: <= SyncFrame.MaxNodes } && frame.Points is { Length: <= SyncFrame.Limit }
         && frame.Points.All(p => p != null && p.Valid() && frame.Nodes.Contains(p.Origin)
             && (frame.Revisions == null || p.Sequence <= frame.Revisions.GetValueOrDefault(p.Origin))));
@@ -184,7 +185,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         foreach (var node in asked) counters[node] = account.Highest(node);
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         var frames = new List<SyncFrame> { catalog.Export(user, account, metadataOnly) };
-        if (CompatHub.Sessions(account) is { Count: > 0 } plain) frames.Add(new([], [], [], Plain: plain));
+        if (compat.Announced(account) is { Count: > 0 } plain)
+            frames.Add(new([], [], [], Plain: plain, Holders: plain.Keys.ToDictionary(s => s, _ => account.Node)));
         if (account.Jellyfin.Count > 0) frames.Add(compat.Export(account, metadataOnly, (rules, data) => catalog.Restrict(user, rules, data)));
         var slow = false;
         foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)).OrderBy(l => _pace.Of(l.Id)))
@@ -305,7 +307,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var c = store.Read(user.Id, a => a.Jellyfin.Single(l => l.Server == server && l.Node == session));
         var paused = (c.Rules.Send | c.Rules.Receive) == 0;
         if ((rules.Send | rules.Receive) == 0 || (!paused && (c.Rules.Send != 0 || rules.Send == 0))) return;
-        var frame = await Gather(user, [], true, ct);
+        // With the points, because which connection has the older reading matters. See SyncAccount.Inherit.
+        var frame = await Gather(user, [], false, ct);
         compat.Yield(user.Id, frame, paused ? c.Node : null);
         if (c.Mode == "Merge" && rules.Send != 0) Adopt(user, rules, frame);
     }

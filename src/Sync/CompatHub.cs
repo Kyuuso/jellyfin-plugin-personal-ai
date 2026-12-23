@@ -28,11 +28,13 @@ internal sealed class CompatAccount
     public string? Error { get; set; }
     // Another linked server already uses this account of that Jellyfin. This connection waits until it stops.
     public bool Elsewhere { get; set; }
+    // The account that uses it there.
+    public Guid? Holder { get; set; }
     // It has just stopped, so what it wrote there is not new activity.
     public bool Rejoined { get; set; }
 
     internal void Observe(IEnumerable<CompatItem> items, bool initial, IReadOnlyCollection<SyncConflict>? conflicts = null,
-        Func<CompatItem, ProgressPoint?>? shared = null)
+        Func<CompatItem, ProgressPoint[]>? shared = null)
     {
         var next = new Dictionary<Guid, CompatState>();
         var empty = new HashSet<Guid>();
@@ -62,6 +64,33 @@ internal sealed class CompatAccount
             if (item.Value == 0) empty.Add(item.Id);
             var old = Seen.GetValueOrDefault(item.Id);
             if (old?.Point is { } existing && !item.Media.Compatible(existing.Media)) old = null;
+            // This connection takes the place of another one. What others know goes before its own old event, which they may
+            // have left behind while it waited.
+            var known = item.Value == 0 || shared == null ? [] : shared(item);
+            if (known.FirstOrDefault(p => p.ClearedCategory == 0 && item.Same(p)) is { } same)
+            {
+                next[item.Id] = new(item.Value, same);
+                Delivered[item.Id] = same.Id;
+                continue;
+            }
+            // A mark set by hand there keeps the date of the progress that it ends.
+            bool Marked(ProgressPoint p) => item.Played && p.Value > 0 && p.PlayedAt == item.At && item.At > DateTimeOffset.UnixEpoch;
+            // The other connection had not replaced it yet. That is no activity, and any known event may follow it. Progress
+            // that goes further than the later event is not old, whatever its date. The user has to be asked. So is a mark, unless
+            // this connection had already read it or it was removed since. Removing only the progress says nothing about a mark.
+            if (known.FirstOrDefault(p => p.PlayedAt >= item.At && !Marked(p)
+                && (item.Played ? old?.Value == -1 || p.ClearedCategory is 1 or 4 : p.Value <= 0 || p.Position > item.Position)) is { } passed)
+            {
+                next[item.Id] = new(item.Value, passed with { Id = Guid.NewGuid(), Origin = Guid.Empty, Position = item.Position,
+                    Played = item.Played, ClearedCategory = 0, Clock = [] });
+                continue;
+            }
+            // It is being watched again there, as below.
+            if (!item.Played && known.FirstOrDefault(p => p.Played) is { } seen && item.At > DateTimeOffset.UnixEpoch)
+            {
+                next[item.Id] = new(-1, seen);
+                continue;
+            }
             // Up to 10.11, Jellyfin removes the watched mark when a title is played again. That is not new activity.
             // Removing the mark by hand also removes the date.
             if (old?.Value == item.Value || (old?.Value == -1 && item.At > DateTimeOffset.UnixEpoch))
@@ -73,12 +102,6 @@ internal sealed class CompatAccount
             {
                 // Its next progress follows the known event.
                 if (old?.Point != null) next[item.Id] = new(0, old.Point);
-                continue;
-            }
-            if (shared?.Invoke(item) is { } same)
-            {
-                next[item.Id] = new(item.Value, same);
-                Delivered[item.Id] = same.Id;
                 continue;
             }
             var discovered = old == null ? !Empty.Contains(item.Id) : old.Gone;
@@ -93,6 +116,8 @@ internal sealed class CompatAccount
                 ProgressPoint.New(Node, ++Revision, item.Media, item.Position, item.Played,
                     played,
                     [.. old?.Point is { } prior ? [prior] : Array.Empty<ProgressPoint>(),
+                        // Played there after the other connection closed.
+                        .. known.Where(p => Marked(p) || (p.PlayedAt < item.At && (item.Played || item.Position > p.Position))),
                         // A mark set by hand keeps its old date. Only playback settles what other servers ask.
                         .. historical || item.At <= LastSync ? [] : ProgressPoint.Passed(conflicts ?? [], item.Media, item.Value)], historical);
             if (value != null) Revision = value.Sequence;
@@ -104,6 +129,19 @@ internal sealed class CompatAccount
         InFlight.Clear();
         Empty = empty;
         Seen = next;
+    }
+
+    internal void Read(IEnumerable<CompatItem> items, SyncAccount a)
+    {
+        // One that had to wait has been connected all along, so what was played there meanwhile is not history.
+        var first = LastSync == null && !Rejoined;
+        var shared = CompatHub.Shared(a);
+        // Without a change of turn, only what is already the same there. Anything else is for the user to decide. After the
+        // first reading it also needs the same date, as when another connection wrote it while this one was paused.
+        Observe(items, first, a.Conflicts, Rejoined ? shared : item => !first && Seen.GetValueOrDefault(item.Id)?.Value == item.Value ? []
+            : [.. shared(item).Where(p => p.MayForward && item.Same(p) && (first || (p.PlayedAt == item.At && item.At > DateTimeOffset.UnixEpoch)))]);
+        Rejoined = false;
+        LastSync = DateTimeOffset.UtcNow;
     }
 
     internal IEnumerable<ProgressPoint> Points() => Seen.Values.Where(v => v.Value != 0 && !v.Gone).Select(v => v.Point).OfType<ProgressPoint>()
@@ -175,7 +213,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var result = await new CompatApi(Http, t.Url, t.Device).Poll(t.Secret, ct);
             if (result == null) return new { Connected = false };
             var (token, user, name) = result.Value;
-            var link = new CompatAccount { Node = t.Device, Server = server, Url = t.Url, Mode = t.Mode, User = user, Name = name };
+            var link = new CompatAccount { Node = t.Device, Server = server, Url = t.Url, Mode = t.Mode, User = user, Name = name, Revision = 1 };
             try
             {
                 if (!_pending.TryRemove(new((owner,server), t)) || user == Guid.Empty || string.IsNullOrWhiteSpace(name))
@@ -235,16 +273,20 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"personal-sync/plain/{c.User:N}")));
     internal static Dictionary<Guid, string> Sessions(SyncAccount a) =>
         a.Jellyfin.Where(c => Open(c) && !c.Elsewhere).ToDictionary(c => c.Node, Identity);
+    // One that this server cannot use any more must not keep the others waiting.
+    internal Dictionary<Guid, string> Announced(SyncAccount a) =>
+        Sessions(a).Where(s => a.Jellyfin.Any(c => c.Node == s.Key && Find(c.Server)?.Url == c.Url)).ToDictionary();
 
     // Two linked servers cannot use the same account of a plain Jellyfin. Each one would take what the other wrote there
     // for new activity of that Jellyfin, and the user would be asked to choose between two points of the same playback.
     // The connection that was open stays. If both were, the one with the lowest ID.
     internal SyncFrame Yield(Guid owner, SyncFrame frame, Guid? opening = null)
     {
-        bool? Taken(SyncAccount a, CompatAccount c) => frame.Plain?.Any(p => p.Value == Identity(c) && a.Jellyfin.All(o => o.Node != p.Key)
-            && (c.Elsewhere || c.Node == opening || (Open(c) && p.Key.CompareTo(c.Node) < 0))) == true ? true
-            // The other connection may be on a server that does not answer now.
-            : frame.Offline.Length == 0 ? false : null;
+        Guid[] Others(SyncAccount a, CompatAccount c) => [.. (frame.Plain ?? []).Where(p => p.Value == Identity(c) && a.Jellyfin.All(o => o.Node != p.Key)
+            && (c.Elsewhere || c.Node == opening || (Open(c) && p.Key.CompareTo(c.Node) < 0))).Select(p => p.Key).Order()];
+        bool? Taken(SyncAccount a, CompatAccount c) => Others(a, c).Length > 0 ? true
+            // The other connection may be on a server that does not answer now. Any other server that is off does not matter.
+            : frame.Offline.Length == 0 || (c.Holder is { } holder && frame.Nodes.Contains(holder)) ? false : null;
         bool Changes(SyncAccount a, CompatAccount c) => Taken(a, c) is { } taken && taken != c.Elsewhere;
         if (store.Read(owner, a => a.Jellyfin.Any(c => Changes(a, c)))) store.UpdateExisting(owner, a =>
         {
@@ -252,30 +294,50 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             {
                 c.Rejoined = c.Elsewhere;
                 c.Elsewhere = !c.Elsewhere;
-                // The other connection brings the same activity under its own events.
-                if (c.Elsewhere) a.Detach(p => p.Origin == c.Node);
                 c.Next = default;
             }
             return true;
         });
+        Guid? Holder(SyncAccount a, CompatAccount c) => !c.Elsewhere ? null
+            : Others(a, c) is [var other, ..] ? frame.Holders?.TryGetValue(other, out var account) == true ? account : null : c.Holder;
+        if (store.Read(owner, a => a.Jellyfin.Any(c => Holder(a, c) != c.Holder))) store.UpdateExisting(owner, a =>
+        {
+            foreach (var c in a.Jellyfin) c.Holder = Holder(a, c);
+            return true;
+        });
         // What this poll had already read there.
         var waiting = store.Read(owner, a => a.Jellyfin.Where(c => c.Elsewhere).Select(c => c.Node).ToHashSet());
+        // One that has just resumed was not announced yet.
+        var open = (frame.Plain ?? []).Concat(store.Read(owner, Announced)).DistinctBy(p => p.Key).Where(p => !waiting.Contains(p.Key)).ToDictionary();
+        if (open.Count > 0 || store.Read(owner, a => a.Plain.Count > 0)) store.UpdateExisting(owner, a =>
+        {
+            // Not known before they were announced for the first time.
+            foreach (var c in a.Jellyfin) a.Plain.TryAdd(c.Node, Identity(c));
+            return a.Inherit(open, frame);
+        });
+        // One that has just resumed has not answered yet, so what it may ask stays open. See SyncAccount.Recall.
+        var resumed = store.Read(owner, a => a.Jellyfin.Where(c => c.Rejoined && Shares(c)).Select(c => c.Server).ToArray());
+        if (resumed.Length > 0) frame = frame with { Offline = frame.Offline.Union(resumed).ToArray() };
         return waiting.Count == 0 ? frame : frame with { Points = frame.Points.Where(p => !waiting.Contains(p.Origin)).ToArray() };
     }
 
-    private static Func<CompatItem, ProgressPoint?> Shared(SyncAccount a)
+    // What is known here about a title of that server, including what the user has not decided yet.
+    internal static Func<CompatItem, ProgressPoint[]> Shared(SyncAccount a)
     {
-        var index = a.Local.Values.Concat(a.Applied.Values).Concat(a.Pending).Where(p => p.ClearedCategory == 0)
+        var index = a.Local.Values.Concat(a.Applied.Values).Concat(a.Pending).Concat(a.Conflicts.SelectMany(c => c.Options))
             .SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
-        return item => item.Media.Keys().SelectMany(k => index[k]).FirstOrDefault(p => item.Same(p) && item.Media.Compatible(p.Media));
+        return item => item.Media.Keys().SelectMany(k => index[k]).DistinctBy(p => p.Id).Where(p => item.Media.Compatible(p.Media)).ToArray();
     }
+
+    private bool Shares(CompatAccount c) => c.Rules.Receive != 0 && !c.Elsewhere && Find(c.Server)?.Url == c.Url;
 
     internal SyncFrame Export(SyncAccount a, bool metadata, Func<LinkRules,SyncFrame,SyncFrame> restrict)
     {
         var frames = new List<SyncFrame>();
-        foreach (var c in a.Jellyfin.Where(c => c.Rules.Receive != 0 && !c.Elsewhere && Find(c.Server)?.Url == c.Url))
+        foreach (var c in a.Jellyfin.Where(Shares))
         {
-            if (c.Error != null) { frames.Add(new([], [], [c.Server])); continue; }
+            // What it remembers from before it had to wait may be out of date. It has to read it again first.
+            if (c.Error != null || c.Rejoined) { frames.Add(new([], [], [c.Server])); continue; }
             frames.Add(restrict(c.Rules, new([c.Node], metadata ? [] : c.Points().ToArray(), [], new() { [c.Node] = c.Revision })));
         }
         return SyncFrame.Join(frames);
@@ -308,10 +370,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
                         // The user changed the connections during the reading. The next poll reads them again.
                         if (a.PolicyRevision != started) return false;
                         var active = a.Jellyfin.Single(s => s.Node == c.Node);
-                        active.Observe(items, active.LastSync == null, a.Conflicts, active.Rejoined ? Shared(a) : null);
-                        active.Rejoined = false;
-                        active.LastSync = DateTimeOffset.UtcNow;
-                        active.Next = active.LastSync.Value.AddMinutes(5);
+                        active.Read(items, a);
+                        active.Next = active.LastSync!.Value.AddMinutes(5);
                         active.Error = null;
                         active.Conflicts = 0;
                         return true;

@@ -403,7 +403,7 @@ internal static class CompatChecks
             store.Update(owner, a => { a.Jellyfin.Add(Session(5, false)); return true; });
             CompatAccount C() => store.Read(owner, a => a.Jellyfin.Single());
             SyncFrame From(int n, params string[] offline) =>
-                new([], [], offline, Plain: CompatHub.Sessions(new() { Jellyfin = [Session(n)] }));
+                new([], [], offline, new() { [Id(n)] = 1 }, CompatHub.Sessions(new() { Jellyfin = [Session(n)] }));
             check(CompatHub.Sessions(store.Read(owner, a => a)).Count == 0 && From(9).Plain!.Values.Single().Length == 64
                 && !From(9).Plain!.Values.Single().Contains(user.ToString("N"), StringComparison.OrdinalIgnoreCase),
                 "only open sessions are announced, without the user's ID");
@@ -416,8 +416,25 @@ internal static class CompatChecks
                 hub.Status(store.Read(owner, a => a))).Contains("\"Elsewhere\""), "it is not announced and the profile says why");
             hub.Yield(owner, new([], [], ["A"]));
             check(C().Elsewhere, "it keeps waiting while the other server does not answer");
-            hub.Yield(owner, new([], [], []));
-            check(C() is { Elsewhere: false, Rejoined: true }, "it resumes when the other one closes");
+            var resumed = hub.Yield(owner, new([], [], []));
+            check(C() is { Elsewhere: false, Rejoined: true } && resumed.Offline.SequenceEqual(["D"]), "it resumes when the other one closes, and still has to read D");
+            // A uses D and X is off. Only A matters, once it is known that A has it.
+            var waits = Guid.NewGuid();
+            store.Update(waits, a => { a.Jellyfin.Add(Session(5)); return true; });
+            CompatAccount W() => store.Read(waits, a => a.Jellyfin.Single());
+            var uses = From(2, "X") with { Nodes = [Id(70)], Holders = new() { [Id(2)] = Id(70) } };
+            hub.Yield(waits, uses);
+            check(W() is { Elsewhere: true } w && w.Holder == Id(70), "it knows who has it");
+            hub.Yield(waits, new([], [], ["X", "A"]));
+            check(W().Elsewhere, "it waits for that server");
+            hub.Yield(waits, new([Id(70)], [], ["X"]));
+            check(W() is { Elsewhere: false, Rejoined: true, Holder: null }, "but not for the ones that have nothing to do with it");
+            check(hub.Announced(store.Read(waits, a => a)).Count == 1 && hub.Announced(new() { Jellyfin = [Session(5)] }).Count == 1, "a session that works is announced");
+            var gone = Session(5);
+            gone.Url = "https://old.test";
+            check(hub.Announced(new() { Jellyfin = [gone] }).Count == 0, "one whose server was removed from the configuration is not");
+            check(new LinkRules(0, 0).Inbound(uses).Holders == null && new LinkRules().Outbound(uses, waits).Holders!.Count == 1
+                && SyncFrame.Join([uses, uses]).Holders!.Count == 1, "it travels with the announcement");
             hub.Yield(owner, From(9));
             check(!C().Elsewhere, "with both open, the lowest one stays");
             var movie = new MediaKey("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, "");
@@ -425,16 +442,231 @@ internal static class CompatChecks
                 3000000000, false, DateTimeOffset.UtcNow, []));
             store.Update(owner, a => { a.Applied[film] = mine; return true; });
             var left = hub.Yield(owner, From(2) with { Nodes = [Id(5)], Points = [mine] });
-            check(C().Elsewhere && left.Points.Length == 0 && store.Read(owner, a => a.Applied.Count == 0 && a.Baseline[film] == 3000000000),
-                "the one that yields takes back what it had read, since the other brings it too");
+            var next = ProgressPoint.New(Id(2), 2, movie, 4000000000, false, DateTimeOffset.UtcNow, []);
+            check(C().Elsewhere && left.Points.Length == 0 && store.Read(owner, a => a.Applied[film]) is { Position: 3000000000 } start
+                && start.Valid() && start.Id == mine.Id && next.Dominates(start), "what it had read continues with what the other one reads");
+            // B has no connection to D. It received that activity through C, and now receives it through A.
+            var third = Guid.NewGuid();
+            store.Update(third, a => { a.Applied[film] = mine; return true; });
+            hub.Yield(third, From(5));
+            check(store.Read(third, a => a.Applied[film]).Origin == Id(5), "nothing changes while its session is open");
+            hub.Yield(third, new([], [], ["C"]));
+            check(store.Read(third, a => a.Applied[film]).Origin == Id(5) && store.Read(third, a => a.Plain.Count) == 1, "nor while nobody replaces it");
+            hub.Yield(third, From(2));
+            check(next.Dominates(store.Read(third, a => a.Applied[film])) && store.Read(third, a => a.Plain.Keys.Single()) == Id(2),
+                "a third server also follows the one that stays");
+            // The connection that takes over read D before it knew that it follows the one that closed.
+            var fifth = Guid.NewGuid();
+            var place = new CompatItem(Guid.NewGuid(), movie, mine.Position, false, mine.At);
+            store.Update(fifth, a =>
+            {
+                a.Applied[film] = mine;
+                a.Plain = From(5).Plain!;
+                a.Jellyfin.Add(Session(2));
+                a.Jellyfin[0].Observe([place], true, null, CompatHub.Shared(a));
+                return true;
+            });
+            hub.Yield(fifth, From(2));
+            var taken = store.Read(fifth, a => a);
+            var onward = ProgressPoint.New(Id(8), 1, movie, 9000000000, false, DateTimeOffset.UtcNow, [taken.Applied[film]]);
+            check(CompatHub.SelectWrites(taken.Jellyfin[0], [place], new([Id(8)], [onward], [])).Jobs.Count == 1, "later progress reaches D");
+            taken.Jellyfin[0].Observe([place with { Position = 12000000000, At = DateTimeOffset.UtcNow }], false);
+            check(taken.Jellyfin[0].Points().Single().Dominates(taken.Applied[film]), "and what is played there continues it");
+            // The one that stays had read D before the other one did, so what it offers is older.
+            foreach (var minutes in new[] { 5, -5 })
+            {
+                var fourth = Guid.NewGuid();
+                store.Update(fourth, a => { a.Applied[film] = mine; return true; });
+                hub.Yield(fourth, From(5));
+                var offered = ProgressPoint.New(Id(2), 2, movie, 2000000000, false, mine.At.AddMinutes(-minutes), []);
+                hub.Yield(fourth, From(2) with { Nodes = [Id(2)], Points = [offered], Revisions = new() { [Id(2)] = 2 } });
+                check(offered.Dominates(store.Read(fourth, a => a.Applied[film])) == minutes < 0, "an older reading does not take the place of a newer one");
+                var reread = next with { Id = Guid.NewGuid(), Sequence = 3, Clock = new() { [Id(2)] = 3 } };
+                hub.Yield(fourth, From(2) with { Nodes = [Id(2)], Points = [reread], Revisions = reread.Clock });
+                check(reread.Dominates(store.Read(fourth, a => a.Applied[film])), "the next one does");
+            }
+            // The event keeps its order with the ones that others already had.
+            ProgressPoint At(int node, long sequence, int minutes, params ProgressPoint[] after) =>
+                ProgressPoint.New(Id(node), sequence, movie, minutes * 600000000L, false, DateTimeOffset.UtcNow.AddMinutes(minutes - 90), after);
+            ProgressPoint Taken(ProgressPoint point, long counter = 1)
+            {
+                var a = new SyncAccount { Plain = From(5).Plain! };
+                a.Applied[film] = point;
+                a.Inherit(From(2).Plain!, new([], [], [], new() { [Id(2)] = counter }));
+                return a.Applied[film];
+            }
+            var before = At(8, 3, 5);
+            var eight = At(5, 5, 8, before);
+            check(Taken(eight) is { } copy && copy.Valid() && copy.Origin == Id(2) && copy.Dominates(before)
+                && At(9, 3, 12, eight) is { } beyond && beyond.Dominates(copy) && !copy.Dominates(beyond), "it keeps what it had replaced and what continues it");
+            // X went on from what this same session had read long ago.
+            var nine = At(8, 3, 9, At(2, 2, 8));
+            var twenty = Taken(At(5, 4, 20), 2);
+            check(!nine.Dominates(twenty) && !twenty.Dominates(nine) && At(2, 3, 25).Dominates(twenty), "an old event of the same session does not replace it");
+            var twice = new SyncAccount { Plain = From(2).Plain! };
+            twice.Applied[film] = Taken(eight);
+            twice.Inherit(From(6).Plain!, new([], [], [], new() { [Id(6)] = 4 }));
+            check(twice.Applied[film] is { } second && second.Valid() && second.Origin == Id(6) && At(9, 3, 12, eight).Dominates(second), "nor does another change forget it");
+            check(new SyncFrame([], [Taken(At(5, 5, 8), 9)], []).Filter(new(Guid.NewGuid(), "x", "", Id(9), DateTimeOffset.UtcNow, [], null, new() { [Id(2)] = 3 })).Points.Length == 0,
+                "a link from now on does not take it for later activity");
+            // An open question stays open through the change, although nothing else came from D.
+            var question = Guid.NewGuid();
+            var (there15, here12) = (At(5, 5, 15), At(8, 5, 12));
+            store.Update(question, a =>
+            {
+                a.Jellyfin.Add(Session(2));
+                a.Jellyfin[0].Elsewhere = true;
+                a.Plain = From(5).Plain!;
+                a.Conflicts = [new(film, "Film", [there15, here12])];
+                return true;
+            });
+            hub.Yield(question, new([Id(8)], [here12], []));
+            store.Update(question, a =>
+            {
+                a.Jellyfin[0].Observe([new CompatItem(film, movie, there15.Position, false, there15.At)], true, a.Conflicts, CompatHub.Shared(a));
+                return true;
+            });
+            check(store.Read(question, a => a.Jellyfin[0].Points().ToArray()) is [var asks] && asks.Id == there15.Id && asks.Valid()
+                && ProgressPoint.Agreed(ProgressPoint.Heads([asks, here12])) == null, "the connection that takes over keeps asking it at once");
+            // It waited from the start, and D was played after the other connection last read it.
+            foreach (var mode in new[] { "Future", "Merge" })
+            {
+                var waited = Session(2);
+                (waited.Mode, waited.Since, waited.Rejoined) = (mode, DateTimeOffset.UtcNow.AddDays(-1), true);
+                var knows = new SyncAccount();
+                knows.Applied[film] = eight;
+                var old = new CompatItem(Guid.NewGuid(), movie with { Ids = new() { ["Tmdb"] = "901" } }, 3000000000, false, DateTimeOffset.UtcNow.AddDays(-9));
+                waited.Read([new(film, movie, 25 * 600000000L, false, DateTimeOffset.UtcNow.AddMinutes(-5)), old], knows);
+                check(waited.Points().Single(p => p.Media.Compatible(movie)) is { Historical: false } played && played.Dominates(eight), "what was played there meanwhile is new activity");
+                check(waited.Points().Count(p => p.Historical) == (mode == "Merge" ? 1 : 0), "what was there before the connection is still history");
+            }
+            // D is connected again and still holds what everyone knows.
+            var reconnected = Session(2);
+            var before8 = new SyncAccount();
+            before8.Applied[film] = eight;
+            var place8 = new CompatItem(film, movie, eight.Position, false, eight.At);
+            reconnected.Read([place8], before8);
+            check(reconnected.Seen[film].Point!.Id == eight.Id, "connecting it again does not read the same state as another event");
+            reconnected.Observe([place8 with { Position = 12 * 600000000L, At = DateTimeOffset.UtcNow }], false);
+            check(reconnected.Points().Single().Dominates(eight), "and what follows continues it");
+            foreach (var other in new[] { place8 with { Position = 3000000000, At = eight.At.AddDays(-1) }, place8 with { Position = 0, Played = true, At = eight.At.AddDays(-1) } })
+            {
+                var apart8 = Session(2);
+                apart8.Read([other], before8);
+                check(ProgressPoint.Heads([eight, .. apart8.Points()]).Length == 2 && CompatHub.SelectWrites(apart8, [other],
+                    new([Id(5)], [eight], [])).Jobs.Count == 0, "a different state in a first reading is still for the user to decide");
+            }
+            // While the user had this connection paused, another one wrote there what everyone knows.
+            var paused = Session(2);
+            var written = At(8, 4, 8);
+            paused.Read([place8 with { Position = 3000000000, At = eight.At.AddDays(-1) }], new());
+            paused.Read([place8 with { At = written.At }], new() { Local = { [film] = written } });
+            check(!paused.Points().Any() && paused.Seen[film].Point!.Id == written.Id, "the same state with the same date is the same event");
+            paused.Read([place8 with { Position = 12 * 600000000L, At = DateTimeOffset.UtcNow }], new());
+            check(paused.Points().Single().Dominates(written), "and what is played there continues it");
+            // The one that takes over never received that event, and read the same state by itself.
+            var alone = At(2, 2, 8) with { At = eight.At };
+            var met = new SyncAccount { Plain = From(5).Plain! };
+            met.Applied[film] = eight;
+            met.Inherit(From(2).Plain!, new([Id(2)], [alone], [], new() { [Id(2)] = 2 }));
+            var joined = met.Applied[film];
+            check(joined.Valid() && ProgressPoint.Heads([joined, alone]).Single().Id == eight.Id && ProgressPoint.Heads([joined, alone, before]).Length == 1
+                && At(9, 3, 12, joined).Dominates(alone) && At(9, 3, 12, alone).Dominates(joined) && At(2, 3, 12, alone).Dominates(joined)
+                && ProgressPoint.Heads([joined, alone, At(9, 3, 12, eight)]).Length == 1, "whoever goes on from either of them continues both");
+            check(new LinkRules(0, 0).Inbound(From(2)).Plain == null && new LinkRules(0, 0).Outbound(From(2), third).Plain == null
+                && new LinkRules(1, 0).Inbound(From(2)).Plain!.Count == 1, "a paused link announces no sessions");
             var there = ProgressPoint.New(Guid.NewGuid(), 7, movie, 9000000000, false, DateTimeOffset.UtcNow, []);
             var again = Session(5);
             var item = new CompatItem(Guid.NewGuid(), movie, 3000000000, false, DateTimeOffset.UtcNow.AddHours(-1));
             again.Observe([item], true);
-            again.Observe([item with { Position = 9000000000, At = DateTimeOffset.UtcNow }], false, null, i => i.Same(there) ? there : null);
+            again.Observe([item with { Position = 9000000000, At = DateTimeOffset.UtcNow }], false, null, _ => [there]);
             check(again.Seen[item.Id].Point!.Id == there.Id && !again.Points().Any(), "what the other server wrote there is not new activity");
             again.Observe([item with { Position = 12000000000, At = DateTimeOffset.UtcNow }], false);
             check(again.Points().Single().Dominates(there), "playback that goes on there follows it");
+            // A closed its connection with D at 5 minutes, while A was at 15.
+            var ahead = new SyncAccount();
+            ahead.Applied[film] = there with { At = DateTimeOffset.UtcNow };
+            foreach (var behind in new[] { item })
+            {
+                var takes = Session(5);
+                takes.Observe([behind], true, null, CompatHub.Shared(ahead));
+                check(!takes.Points().Any() && takes.Seen[behind.Id].Value == behind.Value, "what the other one had not replaced yet is not activity");
+                check(CompatHub.SelectWrites(takes, [behind], new([there.Origin], [ahead.Applied[film]], [])).Jobs.Count == (behind.Played ? 0 : 1),
+                    "it is replaced now, except for a mark");
+                takes.Observe([behind with { Played = false, Position = 20000000000, At = DateTimeOffset.UtcNow.AddMinutes(1) }], false);
+                check(takes.Points().Count() == (behind.Played ? 0 : 1), "later playback there counts, unless it was already watched");
+            }
+            // D was finished, nobody read it, and something else was played later on another server. Nobody may know about the mark.
+            var done = item with { Position = 0, Played = true };
+            var finished = Session(5);
+            finished.Observe([done], false, null, CompatHub.Shared(ahead));
+            check(finished.Points().SingleOrDefault() is { Played: true } end && ProgressPoint.Heads([end, ahead.Applied[film]]).Length == 2
+                && CompatHub.SelectWrites(finished, [done], new([there.Origin], [ahead.Applied[film]], [])).Jobs.Count == 0, "a mark is not dropped without asking");
+            // This connection had read it before it waited, or it was removed since.
+            var known1 = Session(5);
+            known1.Observe([done], true);
+            known1.Observe([done], false, null, CompatHub.Shared(ahead));
+            var unmarked = new SyncAccount();
+            unmarked.Applied[film] = there with { Position = 0, ClearedCategory = 1, At = DateTimeOffset.UtcNow };
+            var known2 = Session(5);
+            known2.Observe([done], false, null, CompatHub.Shared(unmarked));
+            check(!known1.Points().Any() && !known2.Points().Any(), "one that was already known is not asked again");
+            unmarked.Applied[film] = unmarked.Applied[film] with { ClearedCategory = 2 };
+            var known3 = Session(5);
+            known3.Observe([done], false, null, CompatHub.Shared(unmarked));
+            check(known3.Points().SingleOrDefault() is { Played: true }, "removing only the progress does not drop the mark");
+            // D is further on than the last known event, which is newer but did not come from there.
+            var apart = Session(5);
+            var further = item with { Position = 18000000000 };
+            apart.Observe([further], true, null, CompatHub.Shared(ahead));
+            check(apart.Points().Single().Position == 18000000000 && CompatHub.SelectWrites(apart, [further],
+                new([there.Origin], [ahead.Applied[film]], [])).Jobs.Count == 0, "progress there is never taken back without asking");
+            // The same while the user was still being asked.
+            var asked = new SyncAccount { Conflicts = [new(film, "Film", [ahead.Applied[film], mine])] };
+            asked.Local[film] = ahead.Applied[film];
+            var open = Session(5);
+            open.Observe([item], true, null, CompatHub.Shared(asked));
+            check(open.Seen[item.Id].Point!.Id == mine.Id && CompatHub.SelectWrites(open, [item],
+                new([there.Origin], [ahead.Applied[film]], [])).Jobs.Count == 0, "an open question is not answered by the change");
+            // Played on D after the other connection closed and before this one read it.
+            var tomorrow = DateTimeOffset.UtcNow.AddMinutes(1);
+            foreach (var later in new[] { item with { Position = 12000000000, At = tomorrow }, item with { Position = 0, Played = true, At = tomorrow } })
+            {
+                var after = Session(5);
+                after.Observe([later], false, null, CompatHub.Shared(ahead));
+                check(after.Points().Single().Dominates(there), "what was played there afterwards continues it");
+            }
+            // Removed on a linked server while D still held it.
+            var removed = new SyncAccount();
+            removed.Local[film] = ProgressPoint.New(Guid.NewGuid(), 1, movie, 0, false, DateTimeOffset.UtcNow, [there]) with { ClearedCategory = 2 };
+            var kept = Session(5);
+            kept.Observe([item], true, null, CompatHub.Shared(removed));
+            check(!kept.Points().Any(), "progress that was removed does not come back");
+            // Marked by hand on D, which keeps the date of the progress.
+            var marked = Session(5);
+            marked.Observe([item with { Position = 0, Played = true, At = there.At }], false, null, CompatHub.Shared(new() { Applied = { [film] = there } }));
+            check(marked.Points().SingleOrDefault() is { Played: true } mark && mark.Dominates(there), "a mark set by hand there continues the progress");
+            var watched = new SyncAccount();
+            watched.Applied[film] = there with { Position = 0, Played = true };
+            var replay = Session(5);
+            replay.Observe([item with { At = tomorrow }], false, null, CompatHub.Shared(watched));
+            check(!replay.Points().Any() && replay.Seen[item.Id].Value == -1, "watching it there again keeps its mark");
+            // C had read 5 minutes in D before it had to wait. Then A read or played further, and closed its connection.
+            foreach (var now in new[] { item, item with { Position = 9000000000, At = there.At } })
+            {
+                var returns = Session(5);
+                returns.Observe([item], true);
+                var stale = returns.Points().Single();
+                returns.Rejoined = true;
+                var account = new SyncAccount { Jellyfin = [returns] };
+                account.Applied[film] = there with { At = DateTimeOffset.UtcNow };
+                var sent = hub.Export(account, false, (_, f) => f);
+                check(sent.Points.Length == 0 && sent.Offline.SequenceEqual(["D"]), "what it remembers of D is not shared until it reads it again");
+                returns.Observe([now], false, null, CompatHub.Shared(account));
+                returns.Rejoined = false;
+                sent = hub.Export(account, false, (_, f) => f);
+                check(!sent.Points.Any(p => p.Id == stale.Id) && sent.Offline.Length == 0, "its old event does not compete with what came later");
+            }
             var both = SyncFrame.Join([From(2), From(9), From(2)]);
             check(both.Plain!.Count == 2 && SyncFrame.Join([new([], [], [])]).Plain == null, "announcements are joined");
         }
