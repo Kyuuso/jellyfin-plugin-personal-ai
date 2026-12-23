@@ -263,7 +263,18 @@ internal sealed class PlayStore(string folder)
         }
     }
 
-    private sealed record Imported(string? User, JsonElement Start);
+    private sealed record Imported(string? User, JsonElement Start, string? Person = null);
+
+    // The name of someone without an account. Null for a line that belongs to a user, or that cannot be read.
+    internal static string? Person(string line)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<Imported>(line) is { User: null, Person: { } name } && name.Trim() is { Length: > 0 and <= 100 } person
+                && !person.Any(char.IsControl) ? person : null;
+        }
+        catch (JsonException) { return null; }
+    }
 
     internal static (Guid User, DateTime? Start)? Origin(string line)
     {

@@ -77,18 +77,39 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     public IActionResult Year(Guid user, int year) => Caller == null ? StatusCode(403)
         : users.GetUserById(user) is { } other && Store.Enabled(user) ? Wrapped(other, year) : NotFound();
 
+    // People without an account, so that an administrator can send them their images.
+    [Authorize(Policy = Policies.RequiresElevation), HttpGet("Guests")]
+    public IActionResult Guests() => Caller == null ? StatusCode(403) : Ok(services.GetRequiredService<PlayGuests>().List(TimeZoneInfo.Local)
+        .Select(p => new { Id = p.Id.ToString("N"), p.Name, p.Years }).ToArray());
+
+    [Authorize(Policy = Policies.RequiresElevation), HttpGet("Guests/{person:guid}/{year:int:range(2000,2200)}")]
+    public IActionResult Guest(Guid person, int year)
+    {
+        if (Caller is not { } id || users.GetUserById(id) is not { } viewer) return StatusCode(403);
+        var guests = services.GetRequiredService<PlayGuests>();
+        if (Array.Find(guests.List(TimeZoneInfo.Local), p => p.Id == person) is not { } known) return NotFound();
+        var all = guests.Read(person);
+        var rows = PlayYears.Rows(all, year);
+        return Answer(known.Name, year, rows, PlayYears.Later(all, year, rows), viewer, null);
+    }
+
     private IActionResult Wrapped(User user, int year)
     {
         if (!Store.Enabled(user.Id)) return NotFound();
         var rows = PlayYears.Rows(Store, user.Id, year);
+        return Answer(user.Username, year, rows, PlayYears.Later(Store, user.Id, year, rows), user,
+            PlayYears.Ranking(Store, user.Id, users.GetUsersIds(), year, TimeZoneInfo.Local));
+    }
+
+    private OkObjectResult Answer(string name, int year, PlayRow[] rows, PlayRow[] later, User viewer, PlayRanking? ranking)
+    {
         var ids = rows.SelectMany(r => new[] { r.Item, r.SeriesItem }).Distinct().Select(i => Guid.TryParse(i, out var id) ? id : Guid.Empty)
             .Where(i => i != Guid.Empty).ToArray();
-        // Covers and music only of what the user can see now.
-        var visible = new ImportCatalog(library, userData, database, user).Visible(ids, [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio]);
+        // Covers and music only of what this account can see now.
+        var visible = new ImportCatalog(library, userData, database, viewer).Visible(ids, [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio]);
         return Ok(new
         {
-            Name = user.Username, Year = year, Rows = rows, Later = PlayYears.Later(Store, user.Id, year, rows), Visible = visible.Keys.Select(i => i.ToString("N")).ToArray(),
-            Ranking = PlayYears.Ranking(Store, user.Id, users.GetUsersIds(), year, TimeZoneInfo.Local)
+            Name = name, Year = year, Rows = rows, Later = later, Visible = visible.Keys.Select(i => i.ToString("N")).ToArray(), Ranking = ranking
         });
     }
 }

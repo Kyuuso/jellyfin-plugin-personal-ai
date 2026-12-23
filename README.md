@@ -61,9 +61,11 @@ El administrador puede dejar un archivo en `DataPath/personal-ai/wrapped/import.
 - `Type` es `Movie`, `Episode` o `Audio`. En un episodio, `ProviderIds` son los de la serie. Una canción lleva además `Artist` y `Album`.
 - `Start` necesita zona horaria. `Runtime` puede ser `null`, y entonces `Seconds` no puede pasar de cuatro horas.
 
+**Personas sin cuenta en Jellyfin.** Sustituye `User` por `Person`, con un nombre distinto para cada una. El administrador las verá en su perfil, en **Ver el Wrapped de otra persona**, y podrá enviarles las imágenes con **Compartir** o **Compartir todas**. No hace falta crearles una cuenta ni abrir nada a Internet, y no entran en la clasificación. Sus datos solo están en ese archivo: para eliminarlos, quita sus líneas. Avísalas antes de usar su historial.
+
 Cada usuario importa lo suyo al activar el Wrapped, solo de antes de ese momento. Si dejas un archivo más nuevo, reinicia Jellyfin para añadir lo que falte. Lo que alguien haya borrado no vuelve. Al arrancar, también se quitan del archivo las filas borradas y las de cuentas que ya no existen. El registro indica cuántas filas se han importado, enlazado con la biblioteca y descartado, sin títulos ni nombres. Importar no cambia lo visto, las notas ni los favoritos.
 
-El archivo contiene el historial de todos. Protégelo como el resto de los datos de Jellyfin y elimínalo cuando no lo necesites.
+El archivo contiene el historial de todos. Protégelo como el resto de los datos de Jellyfin y elimínalo cuando no lo necesites. Si lo eliminas, dejarás de ver a las personas sin cuenta.
 
 ## En desarrollo local · Letterboxd
 

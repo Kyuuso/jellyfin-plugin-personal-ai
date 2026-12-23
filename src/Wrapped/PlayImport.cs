@@ -81,7 +81,7 @@ internal sealed class PlayImport(PlayStore store, Func<IEnumerable<PlayTitle>> l
             {
                 if (PlayStore.Origin(line) is not { } origin)
                 {
-                    if (!string.IsNullOrWhiteSpace(line)) bad++;
+                    if (!string.IsNullOrWhiteSpace(line) && PlayStore.Person(line) == null) bad++;
                     continue;
                 }
                 if (only != null && origin.User != only) continue;

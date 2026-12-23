@@ -468,6 +468,9 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
 
     # Nobody but the user and an administrator, and never an agent.
     api("/AI/Wrapped/Users", token=token, expect=(403,))
+    api("/AI/Wrapped/Guests", token=token, expect=(403,))
+    api(f"/AI/Wrapped/Guests/{uid}/{year}", token=token, expect=(403,))
+    api(f"/AI/Wrapped/Guests/{uid}/{year}", token=admin, expect=(404,))
     api(f"/AI/Wrapped/Users/{uid}/{year}", token=token, expect=(403,))
     api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=token, expect=(403,))
     people = api("/AI/Wrapped/Users", token=admin)
@@ -475,7 +478,8 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     assert api(f"/AI/Wrapped/Users/{uid}/{year}", token=admin) == api(f"/AI/Wrapped/{year}", token=token)
     api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=admin, expect=(404,))
     agent = api("/AI/Keys", "POST", {"Name": "Agent", "Permissions": {"History": True}}, admin)
-    for path in ("/AI/Wrapped", f"/AI/Wrapped/{year}", "/AI/Wrapped/Users", f"/AI/Wrapped/Users/{uid}/{year}"):
+    for path in ("/AI/Wrapped", f"/AI/Wrapped/{year}", "/AI/Wrapped/Users", f"/AI/Wrapped/Users/{uid}/{year}",
+                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}"):
         api(path, key=agent["Key"], expect=(401, 403))
         api(path, token=admin, key=agent["Key"], expect=(403,))
     api("/AI/Keys/" + agent["Id"], "DELETE", token=admin)

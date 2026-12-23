@@ -487,7 +487,9 @@
         const following = press(stage, 'side next', '', 'Siguiente', () => go(index + 1));
         const footer = add(node, 'footer');
         const sound = s.tracks.length ? press(footer, 'sound', 'Poner música', '', music) : null;
-        press(footer, 'share', 'Compartir', '', share);
+        press(footer, 'share', 'Compartir', '', () => share([pages[index]]));
+        // Some systems do not take more than ten at once. The first one says the least.
+        press(footer, 'all', 'Compartir todas', '', () => share(pages.slice(-10)));
         const note = add(footer, 'div', 'note');
         note.setAttribute('role', 'status');
 
@@ -527,21 +529,37 @@
             if (pages[to + 1]) pictures(pages[to + 1]);
         }
 
-        async function share() {
-            const page = pages[index];
-            const blob = await new Promise(done => canvas.toBlob(done, 'image/png'));
-            if (!blob) { note.textContent = 'No se pudo crear la imagen.'; return; }
-            const file = new File([blob], `wrapped-${s.year}-${page.key}.png`, { type: 'image/png' });
-            if (navigator.canShare?.({ files: [file] })) {
-                try { await navigator.share({ files: [file] }); return; }
-                catch (error) { if (error.name === 'AbortError') return; }
-            }
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(blob);
-            link.download = file.name;
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-            note.textContent = 'Imagen descargada.';
+        let sharing = false;
+        async function share(chosen) {
+            if (sharing) return;
+            sharing = true;
+            note.textContent = chosen.length > 1 ? 'Preparando las imágenes…' : '';
+            try {
+                const files = [];
+                for (const page of chosen) {
+                    const picture = document.createElement('canvas');
+                    paint(picture, page, await pictures(page), s);
+                    const blob = await new Promise(done => picture.toBlob(done, 'image/png'));
+                    if (!blob) { note.textContent = 'No se pudo crear la imagen.'; return; }
+                    // Numbered, so that they stay in order.
+                    const order = chosen.length > 1 ? String(files.length + 1).padStart(2, '0') + '-' : '';
+                    files.push(new File([blob], `wrapped-${s.year}-${order}${page.key}.png`, { type: 'image/png' }));
+                }
+                if (closed) return;
+                note.textContent = '';
+                if (navigator.canShare?.({ files })) {
+                    try { await navigator.share({ files }); return; }
+                    catch (error) { if (error.name === 'AbortError') return; }
+                }
+                for (const file of files) {
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(file);
+                    link.download = file.name;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+                }
+                note.textContent = files.length > 1 ? 'Imágenes descargadas.' : 'Imagen descargada.';
+            } finally { sharing = false; }
         }
 
         // Only the file, without telling Jellyfin that something is playing.

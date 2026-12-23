@@ -277,8 +277,8 @@
             script.onerror = () => { script.remove(); fail(Error('No se pudo cargar el Wrapped. Vuelve a intentarlo.')); };
             document.head.append(script);
         });
-        async function openWrapped(year, years, user = '') {
-            const [data] = await Promise.all([wrapped('GET', (user && '/Users/' + user) + '/' + year), wrappedScript()]);
+        async function openWrapped(year, years, who = '') {
+            const [data] = await Promise.all([wrapped('GET', who + '/' + year), wrappedScript()]);
             if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
             await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
                 url: path => new URL('../' + path, root).href });
@@ -296,7 +296,8 @@
         }
         async function refreshWrapped() {
             const info = await wrapped('GET');
-            const people = t(info,'Administrator') ? await wrapped('GET', '/Users') : [];
+            const admin = t(info,'Administrator');
+            const [people, guests] = admin ? await Promise.all([wrapped('GET', '/Users'), wrapped('GET', '/Guests')]) : [[], []];
             yearly.replaceChildren();
             const on = toggle(yearly, 'Apuntar lo que veo y escucho', t(info,'Enabled'));
             on.disabled = t(info,'RecoveryRequired');
@@ -317,14 +318,15 @@
                 await refreshWrapped();
                 yearlyStatus.textContent = 'Datos borrados.';
             }, yearlyStatus);
-            const others = people.filter(person => normalized(t(person,'Id')) !== id);
+            const others = [...people.filter(person => normalized(t(person,'Id')) !== id).map(p => ['/Users/' + t(p,'Id'), t(p,'Name'), t(p,'Years')]),
+                ...guests.map(p => ['/Guests/' + t(p,'Id'), t(p,'Name') + ' (sin cuenta)', t(p,'Years')])];
             if (!others.length) return;
-            const pick = choose(yearly, 'Ver el Wrapped de otro usuario', [['', 'Elige un usuario'], ...others.map(p => [t(p,'Id'), t(p,'Name')])], '');
+            const pick = choose(yearly, 'Ver el Wrapped de otra persona', [['', 'Elige a alguien'], ...others], '');
             const choices = line(yearly, 'div', '');
             pick.onchange = () => {
                 choices.replaceChildren();
-                const person = others.find(p => t(p,'Id') === pick.value);
-                if (person) yearButtons(choices, t(person,'Years'), pick.value);
+                const person = others.find(([value]) => value === pick.value);
+                if (person) yearButtons(choices, person[2], pick.value);
             };
         }
         const fileMessage = get('.letterboxd-status');

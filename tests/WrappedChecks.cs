@@ -440,6 +440,25 @@ internal static class WrappedChecks
         Leave(Line(off, "j", "2024-05-01T00:00:00Z").Replace("Verity", "Nombre antiguo"), Good.Replace("\"User\":\"x\"", "\"User\":\"Nombre antiguo\""));
         check(import.Run() is { Imported: 0, Bad: 1 } && Ids(renamed).Length == 0, "wrapped: a name does not give the history of another account");
 
+        // People without an account: only in the file, and only for administrators.
+        string Of(string name, string id, string start) => Line(off, id, start).Replace($"\"User\":\"{off:N}\"", $"\"Person\":\"{name}\"");
+        var guests = new PlayGuests(store, () => library);
+        Leave(Of("Ana", "k1", "2025-05-01T00:00:00Z"), Of("Ana", "k2", "2025-12-31T23:30:00Z"), Of("Ana", "k1", "2025-05-01T00:00:00Z"),
+            Of("Luis", "k3", "2024-05-01T00:00:00Z"), Of(" ", "k4", "2024-05-01T00:00:00Z"), Of("Ana", "k5", "2024-05-01T00:00:00Z").Replace("4561", "99999"),
+            Line(renamed, "k6", "2024-05-01T00:00:00Z").Replace("{", "{\"Person\":\"Trampa\","));
+        var people = guests.List(TimeZoneInfo.FindSystemTimeZoneById("Europe/Madrid"));
+        check(people.Select(p => p.Name).SequenceEqual(["Ana", "Luis"]) && people[0].Years.SequenceEqual([2025, 2026]), "wrapped: people without an account come from the file");
+        check(guests.Read(people[0].Id) is [{ Id: "k1" }, { Id: "k2" }] own && own[0].Item == library[0].Id.ToString("N")
+            && guests.Read(Guid.NewGuid()).Length == 0 && guests.Read(renamed).Length == 0, "wrapped: each one has only their rows, linked to the library");
+        check(import.Run() is { Imported: 1, Bad: 1 } && Ids(renamed).SequenceEqual(["k6"]) && !Directory.EnumerateDirectories(folder).Any(d => d.EndsWith(people[0].Id.ToString("N"))),
+            "wrapped: they are not imported nor reported as bad lines, and a user's line stays theirs");
+        store.Tidy([user, renamed]);
+        check(guests.List(TimeZoneInfo.Utc).Length == 2, "wrapped: tidying the file keeps them");
+        Leave(Of("Luis", "k3", "2024-05-01T00:00:00Z"));
+        check(guests.List(TimeZoneInfo.Utc).Single().Name == "Luis" && guests.Read(people[0].Id).Length == 0, "wrapped: without their lines they are gone");
+        File.Delete(store.ImportFile);
+        check(guests.List(TimeZoneInfo.Utc).Length == 0 && guests.Read(people[1].Id).Length == 0, "wrapped: without a file there is nobody");
+
         var many = Guid.NewGuid();
         store.Enable(many, true, active);
         Leave([.. Enumerable.Range(0, 5000).Select(i => Line(many, "m" + i, "2025-05-01T00:00:00Z"))]);

@@ -177,6 +177,13 @@ async function screen() {
     overlay.querySelector('.share').click(); await wait();
     assert.equal(saved, 'wrapped-2026-time.png');
 
+    const every = [];
+    window.HTMLAnchorElement.prototype.click = function () { every.push(this.download); };
+    overlay.querySelector('.all').click(); await wait(); await wait();
+    assert.equal(every.length, 10, 'all of them at once');
+    assert.deepEqual([every[0], every[9]], ['wrapped-2026-01-time.png', 'wrapped-2026-10-summary.png']);
+    assert.equal(overlay.dataset.page, 'time', 'the screen does not move');
+
     press('Escape');
     assert.equal(doc.querySelector('.ai-wrapped'), null);
     assert.equal(players[0].paused, true, 'the music stops');

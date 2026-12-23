@@ -5,26 +5,30 @@ internal sealed record PlayRanking(double[] Hours, int Place);
 
 internal static class PlayYears
 {
-    private static DateTime Local(DateTime time, TimeZoneInfo zone) => TimeZoneInfo.ConvertTimeFromUtc(time, zone);
+    internal static DateTime Local(DateTime time, TimeZoneInfo zone) => TimeZoneInfo.ConvertTimeFromUtc(time, zone);
 
     // The files go by UTC, so the first and last hours of a year can be in the one next to it.
     private static IEnumerable<PlayRow> Near(PlayStore store, Guid owner, int year) =>
         Enumerable.Range(year - 1, 3).Where(y => y is > 0 and < 10000).SelectMany(y => store.Read(owner, y));
 
     // The browser cuts the year in its own time zone, so it needs a day more on each side.
-    internal static PlayRow[] Rows(PlayStore store, Guid owner, int year)
+    internal static PlayRow[] Rows(PlayStore store, Guid owner, int year) => Rows(Near(store, owner, year), year);
+
+    internal static PlayRow[] Rows(IEnumerable<PlayRow> all, int year)
     {
         var (from, to) = (new DateTime(year, 1, 1).AddDays(-1), new DateTime(year, 12, 31).AddDays(2));
-        return [.. Near(store, owner, year).Where(r => r.Start >= from && r.Start < to).OrderBy(r => r.Start)];
+        return [.. all.Where(r => r.Start >= from && r.Start < to).OrderBy(r => r.Start)];
     }
 
     // What was finished after that. Without it, a film finished in January would look abandoned.
-    internal static PlayRow[] Later(PlayStore store, Guid owner, int year, PlayRow[] rows)
+    internal static PlayRow[] Later(PlayStore store, Guid owner, int year, PlayRow[] rows) =>
+        Later(store.Years(owner).Where(y => y >= year).SelectMany(y => store.Read(owner, y)), year, rows);
+
+    internal static PlayRow[] Later(IEnumerable<PlayRow> all, int year, PlayRow[] rows)
     {
         var started = rows.Where(r => !r.Finished && r.Type != "Audio").SelectMany(Names).ToHashSet();
         var to = new DateTime(year, 12, 31).AddDays(2);
-        return started.Count == 0 ? [] : [.. store.Years(owner).Where(y => y >= year).SelectMany(y => store.Read(owner, y))
-            .Where(r => r.Finished && r.Start >= to && r.Type != "Audio" && Names(r).Any(started.Contains))];
+        return started.Count == 0 ? [] : [.. all.Where(r => r.Finished && r.Start >= to && r.Type != "Audio" && Names(r).Any(started.Contains))];
     }
 
     private static IEnumerable<string> Names(PlayRow row)

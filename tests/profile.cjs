@@ -30,7 +30,7 @@ async function run() {
     let prompt;
     const last = new Date().getFullYear() - 1;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [];
+    let people = [], guests = [];
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
@@ -141,10 +141,11 @@ async function run() {
         else if (path === 'POST Sync/Unlink') linked = reviewed = recognized = waiting = false;
         else if (path === 'GET Wrapped') body = yearly;
         else if (path === 'GET Wrapped/Users') { assert.ok(yearly.Administrator, 'only an administrator asks for the others'); body = people; }
+        else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); body = guests; }
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
         else if (path === 'GET Wrapped/Users/gone/' + last) return {ok:false,status:404};
-        else if (/^GET Wrapped\/(Users\/def\/)?\d+$/.test(path)) body = {Asked:path};
+        else if (/^GET Wrapped\/((Users\/def|Guests\/g1)\/)?\d+$/.test(path)) body = {Asked:path};
         else throw Error(path);
         return { ok: true, status: body ? 200 : 204, json: () => body };
     };
@@ -412,15 +413,20 @@ async function run() {
         ['GET Wrapped/' + (last - 3), true, 'https://example.test/jellyfin/Items/1', 'mock']]);
     yearly = {...yearly, Administrator:true, Years:[last - 1]};
     people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]}];
+    guests = [{Id:'g1',Name:'Ana',Years:[last]}];
     await reopen();
     const pick = block.querySelector('select');
-    assert.deepEqual([...pick.options].map(o => o.value), ['', 'def', 'gone', 'new'], 'an administrator can choose another user');
+    assert.deepEqual([...pick.options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new', '/Guests/g1'], 'an administrator can choose another user');
     assert.equal(block.querySelector('img'), null);
     const choose = async value => { pick.value = value; pick.onchange(); await tick(); };
-    await choose('def');
+    assert.equal(pick.options[4].textContent, 'Ana (sin cuenta)');
+    await choose('/Guests/g1');
+    await click('Ver el Wrapped de ' + last);
+    assert.equal(opened.at(-1)[0], 'GET Wrapped/Guests/g1/' + last);
+    await choose('/Users/def');
     await click('Ver el Wrapped de ' + last);
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Users/def/' + last);
-    await choose('gone');
+    await choose('/Users/gone');
     await click('Ver el Wrapped de ' + last);
     assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/, 'a deleted account is only an error');
     approved = false;

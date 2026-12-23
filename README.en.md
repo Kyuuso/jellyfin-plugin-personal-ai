@@ -32,6 +32,8 @@ To import an older history, the administrator can leave `DataPath/personal-ai/wr
 
 `User` is the Jellyfin account ID, not its name. `Id` prevents importing a row twice, and `Group` joins the pieces of one playback. `Type` is `Movie`, `Episode` or `Audio`. In an episode, `ProviderIds` are those of the series. A song also has `Artist` and `Album`. `Start` needs a time zone. When `Runtime` is `null`, `Seconds` cannot exceed four hours.
 
+**People without a Jellyfin account.** Use `Person` instead of `User`, with a different name for each one. The administrator sees them in their own profile and can send them the images. They need no account, nothing is opened to the Internet, and they are not in the ranking. Their data is only in that file: to remove someone, remove their lines. Tell them before using their history.
+
 Each user imports their own rows when they turn the Wrapped on, only from before that moment. After leaving a newer file, restart Jellyfin to add what is missing. What someone erased does not come back. The log only has counts, without titles or names. Importing never changes watched states, ratings or favorites. The file holds everyone's history, so protect it and delete it when it is no longer needed.
 
 ## Server setup
