@@ -26,8 +26,13 @@ internal sealed class CompatAccount
     public int Sent { get; set; }
     public int Conflicts { get; set; }
     public string? Error { get; set; }
+    // Another linked server already uses this account of that Jellyfin. This connection waits until it stops.
+    public bool Elsewhere { get; set; }
+    // It has just stopped, so what it wrote there is not new activity.
+    public bool Rejoined { get; set; }
 
-    internal void Observe(IEnumerable<CompatItem> items, bool initial, IReadOnlyCollection<SyncConflict>? conflicts = null)
+    internal void Observe(IEnumerable<CompatItem> items, bool initial, IReadOnlyCollection<SyncConflict>? conflicts = null,
+        Func<CompatItem, ProgressPoint?>? shared = null)
     {
         var next = new Dictionary<Guid, CompatState>();
         var empty = new HashSet<Guid>();
@@ -68,6 +73,12 @@ internal sealed class CompatAccount
             {
                 // Its next progress follows the known event.
                 if (old?.Point != null) next[item.Id] = new(0, old.Point);
+                continue;
+            }
+            if (shared?.Invoke(item) is { } same)
+            {
+                next[item.Id] = new(item.Value, same);
+                Delivered[item.Id] = same.Id;
                 continue;
             }
             var discovered = old == null ? !Empty.Contains(item.Id) : old.Gone;
@@ -138,7 +149,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     {
         Servers = Vault == null ? [] : (store.Config.Jellyfin ?? []).Select(s => s.Name).ToArray(),
         Links = a.Jellyfin.Select(c => new { c.Server, Session = c.Node, c.Name, c.Mode, c.Rules, c.LastSync, c.Sent, c.Conflicts,
-            Received = c.Points().Count(), Error = Find(c.Server)?.Url == c.Url ? c.Error : "Disabled" }).ToArray()
+            Received = c.Points().Count(), Error = Find(c.Server)?.Url != c.Url ? "Disabled" : c.Elsewhere && Open(c) ? "Elsewhere" : c.Error }).ToArray()
     };
 
     internal async Task<object> Start(Guid owner, string server, string mode, CancellationToken ct)
@@ -218,10 +229,51 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         catch (Exception) { return false; }
     }
 
+    private static bool Open(CompatAccount c) => (c.Rules.Send | c.Rules.Receive) != 0;
+    // The ID of a user is random, so only a server connected to the same account recognizes it.
+    private static string Identity(CompatAccount c) =>
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"personal-sync/plain/{c.User:N}")));
+    internal static Dictionary<Guid, string> Sessions(SyncAccount a) =>
+        a.Jellyfin.Where(c => Open(c) && !c.Elsewhere).ToDictionary(c => c.Node, Identity);
+
+    // Two linked servers cannot use the same account of a plain Jellyfin. Each one would take what the other wrote there
+    // for new activity of that Jellyfin, and the user would be asked to choose between two points of the same playback.
+    // The connection that was open stays. If both were, the one with the lowest ID.
+    internal SyncFrame Yield(Guid owner, SyncFrame frame, Guid? opening = null)
+    {
+        bool? Taken(SyncAccount a, CompatAccount c) => frame.Plain?.Any(p => p.Value == Identity(c) && a.Jellyfin.All(o => o.Node != p.Key)
+            && (c.Elsewhere || c.Node == opening || (Open(c) && p.Key.CompareTo(c.Node) < 0))) == true ? true
+            // The other connection may be on a server that does not answer now.
+            : frame.Offline.Length == 0 ? false : null;
+        bool Changes(SyncAccount a, CompatAccount c) => Taken(a, c) is { } taken && taken != c.Elsewhere;
+        if (store.Read(owner, a => a.Jellyfin.Any(c => Changes(a, c)))) store.UpdateExisting(owner, a =>
+        {
+            foreach (var c in a.Jellyfin.Where(c => Changes(a, c)).ToArray())
+            {
+                c.Rejoined = c.Elsewhere;
+                c.Elsewhere = !c.Elsewhere;
+                // The other connection brings the same activity under its own events.
+                if (c.Elsewhere) a.Detach(p => p.Origin == c.Node);
+                c.Next = default;
+            }
+            return true;
+        });
+        // What this poll had already read there.
+        var waiting = store.Read(owner, a => a.Jellyfin.Where(c => c.Elsewhere).Select(c => c.Node).ToHashSet());
+        return waiting.Count == 0 ? frame : frame with { Points = frame.Points.Where(p => !waiting.Contains(p.Origin)).ToArray() };
+    }
+
+    private static Func<CompatItem, ProgressPoint?> Shared(SyncAccount a)
+    {
+        var index = a.Local.Values.Concat(a.Applied.Values).Concat(a.Pending).Where(p => p.ClearedCategory == 0)
+            .SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
+        return item => item.Media.Keys().SelectMany(k => index[k]).FirstOrDefault(p => item.Same(p) && item.Media.Compatible(p.Media));
+    }
+
     internal SyncFrame Export(SyncAccount a, bool metadata, Func<LinkRules,SyncFrame,SyncFrame> restrict)
     {
         var frames = new List<SyncFrame>();
-        foreach (var c in a.Jellyfin.Where(c => c.Rules.Receive != 0 && Find(c.Server)?.Url == c.Url))
+        foreach (var c in a.Jellyfin.Where(c => c.Rules.Receive != 0 && !c.Elsewhere && Find(c.Server)?.Url == c.Url))
         {
             if (c.Error != null) { frames.Add(new([], [], [c.Server])); continue; }
             frames.Add(restrict(c.Rules, new([c.Node], metadata ? [] : c.Points().ToArray(), [], new() { [c.Node] = c.Revision })));
@@ -247,7 +299,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var (links, started) = store.Read(owner, a => (a.Jellyfin.ToArray(), a.PolicyRevision));
             foreach (var c in links)
             {
-                if ((c.Rules.Receive | c.Rules.Send) == 0 || (!manual && c.Next > DateTimeOffset.UtcNow)) continue;
+                if (!Open(c) || c.Elsewhere || (!manual && c.Next > DateTimeOffset.UtcNow)) continue;
                 try
                 {
                     var items = await ReadCatalog(owner, c, ct);
@@ -256,7 +308,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
                         // The user changed the connections during the reading. The next poll reads them again.
                         if (a.PolicyRevision != started) return false;
                         var active = a.Jellyfin.Single(s => s.Node == c.Node);
-                        active.Observe(items, active.LastSync == null, a.Conflicts);
+                        active.Observe(items, active.LastSync == null, a.Conflicts, active.Rejoined ? Shared(a) : null);
+                        active.Rejoined = false;
                         active.LastSync = DateTimeOffset.UtcNow;
                         active.Next = active.LastSync.Value.AddMinutes(5);
                         active.Error = null;
@@ -272,7 +325,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             {
                 var account = store.Read(owner, a => a);
                 if (account.PolicyRevision != policy) break;
-                if (account.Jellyfin.SingleOrDefault(l => l.Node == node) is not { } c) continue;
+                if (account.Jellyfin.SingleOrDefault(l => l.Node == node) is not { Elsewhere: false } c) continue;
                 try { await Push(owner, c, account, items, restrict(c.Rules, c.Rules.Outbound(frame, account.Node)), ct); }
                 catch (Exception ex) when (!ct.IsCancellationRequested) { Failed(owner, node, ex); }
             }

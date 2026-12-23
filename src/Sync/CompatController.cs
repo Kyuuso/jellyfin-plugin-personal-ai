@@ -40,6 +40,7 @@ public sealed class CompatController(IServiceProvider services) : ControllerBase
                     }
                     var mode = engine.Store.Read(id, a => a.Jellyfin.Single(c => c.Server == request.Server && c.Node == request.Session).Mode);
                     if ((rules.Send | rules.Receive) != 0) engine.Catalog.Prepare(user, mode == "Merge");
+                    await engine.Open(user, request.Server, request.Session, rules, ct);
                     await hub.Manage(id, request.Server, request.Session, rules);
                     if ((rules.Send | rules.Receive) != 0) engine.Catalog.Prepare(user, mode == "Merge");
                     return NoContent();

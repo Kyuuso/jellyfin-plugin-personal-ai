@@ -1564,6 +1564,111 @@ def plain_lab():
     print("PASS - stock Jellyfin D, Quick Connect, opt-in, D ↔ empty B ↔ A, account isolation, permissions, logout and Future")
 
 
+def played(site, item, first, last):
+    """Minutes, as a player reports them."""
+    body = dict(ItemId=item, MediaSourceId=item, PlaySessionId="lab", PositionTicks=first * 600000000, CanSeek=True)
+    call(site, "/Sessions/Playing", "POST", body)
+    body["PositionTicks"] = last * 600000000
+    call(site, "/Sessions/Playing/Progress", "POST", body)
+    call(site, "/Sessions/Playing/Stopped", "POST", body)
+
+
+def quick(site, send=15, receive=15):
+    ticket = sync(site, "Jellyfin/Start", Server="D", Mode="Merge")
+    call("d", "/QuickConnect/Authorize?code=" + ticket["Code"], "POST")
+    assert sync(site, "Jellyfin/Poll", Server="D")["Connected"]
+    session = status(site)["Jellyfin"]["Links"][0]["Session"]
+    sync(site, "Jellyfin/Settings", Server="D", Session=session, Rules=dict(Send=send, Receive=receive, Relay=True, Forward=True))
+    sync(site, "Now")
+    return session
+
+
+def fresh(names):
+    login()
+    reset()
+    plain_login()
+    items = {s: film(s)["Id"] for s in names}
+    for s, item in items.items():
+        call(s, "/UserPlayedItems/" + item, "POST", {})
+        call(s, "/UserPlayedItems/" + item, "DELETE")
+    return items
+
+
+def disputed(site, item):
+    return [c for c in status(site)["Conflicts"] if c["Item"].replace("-", "") == item]
+
+
+def shared_lab():
+    """A and C are linked, and both connect to the same account of D."""
+    items = fresh("acd")
+    def state():
+        return {s: (progress(s, items[s])[0] // 600000000, progress(s, items[s])[1]) for s in "acd"}
+    def rounds(*order):
+        for s in order:
+            sync(s, "Now")
+        found = {s: disputed(s, items[s]) for s in "ac"}
+        assert not any(found.values()), (found, state())
+    sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    first = quick("a")
+    quick("c")
+    def errors():
+        return [status(s)["Jellyfin"]["Links"][0].get("Error") for s in "ac"]
+    assert errors() == [None, "Elsewhere"], errors()
+    played("a", items["a"], 0, 5)
+    rounds("a")
+    assert state()["d"] == (5, False), state()
+    played("a", items["a"], 5, 8)
+    rounds("c", "a", "c", "a")
+    assert set(state().values()) == {(8, False)}, state()
+    played("d", items["d"], 8, 12)
+    rounds("a", "c", "a")
+    assert set(state().values()) == {(12, False)}, state()
+    print("PASS - a plain Jellyfin connected from two linked servers causes no conflict", flush=True)
+    sync("a", "Jellyfin/Disconnect", Server="D", Session=first)
+    rounds("c", "c", "a")
+    assert not status("c")["Jellyfin"]["Links"][0].get("Error"), status("c")["Jellyfin"]["Links"]
+    played("a", items["a"], 12, 15)
+    rounds("c", "a")
+    played("d", items["d"], 15, 20)
+    rounds("c", "a", "c")
+    assert set(state().values()) == {(20, False)}, state()
+    call("a", "/UserPlayedItems/" + items["a"], "POST", {})
+    rounds("c", "a", "c")
+    assert all(done for _, done in state().values()), state()
+    reset()
+    print("PASS - the connection that waited takes over when the other one closes", flush=True)
+
+
+def replaced_lab():
+    """C is retired and B replaces it. What A received from C must reach B, whatever else A is connected to."""
+    for other in (True, False):
+        items = fresh("abcd")
+        if other:
+            quick("a", send=0)
+        sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+        call("c", "/UserPlayedItems/" + items["c"], "POST", {})
+        sync("a", "Now")
+        assert progress("a", items["a"])[1] and not progress("b", items["b"])[1]
+        sync("a", "Unlink", Id=status("a")["Links"][0]["Id"])
+        if other:
+            private = preview("a", "b", "Merge", Rules=dict(Send=15, Receive=15, Relay=False, Forward=True))
+            assert not any(row["Changes"] for row in private["Counts"]), private["Counts"]
+            sync("b", "Unlink", Id=private["Id"])
+        draft = preview("a", "b", "Merge")
+        assert any(row["Changes"] for row in draft["Counts"]), (other, draft["Counts"])
+        sync("b", "Confirm", Id=draft["Id"])
+        sync("b", "Now")
+        assert progress("a", items["a"])[1] and progress("b", items["b"])[1], (other, progress("b", items["b"]))
+        assert not disputed("a", items["a"]) and not disputed("b", items["b"])
+        # Linking C again brings nothing to choose.
+        sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+        for site in "acb":
+            sync(site, "Now")
+        assert not any(disputed(site, items[site]) for site in "abc")
+    reset()
+    print("PASS - a new server receives what came from the one it replaces", flush=True)
+
+
 def anime_lab():
     assert Path("/mock/cert.pem").is_file()
     import secrets
@@ -1905,6 +2010,10 @@ if __name__ == "__main__":
         service_lab(sys.argv[1] == "services_skew")
     elif sys.argv[1] == "plain":
         plain_lab()
+    elif sys.argv[1] == "shared":
+        shared_lab()
+    elif sys.argv[1] == "replaced":
+        replaced_lab()
     elif sys.argv[1] in ("backup", "advance", "damaged", "restored"):
         restore_lab(sys.argv[1])
     elif sys.argv[1] == "provider_order":

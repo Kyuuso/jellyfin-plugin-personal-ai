@@ -126,6 +126,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     private static bool Valid(SyncFrame? frame) => frame == null || (frame.Nodes is { Length: <= SyncFrame.MaxNodes }
         && (frame.Revisions == null || (frame.Revisions.Count <= SyncFrame.MaxNodes && frame.Revisions.All(r =>
             r.Key != Guid.Empty && frame.Nodes.Contains(r.Key) && r.Value is >= 0 and <= ProgressPoint.MaxRevision)))
+        && (frame.Plain == null || (frame.Plain.Count <= SyncFrame.MaxNodes && frame.Plain.Values.All(v => v is { Length: 64 })))
         && frame.Offline is { Length: <= SyncFrame.MaxNodes } && frame.Points is { Length: <= SyncFrame.Limit }
         && frame.Points.All(p => p != null && p.Valid() && frame.Nodes.Contains(p.Origin)
             && (frame.Revisions == null || p.Sequence <= frame.Revisions.GetValueOrDefault(p.Origin))));
@@ -183,6 +184,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         foreach (var node in asked) counters[node] = account.Highest(node);
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         var frames = new List<SyncFrame> { catalog.Export(user, account, metadataOnly) };
+        if (CompatHub.Sessions(account) is { Count: > 0 } plain) frames.Add(new([], [], [], Plain: plain));
         if (account.Jellyfin.Count > 0) frames.Add(compat.Export(account, metadataOnly, (rules, data) => catalog.Restrict(user, rules, data)));
         var slow = false;
         foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)).OrderBy(l => _pace.Of(l.Id)))
@@ -281,6 +283,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (rules.Send != 0 && c.Mode == "Merge")
         {
             catalog.Prepare(user,true,account);
+            if (frame.Offline.Length == 0 && rules.Relay) account.Adopt(frame.Nodes);
             frame = SyncFrame.Join([frame,catalog.Export(user,account,false)]);
         }
         if (!store.Read(user.Id,a => a.PolicyRevision == account.PolicyRevision))
@@ -288,6 +291,23 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var changes = CompatHub.SelectWrites(c, items, Out(user,rules,account.Node,frame), account.Conflicts);
         return ([..counts, new(server,changes.Jobs.Count,changes.Missing,changes.Conflicts,changes.Ambiguous)],
             offline.Union(frame.Offline.Where(s => s != server)).ToArray());
+    }
+
+    // Only with an answer from every server. One that is off has not retired. A link that must not relay what comes from
+    // other servers does not receive it as history of this one either.
+    private SyncFrame Adopt(User user, LinkRules rules, SyncFrame frame, params Guid[] others) =>
+        rules.Relay && frame.Offline.Length == 0 && store.UpdateExisting(user.Id, a => a.Adopt(frame.Nodes.Concat(others)))
+            ? SyncFrame.Join([frame, catalog.Export(user, store.Read(user.Id, a => a), false)]) : frame;
+
+    // Before a Quick Connect session starts to read or to write.
+    internal async Task Open(User user, string server, Guid? session, LinkRules rules, CancellationToken ct)
+    {
+        var c = store.Read(user.Id, a => a.Jellyfin.Single(l => l.Server == server && l.Node == session));
+        var paused = (c.Rules.Send | c.Rules.Receive) == 0;
+        if ((rules.Send | rules.Receive) == 0 || (!paused && (c.Rules.Send != 0 || rules.Send == 0))) return;
+        var frame = await Gather(user, [], true, ct);
+        compat.Yield(user.Id, frame, paused ? c.Node : null);
+        if (c.Mode == "Merge" && rules.Send != 0) Adopt(user, rules, frame);
     }
 
     internal async Task<SyncPreview> Refresh(User user, CancellationToken ct, bool manual = false)
@@ -307,6 +327,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         _parts.Expire();
         var frame = await Gather(user, [], false, ct);
         ct.ThrowIfCancellationRequested();
+        frame = compat.Yield(user.Id, frame);
         var result = store.Reconcile(user.Id, snapshot, current => catalog.Apply(user, current, frame));
         if (snapshot.Providers.Count > 0)
             await providers.Dispatch(user.Id, frame, snapshot.PolicyRevision, manual,
@@ -379,7 +400,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (claim.Error == "TooLarge") return Oversized(peer);
         var offer = claim.Offer ?? throw new InvalidOperationException(claim.Error ?? "Invalid");
         var accounts = new HashSet<Guid>();
-        var local = Out(user, rules, node, await Gather(user, [], offer.Mode == "Future", ct, reached: accounts), offer.Wanted);
+        var gathered = await Gather(user, [], offer.Mode == "Future", ct, reached: accounts);
+        if (offer.Mode == "Merge" && mode == "Merge") gathered = Adopt(user, rules, gathered, offer.Frame.Nodes);
+        var local = Out(user, rules, node, gathered, offer.Wanted);
         if (local.Points.Length > SyncFrame.Limit) return Oversized(store.Config.Name);
         accounts.UnionWith(claim.Seen ?? offer.Frame.Nodes);
         if (local.Offline.Length > 0 || offer.Frame.Offline.Length > 0)
@@ -550,6 +573,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 var reached = new HashSet<Guid>();
                 var frame = await Gather(user, [], invite.Mode == "Future", ct, reached: reached);
                 if (!store.Read(user.Id, a => a.Invites.Any(i => Pending(i) && i.Approved))) return new(Error: "Expired");
+                if (invite.Mode == "Merge") frame = Adopt(user, rules, frame, wire.Node);
                 frame = Out(user, rules, account.Node, frame, invite.Wanted);
                 if (frame.Points.Length > SyncFrame.Limit) return new(Error: "TooLarge");
                 return new(Offer: new(account.Node, frame, invite.Mode, invite.Expires, rules.Receive),

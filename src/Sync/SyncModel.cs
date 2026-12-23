@@ -481,9 +481,39 @@ internal sealed record SyncAccount
     internal void ForgetRemote()
     {
         if (Links.Count != 0 || Jellyfin.Count != 0) return;
-        foreach (var (item, point) in Applied) (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
-        Applied.Clear();
+        Detach(_ => true);
         LastSync = null;
+    }
+
+    internal void Detach(Func<ProgressPoint, bool> closed)
+    {
+        foreach (var (item, point) in Applied.Where(p => closed(p.Value)).ToArray())
+        {
+            (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
+            Applied.Remove(item);
+        }
+    }
+
+    // What came from an account that no link reaches any more would never get to a new connection that merges history.
+    // It becomes history of this server, which follows the event it replaces and is not a new view for the services.
+    // What its origin did not allow to forward stays here.
+    internal bool Adopt(IEnumerable<Guid> reachable)
+    {
+        var present = reachable.Concat(Jellyfin.Select(c => c.Node)).Append(Node).ToHashSet();
+        var retired = Applied.Where(p => p.Value is { MayForward: true, ClearedCategory: 0 } && !present.Contains(p.Value.Origin)
+            && !Imported.ContainsKey(p.Key) && !Baseline.ContainsKey(p.Key) && !Conflicts.Any(c => c.Item == p.Key)).ToArray();
+        foreach (var (item, old) in retired)
+        {
+            var own = ProgressPoint.New(Node, ++Revision, old.Media, old.Position, old.Played, old.PlayedAt, [old], true);
+            Revision = own.Sequence;
+            Local[item] = own;
+            Applied.Remove(item);
+            if (Restarted.TryGetValue(item, out var known) && known == old.Id) Restarted[item] = own.Id;
+            // A mark removed on a plain Jellyfin must not come back because its event has another ID now.
+            foreach (var c in Jellyfin)
+                foreach (var there in c.Delivered.Where(d => d.Value == old.Id).Select(d => d.Key).ToArray()) c.Delivered[there] = own.Id;
+        }
+        return retired.Length > 0;
     }
     public long PolicyRevision { get; set; }
     public List<CompatAccount> Jellyfin { get; set; } = [];
@@ -506,7 +536,9 @@ internal sealed record SyncAccount
     public string[] Offline { get; set; } = [];
 }
 
-internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null)
+// "Plain" names the open Quick Connect sessions, each with a digest of its account. See CompatHub.Yield.
+internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] Offline, Dictionary<Guid, long>? Revisions = null,
+    Dictionary<Guid, string>? Plain = null)
 {
     internal const int Limit = 30000;
     // Up to eight accounts, each with sixteen peers and sixteen Jellyfin servers without the plugin.
@@ -550,7 +582,8 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
                 MayForward = x.MayForward || y.MayForward, Services = x.Services | y.Services, Handled = x.Handled | y.Handled, Confirmed = x.Confirmed | y.Confirmed
             })).OrderBy(p => p.Id).ToArray(),
             pieces.SelectMany(f => f.Offline).Distinct().Order().ToArray(),
-            pieces.SelectMany(f => f.Revisions ?? []).GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value)));
+            pieces.SelectMany(f => f.Revisions ?? []).GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Max(p => p.Value)),
+            pieces.SelectMany(f => f.Plain ?? []).DistinctBy(k => k.Key).OrderBy(k => k.Key).ToDictionary() is { Count: > 0 } plain ? plain : null);
     }
     internal string Stamp() => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         string.Join(',', Nodes.Order()) + "/" + string.Join(',', Points.Select(p => p.Id).Order()))));

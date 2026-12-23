@@ -500,7 +500,8 @@
                     (last ? new Date(last).toLocaleString() : 'Sin sincronizar') + ' · Envíos ' + t(c,'Sent') +
                     ' · Recibidos ' + t(c,'Received') + ' · Conflictos sin sobrescribir ' + t(c,'Conflicts'));
                 if (t(c,'Error')) line(row,'p',t(c,'Error') === 'Authorization' ? 'Autorización caducada. Desconecta y vuelve a conectar.' :
-                    t(c,'Error') === 'Disabled' ? 'Servidor desactivado o modificado por el administrador.' : 'Sin conexión. Se volverá a intentar.');
+                    t(c,'Error') === 'Disabled' ? 'Servidor desactivado o modificado por el administrador.' :
+                    t(c,'Error') === 'Elsewhere' ? 'En espera. Otro de tus servidores vinculados ya está conectado con esta cuenta de ' + server + ', y usar los dos crearía conflictos. Desconéctala en uno de ellos.' : 'Sin conexión. Se volverá a intentar.');
                 if (servers.includes(server) && t(c,'Error') !== 'Disabled') {
                     const current = linkPicker(row,t(c,'Rules'),folders,true);
                     control(row,'Guardar permisos de ' + server,async () => {

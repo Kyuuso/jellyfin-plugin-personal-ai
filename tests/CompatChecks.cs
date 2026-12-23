@@ -386,6 +386,61 @@ internal static class CompatChecks
     }
 
     // What the user changes while a poll of a slow server runs.
+    // A and C are linked, and both are connected to the same account of D.
+    internal static void Shared(Action<bool,string> check)
+    {
+        var root = Directory.CreateTempSubdirectory("sync-shared-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "sync.json"), System.Text.Json.JsonSerializer.Serialize(
+                new SyncConfig(true, "C", [], Jellyfin: [new("D", "https://d.test")])));
+            var store = new SyncStore(root.FullName);
+            using var hub = new CompatHub(store) { Vault = new ProviderVault(new byte[32]) };
+            var (owner, user) = (Guid.NewGuid(), Guid.NewGuid());
+            Guid Id(int n) => new(n, 0, 0, new byte[8]);
+            CompatAccount Session(int n, bool open = true) => new() { Node = Id(n), Server = "D", Url = "https://d.test", User = user,
+                Mode = "Merge", Rules = open ? new() : new(0, 0) };
+            store.Update(owner, a => { a.Jellyfin.Add(Session(5, false)); return true; });
+            CompatAccount C() => store.Read(owner, a => a.Jellyfin.Single());
+            SyncFrame From(int n, params string[] offline) =>
+                new([], [], offline, Plain: CompatHub.Sessions(new() { Jellyfin = [Session(n)] }));
+            check(CompatHub.Sessions(store.Read(owner, a => a)).Count == 0 && From(9).Plain!.Values.Single().Length == 64
+                && !From(9).Plain!.Values.Single().Contains(user.ToString("N"), StringComparison.OrdinalIgnoreCase),
+                "only open sessions are announced, without the user's ID");
+            hub.Yield(owner, From(9));
+            check(!C().Elsewhere, "a paused connection takes no turn");
+            hub.Yield(owner, From(9), Id(5));
+            check(C().Elsewhere, "a connection that opens waits for the one that another server already has");
+            store.Update(owner, a => { a.Jellyfin.Single().Rules = new(); return true; });
+            check(CompatHub.Sessions(store.Read(owner, a => a)).Count == 0 && System.Text.Json.JsonSerializer.Serialize(
+                hub.Status(store.Read(owner, a => a))).Contains("\"Elsewhere\""), "it is not announced and the profile says why");
+            hub.Yield(owner, new([], [], ["A"]));
+            check(C().Elsewhere, "it keeps waiting while the other server does not answer");
+            hub.Yield(owner, new([], [], []));
+            check(C() is { Elsewhere: false, Rejoined: true }, "it resumes when the other one closes");
+            hub.Yield(owner, From(9));
+            check(!C().Elsewhere, "with both open, the lowest one stays");
+            var movie = new MediaKey("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, "");
+            var (film, mine) = (Guid.NewGuid(), ProgressPoint.New(Id(5), 1, new("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, ""),
+                3000000000, false, DateTimeOffset.UtcNow, []));
+            store.Update(owner, a => { a.Applied[film] = mine; return true; });
+            var left = hub.Yield(owner, From(2) with { Nodes = [Id(5)], Points = [mine] });
+            check(C().Elsewhere && left.Points.Length == 0 && store.Read(owner, a => a.Applied.Count == 0 && a.Baseline[film] == 3000000000),
+                "the one that yields takes back what it had read, since the other brings it too");
+            var there = ProgressPoint.New(Guid.NewGuid(), 7, movie, 9000000000, false, DateTimeOffset.UtcNow, []);
+            var again = Session(5);
+            var item = new CompatItem(Guid.NewGuid(), movie, 3000000000, false, DateTimeOffset.UtcNow.AddHours(-1));
+            again.Observe([item], true);
+            again.Observe([item with { Position = 9000000000, At = DateTimeOffset.UtcNow }], false, null, i => i.Same(there) ? there : null);
+            check(again.Seen[item.Id].Point!.Id == there.Id && !again.Points().Any(), "what the other server wrote there is not new activity");
+            again.Observe([item with { Position = 12000000000, At = DateTimeOffset.UtcNow }], false);
+            check(again.Points().Single().Dominates(there), "playback that goes on there follows it");
+            var both = SyncFrame.Join([From(2), From(9), From(2)]);
+            check(both.Plain!.Count == 2 && SyncFrame.Join([new([], [], [])]).Plain == null, "announcements are joined");
+        }
+        finally { root.Delete(true); }
+    }
+
     internal static async Task Closing(Action<bool,string> check)
     {
         async Task Run(Stock stock, Func<Stock, bool> ready, LinkRules? rules, Action<Stock, SyncAccount, int> verify)

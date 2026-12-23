@@ -31,7 +31,7 @@ internal sealed class ProviderHub : IDisposable
     internal static ProviderVault? Vault()
     {
         var key = new byte[32];
-        var value = Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SYNC_KEY");
+        var value = Secrets.Read(Secrets.Sync);
         return value != null && Convert.TryFromBase64String(value, key, out int size) && size == 32
             ? new ProviderVault(key) : null;
     }

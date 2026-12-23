@@ -217,6 +217,9 @@ try
     Check(Recommendations.Group([orphan]).Single().Rating == 2, "visible orphan retains its own rating");
     SyncChecks.Run(Check);
     CompatChecks.Run(Check);
+    CompatChecks.Shared(Check);
+    SyncChecks.Retired(Check);
+    SyncChecks.Secret(Check);
     await CompatChecks.Lookups(Check);
     await CompatChecks.Writes(Check);
     await CompatChecks.Polls(Check);

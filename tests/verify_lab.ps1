@@ -106,6 +106,18 @@ Invoke-OfflinePhase c c_offline -Restart
 Invoke-LabPhase c_back
 Invoke-LabPhase later
 Invoke-LabPhase provider_order
+Invoke-LabPhase shared
+Invoke-LabPhase replaced
+# Jellyfin writes some environment variables to its log. None of them can be a secret.
+$services = (Get-Content -LiteralPath $compose -Raw | ConvertFrom-Json).services
+foreach ($site in @('a','b','c')) {
+    $log = (docker compose -f $compose logs --no-color "jf-$site") -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $log -notmatch 'Environment Variables') { throw "Could not read the startup log of $site" }
+    foreach ($name in @('PERSONAL_SYNC_KEY','PERSONAL_SEERR_KEY')) {
+        $value = $services."jf-$site".environment.$name
+        if (($value -and $log.Contains($value)) -or $log.Contains($name)) { throw "The log of $site contains $name" }
+    }
+}
 $requests = docker compose -f $compose logs --no-color gw-a gw-b gw-c | Select-String '/AI/Sync/Peer/\w+ 200 '
 if ($LASTEXITCODE -ne 0 -or !$requests -or ($requests | Where-Object { $_.Line -notmatch 'TLSv1.3 .* legacy:0 payload:WRAPPED' })) {
     throw 'Expected protected peer messages over TLS 1.3'

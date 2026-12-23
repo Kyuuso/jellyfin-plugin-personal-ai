@@ -14,13 +14,13 @@ internal sealed class SyncStore
     private readonly ConcurrentDictionary<Guid, object> _gates = new();
     private object Gate(Guid owner) => _gates.GetOrAdd(owner, static _ => new object());
     private readonly ConcurrentDictionary<Guid, SyncAccount> _accounts = new();
-    private readonly HashSet<Guid> _unavailable = [];
+    private readonly ConcurrentDictionary<Guid, byte> _unavailable = new();
     private readonly ConcurrentDictionary<Guid, byte> _dirty = new();
     private readonly ConcurrentDictionary<Guid, long> _saved = new();
     private readonly ConcurrentDictionary<Guid, byte> _cleanup = new();
-    internal bool Unavailable(Guid owner) => _unavailable.Contains(owner);
+    internal bool Unavailable(Guid owner) => _unavailable.ContainsKey(owner);
     // A link may belong to an account file we could not read. Its absence does not prove a revocation.
-    internal bool Damaged => _unavailable.Count > 0;
+    internal bool Damaged => !_unavailable.IsEmpty;
 
     internal SyncStore(string folder)
     {
@@ -32,7 +32,7 @@ internal sealed class SyncStore
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
             // Without the configuration, the links of these accounts are unknown.
-            if (Config.Broken) { _unavailable.Add(id); continue; }
+            if (Config.Broken) { _unavailable[id] = 0; continue; }
             try
             {
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
@@ -54,7 +54,7 @@ internal sealed class SyncStore
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
             {
                 // Preserve the damaged file for restoration. Other users must still be able to start Jellyfin.
-                _unavailable.Add(id);
+                _unavailable[id] = 0;
             }
         }
     }
@@ -129,6 +129,7 @@ internal sealed class SyncStore
         {
             // Without saving it first, which a full disk would prevent. The other servers find no link when they ask.
             SafeFile.Erase(file);
+            _unavailable.TryRemove(owner, out _);
             _accounts.TryRemove(owner, out _);
             _dirty.TryRemove(owner, out _);
             _cleanup.TryRemove(owner, out _);

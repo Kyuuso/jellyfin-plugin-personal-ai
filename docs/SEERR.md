@@ -10,8 +10,10 @@ Disponible en la rama de desarrollo de Jellyfin Personal Sync & AI. La versión 
 ```yaml
 environment:
   JELLYFIN_PERSONAL_SEERR_URL: "https://seerr.example.org"
-  JELLYFIN_PERSONAL_SEERR_KEY: "${SEERR_API_KEY}"
+  PERSONAL_SEERR_KEY: "${SEERR_API_KEY}"
 ```
+
+   La clave se llama `PERSONAL_SEERR_KEY`, sin el prefijo `JELLYFIN_`, porque Jellyfin escribe en su registro el valor de las variables que empiezan así. Si usaste `JELLYFIN_PERSONAL_SEERR_KEY` en una compilación anterior, cambia el nombre, genera otra clave en Seerr y borra los registros antiguos. El nombre anterior sigue funcionando, con un aviso en el registro.
 
 3. Aplica la configuración al recrear el contenedor de Jellyfin. Si falta la URL o la clave, las opciones se ocultan y no se pueden conceder permisos nuevos para Seerr. El certificado HTTPS debe ser de confianza. Solo si administras una red privada aislada y aceptas enviar la clave en claro, puedes habilitar HTTP con `JELLYFIN_PERSONAL_SEERR_ALLOW_HTTP=true`. No lo uses a través de Internet.
 4. Si hay un proxy, debe conservar `X-Api-Key` y `X-Api-User` en todas las rutas de Seerr. No registres esas cabeceras ni `X-AI-Key`. La clave de servidor de Seerr da acceso administrativo. Restringe el acceso al entorno y a las copias de seguridad.

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Jellyfin.Plugin.PersonalAI;
 using Jellyfin.Plugin.PersonalAI.Sync;
 
 internal static class SyncChecks
@@ -8,6 +10,76 @@ internal static class SyncChecks
         public override long GetTimestamp() => Now;
         internal long Rate { get; init; } = 1;
         public override long TimestampFrequency => Rate;
+    }
+
+    // C is retired and A keeps another connection. A new server must still receive what C had sent.
+    internal static void Retired(Action<bool,string> check)
+    {
+        var (retired, present, plain) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        MediaKey Film(int n) => new("Movie", new() { ["Tmdb"] = n.ToString() }, null, null, null, 60000000000, "");
+        ProgressPoint From(Guid node, int n, bool played = true) =>
+            ProgressPoint.New(node, n, Film(n), played ? 0 : 5000000000, played, DateTimeOffset.UtcNow.AddDays(-n), []);
+        var ids = Enumerable.Range(0, 9).Select(_ => Guid.NewGuid()).ToArray();
+        var a = new SyncAccount { Revision = 40, Jellyfin = [new() { Node = plain, Delivered = new() { [ids[8]] = Guid.NewGuid() } }] };
+        var seen = From(retired, 1);
+        a.Applied[ids[0]] = seen;
+        a.Applied[ids[1]] = From(present, 2);
+        a.Applied[ids[2]] = From(plain, 3);
+        a.Applied[ids[3]] = From(retired, 4) with { MayForward = false };
+        a.Applied[ids[4]] = From(retired, 5) with { Played = false, ClearedCategory = 1 };
+        a.Applied[ids[5]] = From(retired, 6);
+        a.Imported[ids[5]] = 0;
+        a.Applied[ids[6]] = From(retired, 7);
+        a.Conflicts.Add(new(ids[6], "", [a.Applied[ids[6]], From(present, 7, false)]));
+        a.Applied[ids[7]] = From(retired, 8, false);
+        a.Restart(ids[7]);
+        a.Jellyfin[0].Delivered[ids[0]] = seen.Id;
+        check(a.Adopt([present]) && a.Local.Keys.ToHashSet().SetEquals([ids[0], ids[7]]) && a.Applied.Count == 6,
+            "only what a retired origin allowed to forward, and nobody disputes, becomes own history");
+        var own = a.Local[ids[0]];
+        check(own.Valid() && own.Origin == a.Node && own is { Historical: true, Played: true } && own.At == seen.At && own.Dominates(seen)
+            && a.Revision == 42, "it follows the event it replaces, with its date");
+        check(a.IsRestarted(ids[7]) && a.Jellyfin[0].Delivered[ids[0]] == own.Id, "a restarted title and a delivered mark are still recognized");
+        var service = new ProviderAccount { Provider = 1, Mask = 15, IncludeLinked = true, Starts = new() { [a.Node] = 0 } };
+        check(!service.Allowed(a.Node, own), "it is not a new view for the services");
+        check(!a.Adopt([present]), "a second time changes nothing");
+        var link = new SyncLink(Guid.NewGuid(), "B", "", Guid.NewGuid(), DateTimeOffset.UtcNow, [own.Id], [a.Node], new() { [a.Node] = a.Revision });
+        var old = link with { Reviewed = [] };
+        var frame = new SyncFrame([a.Node], [own], []);
+        check(frame.Filter(link).Points.Length == 1 && frame.Filter(old).Points.Length == 0, "only the new link shares it");
+    }
+
+    internal static void Secret(Action<bool,string> check)
+    {
+        var saved = new[] { "", "JELLYFIN_" }.ToDictionary(p => p, p => Environment.GetEnvironmentVariable(p + Secrets.Sync));
+        void Set(string prefix, string? value) => Environment.SetEnvironmentVariable(prefix + Secrets.Sync, value);
+        try
+        {
+            Set("", null);
+            Set("JELLYFIN_", "old");
+            check(Secrets.Read(Secrets.Sync) == "old" && Secrets.Exposed().Contains(Secrets.Sync), "the name that Jellyfin logs still works, with a warning");
+            Set("", "new");
+            check(Secrets.Read(Secrets.Sync) == "new", "the private name goes first");
+            Set("JELLYFIN_", null);
+            check(!Secrets.Exposed().Contains(Secrets.Sync), "the private name needs no warning");
+        }
+        finally { foreach (var (prefix, value) in saved) Set(prefix, value); }
+
+        var root = Directory.CreateTempSubdirectory("sync-damaged-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(
+                new SyncConfig(true, "A", [new("B", "https://b.test", SyncStore.Secret())])));
+            var (gone, other) = (Guid.NewGuid(), Guid.NewGuid());
+            Directory.CreateDirectory(Path.Combine(root.FullName, "sync"));
+            foreach (var id in new[] { gone, other }) File.WriteAllText(Path.Combine(root.FullName, "sync", id.ToString("N") + ".json"), "{");
+            var store = new SyncStore(root.FullName);
+            store.Erase(gone);
+            check(!store.Unavailable(gone) && store.Damaged, "another damaged account still counts");
+            store.Erase(other);
+            check(!store.Damaged, "a deleted user leaves no damaged account behind");
+        }
+        finally { root.Delete(true); }
     }
 
     internal static void Run(Action<bool, string> check)

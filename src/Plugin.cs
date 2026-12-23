@@ -40,7 +40,7 @@ public sealed class Services : IPluginServiceRegistrator
             Path.Combine(provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "requests"),
             provider.GetRequiredService<AccessStore>(),
             Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_URL"),
-            Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_KEY"),
+            Secrets.Read(Secrets.Seerr),
             allowHttp: bool.TryParse(Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_ALLOW_HTTP"), out var allow) && allow,
             availability: (owner, media, ct) => provider.GetRequiredService<SyncEngine>()
                 .Availability(owner, AvailabilityQuery.From(media), ct)));
@@ -73,6 +73,8 @@ public sealed class ProfileLink(ILogger<ProfileLink> logger) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        foreach (var name in Secrets.Exposed())
+            logger.LogWarning("Jellyfin writes JELLYFIN_{Name} to this log. Use {Name} instead, with a new key, and delete the old logs", name, name);
         try
         {
             var contract = AssemblyLoadContext.All.SelectMany(c => c.Assemblies)
