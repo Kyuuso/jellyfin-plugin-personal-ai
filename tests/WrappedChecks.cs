@@ -44,6 +44,9 @@ internal static class WrappedChecks
             Recording(check, Path.Combine(root, "a"));
             Files(check, Path.Combine(root, "b"));
             Erasing(check, Path.Combine(root, "c"));
+            Matching(check);
+            Lines(check);
+            Importing(check, Path.Combine(root, "d"));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -301,5 +304,134 @@ internal static class WrappedChecks
         store.Forget(other);
         check(!Directory.Exists(Path.Combine(folder, other.ToString("N"))) && !store.Enabled(other) && File.ReadAllLines(store.ImportFile) is ["not json"],
             "wrapped: deleting the account leaves nothing");
+    }
+
+    private static PlayTitle Title(string type, string name, int? year = null, Dictionary<string, string>? ids = null, Guid? series = null,
+        int? season = null, int? episode = null, string? artist = null, string? album = null) =>
+        new(Guid.NewGuid(), type, name, null, year, ["Biblioteca"], ids ?? [], series, season, episode, artist == null ? [] : [artist], album);
+
+    private static void Matching(Action<bool, string> check)
+    {
+        var film = Title("Movie", "Una  Película", 2020, new() { ["Imdb"] = "tt0000001", ["Tmdb"] = "11" });
+        var remake = Title("Movie", "Una Película", 2024, new() { ["Tmdb"] = "12" });
+        var twins = new[] { Title("Movie", "Gemela", 2021), Title("Movie", "Gemela", 2021) };
+        var copies = new[] { Title("Movie", "Copia", 2022, new() { ["Tmdb"] = "13" }), Title("Movie", "Copia B", 2022, new() { ["Tmdb"] = "13" }) };
+        var show = Title("Series", "Serie", 2010, new() { ["Tvdb"] = "77" });
+        var second = Title("Episode", "Dos", 2011, series: show.Id, season: 1, episode: 2);
+        var office = new[] { Title("Series", "Oficina", 2001), Title("Series", "Oficina", 2005) };
+        var song = Title("Audio", "Canción", artist: "Grupo", album: "Disco");
+        var cover = Title("Audio", "Canción", artist: "Otros", album: "Disco");
+        var matcher = new PlayMatcher([film, remake, .. twins, .. copies, show, second, .. office, song, cover]);
+        var row = Row("x", new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)) with { Genres = ["Archivo"] };
+        string N(PlayTitle t) => t.Id.ToString("N");
+        PlayRow Film(string title, int? year, Dictionary<string, string>? ids = null, string? item = null) =>
+            matcher.Match(row with { Title = title, Year = year, ProviderIds = ids ?? [], Item = item });
+
+        var found = Film("otro nombre", null, item: N(film));
+        check(found.Item == N(film) && found.Genres is ["Biblioteca"] && found.Title == "otro nombre", "wrapped: a Jellyfin ID is enough, and brings the library's genres");
+        check(Film("otro", null, item: N(show)) is { Item: null, Genres: ["Archivo"] }, "wrapped: a Jellyfin ID of another type is not used");
+        check(Film("otro", 1999, new() { ["Imdb"] = "tt0000001" }).Item == N(film), "wrapped: a film is found by its IDs");
+        check(Film("una película", 2024).Item == N(remake) && Film("una película", 2020).Item == N(film), "wrapped: a film is found by title and year");
+        check(Film("Una Película", null).Item == null && Film("Una Película", 2021).Item == null, "wrapped: a title without its exact year is not enough");
+        check(Film("Una Película", 2020, new() { ["Tmdb"] = "99" }).Item == null, "wrapped: a title whose IDs disagree is another one");
+        check(Film("Gemela", 2021).Item == null && Film("Copia", 2022, new() { ["Tmdb"] = "13" }).Item == null, "wrapped: two candidates are none");
+        check(Film("Borrada", 2020, item: Guid.NewGuid().ToString("N")) is { Item: null, Title: "Borrada" }, "wrapped: a deleted title stays without a link");
+
+        var chapter = row with { Type = "Episode", Title = "Dos", Series = "Serie", Season = 1, Episode = 2, Year = 2011 };
+        check(matcher.Match(chapter) is var byName && byName.Item == N(second) && byName.SeriesItem == N(show) && byName.Genres is ["Biblioteca"],
+            "wrapped: a series without IDs is found by name, and the episode by its number");
+        check(matcher.Match(chapter with { Series = "x", ProviderIds = new() { ["Tvdb"] = "77" } }).Item == N(second), "wrapped: a series is found by its IDs");
+        check(matcher.Match(chapter with { Series = "x", SeriesItem = N(show), Item = N(film) }).Item == N(second), "wrapped: a series is found by its Jellyfin ID");
+        check(matcher.Match(chapter with { SeriesItem = N(film), Series = "x", Item = N(second) }) is { Item: null, SeriesItem: null },
+            "wrapped: neither a film nor an episode is a series");
+        check(matcher.Match(chapter with { Episode = 9 }) is { Item: null } lost && lost.SeriesItem == N(show), "wrapped: a missing episode still belongs to its series");
+        check(matcher.Match(chapter with { ProviderIds = new() { ["Tvdb"] = "78" } }).SeriesItem == null
+            && matcher.Match(chapter with { Series = "Oficina" }).SeriesItem == null, "wrapped: a series with other IDs or with a repeated name is not guessed");
+
+        var tune = row with { Type = "Audio", Title = "canción", Artist = "grupo", Album = "disco" };
+        check(matcher.Match(tune).Item == N(song) && matcher.Match(tune with { Artist = "Otros" }).Item == N(cover), "wrapped: a song is found by artist, album and title");
+        check(matcher.Match(tune with { Artist = null }).Item == null && matcher.Match(tune with { Album = "Directo" }).Item == null, "wrapped: a song needs the three");
+    }
+
+    private const string Good = """{"Id":"tautulli:1","Group":"tautulli:1","Item":null,"Type":"Movie","Title":"Verity","Series":null,"SeriesItem":null,"Season":null,"Episode":null,"Year":2026,"Genres":["Drama"],"ProviderIds":{"imdb":"tt0000001","plex":"x"},"Start":"2025-12-21T10:08:56+02:00","Seconds":4561,"Runtime":4800,"Finished":true,"Device":"Android TV","User":"x"}""";
+
+    private static void Lines(Action<bool, string> check)
+    {
+        check(PlayImport.Read(Good) is { Seconds: 4561, Finished: true } row && row.Start == new DateTime(2025, 12, 21, 8, 8, 56, DateTimeKind.Utc)
+            && row.ProviderIds is { Count: 1 } ids && ids["Imdb"] == "tt0000001", "wrapped: a good line is read, in UTC and with the known IDs");
+        foreach (var (from, to, why) in new[]
+        {
+            ("\"Movie\"", "\"Trailer\"", "type"), ("\"Verity\"", "\" \"", "empty title"), ("\"Verity\"", "null", "no title"), ("\"Verity\"", $"\"{new string('x', 501)}\"", "long title"),
+            ("4561", "4801", "more than its length"), ("4561", "-1", "negative time"), ("4561", "\"4561\"", "time as text"), ("4561", "45.5", "broken seconds"), ("4800", "0", "no length"),
+            ("+02:00", "", "no time zone"), ("2025-12-21T10:08:56+02:00", "ayer", "date"), ("2025-12", "0001-12", "old date"), ("2026,", "99999,", "year"),
+            ("[\"Drama\"]", "null", "no genres"), ("[\"Drama\"]", "[null]", "empty genre"), ("{\"imdb\":\"tt0000001\",\"plex\":\"x\"}", "{\"imdb\":null}", "empty ID"),
+            ("\"tautulli:1\",\"Group\"", "\"\",\"Group\"", "empty ID of the row")
+        }) check(Good.Contains(from) && PlayImport.Read(Good.Replace(from, to)) == null, $"wrapped: a bad line is skipped ({why})");
+        check(PlayImport.Read("[]") == null && PlayImport.Read("null") == null && PlayImport.Read("{") == null, "wrapped: something else is skipped");
+        var unknown = Good.Replace("4800", "null");
+        check(PlayImport.Read(unknown) != null && PlayImport.Read(unknown.Replace("4561", "14401")) == null, "wrapped: without a length, four hours at most");
+    }
+
+    private static void Importing(Action<bool, string> check, string folder)
+    {
+        var store = new PlayStore(folder);
+        var library = new List<PlayTitle> { Title("Movie", "Verity", 2026) };
+        var reads = 0;
+        PlayImport New() => new(store, () => { reads++; return library; });
+        var import = New();
+        var (user, other, off) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var active = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        var time = active;
+        string Line(Guid id, string row, string start, int? year = 2026) =>
+            Good.Replace("\"User\":\"x\"", $"\"User\":\"{id:N}\"").Replace("tautulli:1", row).Replace("2025-12-21T10:08:56+02:00", start).Replace("2026,", (year?.ToString() ?? "null") + ",");
+        void Leave(params string[] lines)
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllLines(store.ImportFile, lines);
+            File.SetLastWriteTimeUtc(store.ImportFile, time = time.AddHours(1));
+        }
+        string[] Ids(Guid id) => [.. store.Years(id).SelectMany(y => store.Read(id, y)).Select(r => r.Id).Order()];
+
+        store.Enable(user, true, active);
+        check(import.Run() == new PlayCounts(0, 0, 0), "wrapped: without a file there is nothing to import");
+        string[] lines = [Line(user, "a", "2024-05-01T00:00:00Z"), "roto", Line(user, "b", "2025-12-31T23:30:00Z", null), Line(user, "a", "2024-05-01T00:00:00Z"),
+            Line(user, "c", "2026-06-01T00:00:00Z"), Line(other, "d", "2024-05-01T00:00:00Z"), Line(off, "e", "2024-05-01T00:00:00Z"), Line(user, "f", "2024-05-01T00:00:00Z").Replace("4561", "99999")];
+        Leave(lines);
+        check(import.Run() == new PlayCounts(2, 1, 2) && Ids(user).SequenceEqual(["a", "b"]) && store.Years(user).SequenceEqual([2024, 2025]),
+            "wrapped: the rows from before the activation are imported once, each one in its year");
+        check(store.Read(user, 2024)[0].Item == library[0].Id.ToString("N") && store.Read(user, 2025)[0].Item == null, "wrapped: with their link when there is one");
+        check(!Directory.Exists(Path.Combine(folder, other.ToString("N"))) && !Directory.Exists(Path.Combine(folder, off.ToString("N"))), "wrapped: nothing of who did not turn it on");
+        check(import.Run() == new PlayCounts(0, 0, 1) && reads == 1 && Ids(user).Length == 2, "wrapped: the same file is imported once, and its unreadable line is still reported");
+        store = new PlayStore(folder);
+        import = New();
+        Leave([.. lines, Line(user, "g", "2023-08-12T00:00:00Z")]);
+        check(import.Run().Imported == 1 && Ids(user).SequenceEqual(["a", "b", "g"]), "wrapped: a newer file adds only what is missing, also after a restart");
+        store.Enable(other, true, active);
+        check(import.Run(other).Imported == 1 && Ids(other).SequenceEqual(["d"]), "wrapped: who turns it on later gets theirs");
+
+        // Erased, and brought again by a newer file.
+        store.Erase(user, active.AddDays(10));
+        check(!File.ReadAllText(store.ImportFile).Contains(user.ToString("N")), "wrapped: erasing takes the rows out of the file");
+        Leave([.. lines, Line(user, "h", "2026-06-10T23:00:00Z"), Line(user, "i", "2026-06-11T01:00:00Z")]);
+        store.Enable(user, true, active.AddDays(20));
+        check(import.Run().Imported == 1 && Ids(user).SequenceEqual(["i"]), "wrapped: a newer file does not bring back what was erased");
+        store.Tidy([user, off]);
+        var left = File.ReadAllText(store.ImportFile);
+        check(left.Contains("\"i\"") && !left.Contains("\"h\"") && !left.Contains("\"a\"") && !left.Contains(other.ToString("N")) && left.Contains(off.ToString("N")),
+            "wrapped: at the start, erased rows and those of deleted accounts leave the file");
+        store.Tidy([]);
+        check(File.ReadAllText(store.ImportFile) == left, "wrapped: without a list of users nothing is removed");
+
+        // The row belongs to the ID of the account, whatever its name is now.
+        var renamed = Guid.NewGuid();
+        store.Enable(renamed, true, active);
+        Leave(Line(off, "j", "2024-05-01T00:00:00Z").Replace("Verity", "Nombre antiguo"), Good.Replace("\"User\":\"x\"", "\"User\":\"Nombre antiguo\""));
+        check(import.Run() is { Imported: 0, Bad: 1 } && Ids(renamed).Length == 0, "wrapped: a name does not give the history of another account");
+
+        var many = Guid.NewGuid();
+        store.Enable(many, true, active);
+        Leave([.. Enumerable.Range(0, 5000).Select(i => Line(many, "m" + i, "2025-05-01T00:00:00Z"))]);
+        var before = reads;
+        check(import.Run().Imported == 5000 && Ids(many).Length == 5000 && reads == before + 1, "wrapped: a long history is read in parts, and the library once");
     }
 }

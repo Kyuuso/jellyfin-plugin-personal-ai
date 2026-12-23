@@ -53,6 +53,8 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton(provider => new PlayStore(Path.Combine(
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "wrapped")));
         services.AddSingleton(provider => new PlayTracker(provider.GetRequiredService<PlayStore>(), TimeProvider.System));
+        services.AddSingleton<PlayLibrary>();
+        services.AddSingleton(provider => new PlayImport(provider.GetRequiredService<PlayStore>(), provider.GetRequiredService<PlayLibrary>().Titles));
         services.AddHostedService<PlayRecorder>();
         services.AddHostedService<ProfileLink>();
         services.AddScoped<IEventConsumer<UserDeletedEventArgs>, DeletedUser>();

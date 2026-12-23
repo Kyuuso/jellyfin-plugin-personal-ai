@@ -10,7 +10,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.PersonalAI.Wrapped;
 
 // Listens to the players. UserDataSaved is not enough, since it also happens when a title is marked by hand.
-internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager library, PlayTracker tracker, ILogger<PlayRecorder> logger)
+internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager library, IUserManager users, PlayStore store, PlayImport import,
+    PlayTracker tracker, ILogger<PlayRecorder> logger)
     : IHostedService, IDisposable
 {
     private Timer? _sweeper;
@@ -21,7 +22,26 @@ internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager lib
         sessions.PlaybackProgress += OnProgress;
         sessions.PlaybackStopped += OnStop;
         _sweeper = new(_ => Try(tracker.Sweep), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        // Jellyfin must not wait for it to start.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                store.Tidy(users.GetUsersIds());
+                Import(import, null, logger);
+            }
+            catch (Exception ex) { logger.LogWarning("Wrapped could not read the import file ({Kind})", ex.GetType().Name); }
+        }, cancellationToken);
         return Task.CompletedTask;
+    }
+
+    // Only counts in the log, never titles or names.
+    internal static void Import(PlayImport import, Guid? user, ILogger logger)
+    {
+        var counts = import.Run(user);
+        if (counts is { Imported: 0, Bad: 0 }) return;
+        logger.LogInformation("Wrapped imported {Imported} playbacks: {Matched} found in the library, {Missing} not found, {Bad} lines skipped",
+            counts.Imported, counts.Matched, counts.Imported - counts.Matched, counts.Bad);
     }
 
     public Task StopAsync(CancellationToken cancellationToken)

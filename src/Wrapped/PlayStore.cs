@@ -13,7 +13,8 @@ internal sealed record PlayRow(string Id, string Group, string? Item, string Typ
     internal static int Least(string type) => type == "Audio" ? 30 : 60;
 }
 
-internal sealed record PlaySettings(bool Enabled = false, DateTime? ActivatedAt = null, DateTime? ErasedAt = null);
+// "Imported" is the version of the import file that was already read.
+internal sealed record PlaySettings(bool Enabled = false, DateTime? ActivatedAt = null, DateTime? ErasedAt = null, long? Imported = null);
 
 // DataPath/personal-ai/wrapped/<user>/<UTC year>.jsonl, one line for each row.
 internal sealed class PlayStore(string folder)
@@ -27,7 +28,8 @@ internal sealed class PlayStore(string folder)
     }
 
     private readonly ConcurrentDictionary<Guid, Lazy<Account>> _accounts = new();
-    private readonly Lock _import = new();
+    // Held while the import file is read or rewritten. Never wait for it while holding an account.
+    internal readonly Lock ImportGate = new();
 
     internal string ImportFile => Path.Combine(folder, "import.jsonl");
     private string Folder(Guid owner) => Path.Combine(folder, owner.ToString("N"));
@@ -83,7 +85,7 @@ internal sealed class PlayStore(string folder)
                 if (resumed && last.TryGetValue(key, out var known) && !known.Finished) row = row with { Group = known.Group };
                 last[key] = (row.Group, row.Finished);
             }
-            try { Append(RowsFile(owner, row.Start.Year), row); }
+            try { Append(RowsFile(owner, row.Start.Year), [row]); }
             catch
             {
                 account.Last = null;
@@ -92,6 +94,33 @@ internal sealed class PlayStore(string folder)
             return true;
         }
     }
+
+    // Adds the rows that are not there yet, and returns them. If it stops halfway, the next time adds the rest.
+    internal PlayRow[] Import(Guid owner, IEnumerable<PlayRow> rows, Func<PlayRow, PlayRow> complete)
+    {
+        var account = Get(owner);
+        lock (account)
+        {
+            if (account.Settings is not { Enabled: true } settings) return [];
+            var known = Years(owner).SelectMany(y => Read(owner, y)).Select(r => r.Id).ToHashSet();
+            var added = rows.Where(r => !(r.Start <= settings.ErasedAt) && known.Add(r.Id)).Select(complete).ToArray();
+            account.Last = null;
+            foreach (var year in added.GroupBy(r => r.Start.Year)) Append(RowsFile(owner, year.Key), year);
+            return added;
+        }
+    }
+
+    internal void MarkImported(Guid owner, long version)
+    {
+        var account = Get(owner);
+        lock (account)
+            if (account.Settings is { Enabled: true } settings) Save(owner, account, settings with { Imported = version });
+    }
+
+    // Changes when the file does. Null without a file.
+    internal long? ImportVersion() => File.Exists(ImportFile) ? File.GetLastWriteTimeUtc(ImportFile).Ticks : null;
+
+    internal IEnumerable<string> ImportLines() => File.ReadLines(ImportFile);
 
     private static string? Key(PlayRow row) => row.Item;
 
@@ -103,12 +132,18 @@ internal sealed class PlayStore(string folder)
         return last;
     }
 
-    private static void Append(string path, PlayRow row)
+    private static void Append(string path, IEnumerable<PlayRow> rows)
     {
         using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
         file.SetLength(Whole(file));
         file.Seek(0, SeekOrigin.End);
-        file.Write([.. JsonSerializer.SerializeToUtf8Bytes(row), (byte)'\n']);
+        using var lines = new MemoryStream();
+        foreach (var row in rows)
+        {
+            JsonSerializer.Serialize(lines, row);
+            lines.WriteByte((byte)'\n');
+        }
+        file.Write(lines.GetBuffer(), 0, (int)lines.Length);
         file.Flush(flushToDisk: true);
     }
 
@@ -198,10 +233,19 @@ internal sealed class PlayStore(string folder)
 
     private void Withdraw(Guid owner) => Prune((user, _) => user != owner);
 
+    // What a newer import file brought back: what was erased, and accounts that no longer exist.
+    internal void Tidy(IEnumerable<Guid> users)
+    {
+        var known = users.ToHashSet();
+        // Jellyfin always has a user, so none means that the list could not be read.
+        if (known.Count == 0) return;
+        Prune((user, start) => known.Contains(user) && !(Settings(user)?.ErasedAt is { } erased && !(start > erased)));
+    }
+
     // Rewrites the import file without the rows that do not pass. A line without a readable user stays, since it may be of anyone.
     internal void Prune(Func<Guid, DateTime?, bool> keep)
     {
-        lock (_import)
+        lock (ImportGate)
         {
             if (!File.Exists(ImportFile)) return;
             var temp = ImportFile + ".tmp";
@@ -221,7 +265,7 @@ internal sealed class PlayStore(string folder)
 
     private sealed record Imported(string? User, JsonElement Start);
 
-    private static (Guid User, DateTime? Start)? Origin(string line)
+    internal static (Guid User, DateTime? Start)? Origin(string line)
     {
         try
         {
