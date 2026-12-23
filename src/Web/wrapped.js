@@ -1,6 +1,8 @@
 // The yearly summary. Everything is counted here, in the local time of the browser, and drawn on a canvas.
 (() => {
     'use strict';
+    // The profile can ask for this twice before it arrives. The second time changes nothing, so that there is one of everything.
+    if (window.PersonalAIWrapped) return;
     const get = (value, key) => value?.[key] ?? value?.[key[0].toLowerCase() + key.slice(1)];
     const plain = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
     const sum = (list, pick) => list.reduce((total, item) => total + pick(item), 0);
@@ -34,10 +36,12 @@
     function titles(rows) {
         const found = [];
         const known = new Map();
+        // The titles of each name, filled in once the IDs have been looked at.
+        const names = new Map();
         for (const row of rows) {
             const keys = [...(row.id ? ['jellyfin=' + row.id] : []), ...row.ids];
             const hits = [...new Set(keys.map(key => known.get(key)).filter(Boolean))];
-            const title = hits[0] || { rows: [], keys: new Set(), names: new Set() };
+            const title = hits[0] || { rows: [], keys: new Set(), names: new Set(), order: found.length };
             if (!hits.length) found.push(title);
             for (const other of hits.slice(1)) join(title, other);
             title.rows.push(row);
@@ -47,17 +51,21 @@
         function join(title, other) {
             title.rows.push(...other.rows);
             for (const key of other.keys) { title.keys.add(key); known.set(key, title); }
-            for (const name of other.names) title.names.add(name);
+            // Its names go with it, so that a row with one of them still finds it.
+            for (const name of other.names) { title.names.add(name); names.get(name)?.add(title); }
             other.rows = [];
         }
-        // Different IDs of one service mean different titles, even with the same name.
+        // Different IDs of one service mean different titles, even with the same name. The one of Jellyfin is another when
+        // the file of a film or of a song changes, and a song can be in two albums, so there the name decides.
+        // A series has no year to tell it from another with the same name.
+        const series = rows.some(row => row.type === 'Episode');
         const clash = (a, b) => [...a.keys].some(key => {
             const service = key.slice(0, key.indexOf('=') + 1);
-            return !b.keys.has(key) && [...b.keys].some(other => other.startsWith(service));
+            return (series || service !== 'jellyfin=') && !b.keys.has(key) && [...b.keys].some(other => other.startsWith(service));
         });
-        const names = new Map();
-        for (const title of found.filter(t => t.rows.length)) for (const name of title.names) names.set(name, [...(names.get(name) || []), title]);
-        for (const same of names.values()) {
+        for (const title of found.filter(t => t.rows.length)) for (const name of title.names) names.set(name, (names.get(name) || new Set()).add(title));
+        for (const all of names.values()) {
+            const same = [...all].filter(t => t.rows.length).sort((a, b) => a.order - b.order);
             const sure = [];
             for (const title of same.filter(t => t.keys.size)) {
                 if (!title.rows.length) continue;
@@ -86,8 +94,10 @@
 
     function stats(data, now = new Date()) {
         const year = get(data, 'Year');
-        const later = (get(data, 'Later') || []).map(read);
-        const all = (get(data, 'Rows') || []).map(read).filter(r => r.start.getFullYear() === year);
+        const rows = (get(data, 'Rows') || []).map(read);
+        const all = rows.filter(r => r.start.getFullYear() === year);
+        // The rows bring a day more, which here can be of the next year, and it also tells what was finished.
+        const later = [...rows.filter(r => r.start.getFullYear() > year && r.finished), ...(get(data, 'Later') || []).map(read)];
         const visible = new Set(get(data, 'Visible') || []);
         const cover = title => title.items.find(id => visible.has(id)) || null;
         const most = (a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name);
@@ -154,6 +164,12 @@
         const text = number(value, value < 10 ? 1 : 0);
         return { text, unit: text === '1' ? 'hora' : 'horas', full: text + (text === '1' ? ' hora' : ' horas') };
     }
+    // In minutes under an hour, so that a short while is never "0 horas".
+    function lasted(seconds) {
+        const minutes = Math.round(seconds / 60);
+        return minutes < 60 ? count(seconds && Math.max(1, minutes), 'minuto', 'minutos') : hours(seconds).full;
+    }
+    const and = list => list.length > 1 ? list.slice(0, -1).join(', ') + ' y ' + list.at(-1) : list[0];
     const date = (value, options) => value.toLocaleDateString('es', options);
 
     const W = 1080, H = 1920, M = 90, INK = '#fff', SOFT = 'rgba(255,255,255,.74)';
@@ -194,17 +210,20 @@
         return y;
     }
 
+    // Square where the browser is too old for round corners.
+    const round = (c, x, y, width, height, radius) => c.roundRect ? c.roundRect(x, y, width, height, radius) : c.rect(x, y, width, height);
+
     function box(c, x, y, width, height, radius, color) {
         c.fillStyle = color;
         c.beginPath();
-        c.roundRect(x, y, width, height, radius);
+        round(c, x, y, width, height, radius);
         c.fill();
     }
 
     function picture(c, image, name, x, y, width, height, accent) {
         c.save();
         c.beginPath();
-        c.roundRect(x, y, width, height, 22);
+        round(c, x, y, width, height, 22);
         c.clip();
         if (image) {
             const scale = Math.max(width / image.width, height / image.height);
@@ -241,7 +260,7 @@
         const total = hours(s.seconds);
         const since = first && s.first?.getMonth() > 0 ? 'Cuenta desde ' + date(s.first, { month: 'long' }) + '.' : '';
 
-        page('intro', '#1b1036', '#c792ea', `Wrapped ${s.year} de ${s.name}. ${since}`, (c, _, accent) => {
+        page('intro', '#1b1036', '#c792ea', `Wrapped ${s.year} de ${s.name}.${since && ' ' + since}`, (c, _, accent) => {
             put(c, String(s.year).slice(0, 2), M - 14, 330, { size: 560, weight: 900, color: accent });
             put(c, String(s.year).slice(2), M - 14, 810, { size: 560, weight: 900, color: accent });
             const end = put(c, s.name, M, 1420, { size: 104, least: 60, lines: 2, weight: 800 });
@@ -249,9 +268,10 @@
         });
 
         if (s.seconds >= 3600) {
-            const h = s.seconds / 3600;
-            const like = h >= 152 ? `El Apolo 11 tardó 76 horas en llegar a la Luna. Te habría dado tiempo a ir ${number(h / 76)} veces.`
-                : h >= 76 ? 'El Apolo 11 tardó 76 horas en llegar a la Luna. Te habría dado tiempo a ir.'
+            // Counted with the hours that the screen shows, so that the two never disagree.
+            const h = s.seconds / 3600, whole = Math.round(h);
+            const like = whole >= 152 ? `El Apolo 11 tardó 76 horas en llegar a la Luna. Te habría dado tiempo a ir ${number(Math.floor(whole / 76))} veces.`
+                : whole >= 76 ? 'El Apolo 11 tardó 76 horas en llegar a la Luna. Te habría dado tiempo a ir.'
                 : h >= 2.25 ? `Es lo mismo que ${number(h / 1.5)} partidos de fútbol.` : 'Más o menos, un partido de fútbol.';
             page('time', '#00303d', '#54d6ff', `Has visto ${total.full}. ${like}`, (c, _, accent) => {
                 put(c, 'Has visto', M, 420, { size: 76, weight: 700 });
@@ -262,16 +282,16 @@
         }
 
         const show = s.shows[0];
-        if (show?.episodes >= 3) page('show', '#3a0d2c', '#ff8fc8', `Tu serie del año: ${show.name}. ${hours(show.seconds).full}, ${count(show.episodes, 'capítulo', 'capítulos')}.`,
+        if (show?.episodes >= 3) page('show', '#3a0d2c', '#ff8fc8', `Tu serie del año: ${show.name}. ${lasted(show.seconds)}, ${count(show.episodes, 'capítulo', 'capítulos')}.`,
             (c, images, accent) => {
                 put(c, 'Tu serie del año', M, 260, { size: 64, weight: 700, color: accent });
                 picture(c, images.get(show.cover), show.name, M, 380, 640, 960, accent);
                 const end = put(c, show.name, M, 1390, { size: 100, least: 62, lines: 2, weight: 900 });
-                put(c, `${hours(show.seconds).full} · ${count(show.episodes, 'capítulo', 'capítulos')}`, M, end + 14, { size: 54, weight: 500, color: SOFT });
+                put(c, `${lasted(show.seconds)} · ${count(show.episodes, 'capítulo', 'capítulos')}`, M, end + 14, { size: 54, weight: 500, color: SOFT });
             }, [show.cover]);
 
         if (s.films.length >= 3) {
-            const top = s.films.slice(0, 5).map(f => ({ ...f, detail: hours(f.seconds).full + (f.times > 1 ? ` · ${f.times} veces` : '') }));
+            const top = s.films.slice(0, 5).map(f => ({ ...f, detail: lasted(f.seconds) + (f.times > 1 ? ` · ${f.times} veces` : '') }));
             page('films', '#431407', '#ffab73', `${count(s.films.length, 'película', 'películas')}. Las más vistas: ${top.map(f => f.name).join(', ')}.`, (c, images, accent) => {
                 put(c, number(s.films.length), M - 8, 230, { size: 300, weight: 900, color: accent });
                 put(c, 'películas distintas', M, 560, { size: 76, weight: 700 });
@@ -296,13 +316,13 @@
         if (s.night.times >= 3) {
             const last = s.night.latest;
             const at = last.start.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' });
-            page('night', '#0b1238', '#a9bcff', `Búho nocturno: ${number(s.night.times)} reproducciones entre las 0:00 y las 6:00, ${hours(s.night.seconds).full}.`, (c, _, accent) => {
+            page('night', '#0b1238', '#a9bcff', `Búho nocturno: ${number(s.night.times)} reproducciones entre las 0:00 y las 6:00, ${lasted(s.night.seconds)}.`, (c, _, accent) => {
                 c.fillStyle = accent;
                 c.beginPath(); c.arc(790, 470, 190, 0, 7); c.fill();
                 c.fillStyle = '#0b1238';
                 c.beginPath(); c.arc(700, 410, 180, 0, 7); c.fill();
                 put(c, 'Búho nocturno', M, 760, { size: 122, least: 90, weight: 900 });
-                put(c, `Entre las 0:00 y las 6:00 le diste a reproducir ${number(s.night.times)} veces. En total, ${hours(s.night.seconds).full}.`, M, 930, { size: 60, lines: 5, weight: 500 });
+                put(c, `Entre las 0:00 y las 6:00 le diste a reproducir ${number(s.night.times)} veces. En total, ${lasted(s.night.seconds)}.`, M, 930, { size: 60, lines: 5, weight: 500 });
                 put(c, 'Lo más tarde que empezaste algo', M, 1390, { size: 46, weight: 500, color: SOFT });
                 const end = put(c, at, M, 1450, { size: 140, weight: 900, color: accent });
                 put(c, last.name, M, end, { size: 50, least: 42, weight: 700 });
@@ -311,12 +331,12 @@
 
         if (s.labelled >= 5 && s.genres.length) {
             const top = s.genres.slice(0, 6);
-            page('genre', '#06301f', '#63e6a6', `Tu género favorito: ${top[0].name}. ${top.map(g => g.name + ', ' + hours(g.seconds).full).join('; ')}.`, (c, _, accent) => {
+            page('genre', '#06301f', '#63e6a6', `Tu género favorito: ${top[0].name}. ${top.map(g => g.name + ', ' + lasted(g.seconds)).join('; ')}.`, (c, _, accent) => {
                 put(c, 'Tu género favorito', M, 260, { size: 64, weight: 700, color: accent });
                 put(c, top[0].name, M, 350, { size: 170, least: 84, lines: 2, weight: 900 });
                 let y = 820;
                 for (const genre of top) {
-                    const time = hours(genre.seconds).full;
+                    const time = lasted(genre.seconds);
                     c.font = `600 42px ${FONT}`;
                     const room = c.measureText(time).width;
                     put(c, genre.name, M, y, { size: 48, least: 40, weight: 700, width: W - 2 * M - room - 40 });
@@ -341,11 +361,13 @@
         if (s.songs.length >= 5) {
             const top = s.songs.slice(0, 5).map(x => ({ ...x, square: true, detail: [x.artist, count(x.times, 'vez', 'veces')].filter(Boolean).join(' · ') }));
             const time = count(Math.round(s.music / 60), 'minuto', 'minutos');
-            page('music', '#3d0a22', '#ff86ad', `Tu música: ${time}, ${count(s.songs.length, 'canción', 'canciones')} y ${count(s.artists.length, 'artista', 'artistas')}. ` +
+            // Songs can come without the name of who sings them.
+            const made = [count(s.songs.length, 'canción', 'canciones'), s.artists.length && count(s.artists.length, 'artista', 'artistas')].filter(Boolean);
+            page('music', '#3d0a22', '#ff86ad', `Tu música: ${and([time, ...made])}. ` +
                 `Las que más: ${top.map(x => x.name).join(', ')}.`, (c, images, accent) => {
                 put(c, 'Tu música', M, 240, { size: 64, weight: 700, color: accent });
                 put(c, number(Math.round(s.music / 60)), M - 6, 310, { size: 250, least: 150, weight: 900 });
-                put(c, `minutos, ${count(s.songs.length, 'canción', 'canciones')} y ${count(s.artists.length, 'artista', 'artistas')}`, M, 610, { size: 54, lines: 2, weight: 500 });
+                put(c, and(['minutos', ...made]), M, 610, { size: 54, lines: 2, weight: 500 });
                 if (s.artists[0]) {
                     put(c, 'A quien más escuchaste', M, 770, { size: 42, weight: 500, color: SOFT });
                     put(c, s.artists[0].name, M, 820, { size: 84, least: 54, weight: 900, color: accent });
@@ -358,7 +380,12 @@
             const rows = places(s.ranking);
             const most = Math.max(...s.ranking.hours, .1);
             const own = s.ranking.hours[s.ranking.place - 1];
-            page('ranking', '#1d1346', '#c9adff', `Clasificación: puesto ${s.ranking.place} de ${s.ranking.hours.length}, con ${hours(own * 3600).full}.`, (c, _, accent) => {
+            // Its own hours are written as on the other screens. The server sends them rounded, and counts the year in its
+            // own time zone, so the ones of here are only used when both agree, and when they leave the list in order.
+            const figure = value => value < 10 ? Math.round(value * 10) / 10 : Math.round(value);
+            const here = s.seconds / 3600, above = s.ranking.hours[s.ranking.place - 2] ?? Infinity, below = s.ranking.hours[s.ranking.place] ?? 0;
+            const mine = Math.abs(here - own) < .06 && figure(above) >= figure(here) && figure(here) >= figure(below) ? s.seconds : own * 3600;
+            page('ranking', '#1d1346', '#c9adff', `Clasificación: puesto ${s.ranking.place} de ${s.ranking.hours.length}, con ${hours(mine).full}.`, (c, _, accent) => {
                 put(c, 'En este servidor vas', M, 260, { size: 64, weight: 700 });
                 put(c, number(s.ranking.place) + '.º', M - 8, 340, { size: 320, least: 200, weight: 900, color: accent });
                 put(c, `de ${number(s.ranking.hours.length)} personas, por horas de películas y series`, M, 700, { size: 50, lines: 2, weight: 500, color: SOFT });
@@ -369,25 +396,36 @@
                         y += 44;
                     }
                     before = row.place;
-                    const wide = W - 2 * M;
+                    const wide = W - 2 * M, bar = Math.max(14, wide * row.hours / most), top = y;
                     box(c, M, y, wide, 88, 20, 'rgba(255,255,255,.09)');
-                    box(c, M, y, Math.max(14, wide * row.hours / most), 88, 20, row.you ? accent : 'rgba(201,173,255,.3)');
+                    box(c, M, y, bar, 88, 20, row.you ? accent : 'rgba(201,173,255,.3)');
                     if (row.you) {
                         c.strokeStyle = accent;
                         c.lineWidth = 5;
-                        c.beginPath(); c.roundRect(M, y, wide, 88, 20); c.stroke();
+                        c.beginPath(); round(c, M, y, wide, 88, 20); c.stroke();
                     }
-                    const dark = row.you && wide * row.hours / most > 330;
-                    put(c, number(row.place) + '.º' + (row.you ? '  Tú' : ''), M + 28, y + 14, { size: 48, weight: row.you ? 900 : 700, color: dark ? '#1d1346' : INK, width: 400 });
-                    const late = row.you && wide * row.hours / most > wide - 40;
-                    put(c, hours(row.hours * 3600).full, W - M - 28, y + 18, { size: 42, weight: 700, align: 'right', width: 420, color: late ? '#1d1346' : INK });
+                    // The own bar is light: the words are dark over it and white beside it, wherever it ends.
+                    const write = (text, x, at, options) => {
+                        if (!row.you) return put(c, text, x, at, options);
+                        for (const over of [true, false]) {
+                            c.save();
+                            c.beginPath();
+                            if (!over) c.rect(0, top, W, 88);
+                            round(c, M, top, bar, 88, 20);
+                            c.clip(over ? 'nonzero' : 'evenodd');
+                            put(c, text, x, at, { ...options, color: over ? '#1d1346' : INK });
+                            c.restore();
+                        }
+                    };
+                    write(number(row.place) + '.º' + (row.you ? '  Tú' : ''), M + 28, y + 14, { size: 48, weight: row.you ? 900 : 700, width: 400 });
+                    write(hours(row.you ? mine : row.hours * 3600).full, W - M - 28, y + 18, { size: 42, weight: 700, align: 'right', width: 420 });
                     y += 104;
                 }
             });
         }
 
         const facts = [
-            s.seconds >= 60 && [total.full, 'de películas y series'],
+            s.seconds >= 60 && [lasted(s.seconds), 'de películas y series'],
             s.films.length && [count(s.films.length, 'película', 'películas'), s.films[0].name],
             show && [count(sum(s.shows, x => x.episodes), 'capítulo', 'capítulos'), show.name],
             s.genres.length && s.labelled >= 5 && [s.genres[0].name, 'género favorito'],
@@ -436,7 +474,7 @@
       .ai-wrapped button{font:inherit;color:#fff;background:#ffffff24;border:0;border-radius:999px;min-height:44px;min-width:44px;padding:0 18px;cursor:pointer}
       .ai-wrapped button:hover{background:#ffffff3d}
       .ai-wrapped button:focus-visible{outline:3px solid #54d6ff;outline-offset:2px}
-      .ai-wrapped .side{position:absolute;top:0;bottom:0;width:50%;border-radius:0;background:none!important;padding:0}
+      .ai-wrapped .side{position:absolute;top:0;bottom:0;width:50%;border-radius:0;background:none!important;padding:0;-webkit-tap-highlight-color:transparent}
       .ai-wrapped .side:focus-visible{outline-offset:-6px}
       .ai-wrapped .side:disabled{cursor:default}
       .ai-wrapped .back{left:0}.ai-wrapped .next{right:0}
@@ -448,11 +486,17 @@
       @keyframes ai-wrapped{from{opacity:0;transform:scale(.985)}}
       @media (prefers-reduced-motion:reduce){.ai-wrapped canvas{animation:none}}`;
 
+    // The one that is open now.
+    let current;
+
     // "url" gives the address of something in this Jellyfin, and "token" the session, which is never put in an address.
-    async function open(data, { url, token, first = false, now } = {}) {
+    // "back" gets the focus when this closes. The profile says which button it was, because it is off while this loads.
+    async function open(data, { url, token, first = false, now, back = document.activeElement } = {}) {
         const s = stats(data, now);
         const pages = screens(s, { first });
-        const back = document.activeElement;
+        // One at a time: another one would stay behind this one, where the keys do not reach.
+        current?.();
+        current = close;
         const node = document.createElement('div');
         node.className = 'ai-wrapped';
         node.tabIndex = -1;
@@ -552,6 +596,9 @@
                     catch (error) { if (error.name === 'AbortError') return; }
                 }
                 for (const file of files) {
+                    // A browser drops, without saying so, what passes ten downloads in a second.
+                    if (file !== files[0]) await new Promise(done => setTimeout(done, 150));
+                    if (closed) return;
                     const link = document.createElement('a');
                     link.href = URL.createObjectURL(file);
                     link.download = file.name;
@@ -562,14 +609,17 @@
             } finally { sharing = false; }
         }
 
-        // Only the file, without telling Jellyfin that something is playing.
+        // Only the file, without telling Jellyfin that something is playing. A browser that cannot play these files
+        // would download every one of them, so a few are enough.
         const audio = sound && new Audio();
         const stopping = new AbortController();
-        const queue = [...s.tracks];
-        let source;
+        const queue = s.tracks.slice(0, 3);
+        let source, loading = false;
         async function music() {
+            // The button is not turned off meanwhile: it would lose the focus, and the keys with it.
+            if (loading) return;
             if (!audio.paused) { audio.pause(); label(false); return; }
-            sound.disabled = true;
+            loading = true;
             try {
                 while (!source && queue.length && !closed) {
                     try {
@@ -591,13 +641,15 @@
                     }
                 }
                 if (closed) return;
-                if (!source) { sound.hidden = true; note.textContent = 'No se pudo reproducir la música.'; return; }
+                if (!source) {
+                    note.textContent = 'No se pudo reproducir la música.';
+                    sound.hidden = true;
+                    if (document.activeElement === sound || !node.contains(document.activeElement)) node.focus();
+                    return;
+                }
                 if (audio.paused) await audio.play().catch(() => {});
                 label(!audio.paused);
-            } finally {
-                sound.disabled = false;
-                if (!closed && !sound.hidden) sound.focus();
-            }
+            } finally { loading = false; }
         }
         const label = on => {
             sound.textContent = on ? 'Quitar música' : 'Poner música';
@@ -607,6 +659,7 @@
         function close() {
             if (closed) return;
             closed = true;
+            if (current === close) current = undefined;
             stopping.abort();
             if (audio) { audio.pause(); audio.removeAttribute('src'); }
             if (source) URL.revokeObjectURL(source);

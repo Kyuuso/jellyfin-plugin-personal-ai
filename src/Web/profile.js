@@ -121,6 +121,8 @@
           .personal-ai .ai-files{margin:.5em 0 1.1em}
           .personal-ai .ai-files summary{font-size:1em}
           .personal-ai .ai-files input,.personal-ai .ai-files select{max-width:100%;margin:.3em 0;font:inherit}
+          .personal-ai .ai-files input[type=checkbox]{margin-right:.65em}
+          .personal-ai .ai-year small{display:block;opacity:.85;margin-bottom:.6em}
           .personal-ai button:disabled{opacity:.55;cursor:default}
           .personal-ai .ai-saved,.personal-ai .ai-key{border-top:1px solid rgba(127,127,127,.5);margin-top:1em;padding-top:1em;overflow-wrap:anywhere}
           .personal-ai .ai-saved small{display:block;opacity:.8}
@@ -269,44 +271,57 @@
         const yearly = get('.ai-year');
         const yearlyStatus = get('.ai-year-status');
         const wrapped = (method, suffix = '', body) => request(method, suffix, body, 'Wrapped');
-        // Loaded only when it is opened.
-        const wrappedScript = () => window.PersonalAIWrapped ? Promise.resolve() : new Promise((done, fail) => {
+        // Loaded only when it is opened, and once, however many years are asked for before it arrives.
+        let arriving;
+        const wrappedScript = () => window.PersonalAIWrapped ? Promise.resolve() : (arriving ||= new Promise((done, fail) => {
             const script = document.createElement('script');
             script.src = new URL('Wrapped/wrapped.js', root).href;
-            script.onload = done;
-            script.onerror = () => { script.remove(); fail(Error('No se pudo cargar el Wrapped. Vuelve a intentarlo.')); };
+            script.onload = () => { arriving = undefined; done(); };
+            script.onerror = () => { script.remove(); arriving = undefined; fail(Error('No se pudo cargar el Wrapped. Vuelve a intentarlo.')); };
             document.head.append(script);
-        });
-        async function openWrapped(year, years, who = '') {
+        }));
+        // "opener" is off while this loads, so it has lost the focus, and gets it back when the Wrapped closes.
+        async function openWrapped(opener, year, years, who) {
             const [data] = await Promise.all([wrapped('GET', who + '/' + year), wrappedScript()]);
             if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
             await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
-                url: path => new URL('../' + path, root).href });
+                url: path => new URL('../' + path, root).href, back: opener });
         }
         // A year appears when it has ended.
         function yearButtons(parent, years, user) {
             const last = new Date().getFullYear() - 1;
             const old = years.filter(year => year < last).sort((a, b) => b - a);
-            if (years.includes(last)) button(parent, user ? 'Ver el Wrapped de ' + last : 'Ver mi Wrapped de ' + last, () => openWrapped(last, years, user), yearlyStatus)
-                .className = 'ai-approve';
+            const view = (where, text, year) => {
+                const opener = button(where, text, () => openWrapped(opener, year, years, user), yearlyStatus);
+                return opener;
+            };
+            if (years.includes(last)) view(parent, user ? 'Ver el Wrapped de ' + last : 'Ver mi Wrapped de ' + last, last).className = 'ai-approve';
             else line(parent, 'p', years.includes(last + 1) ? 'El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año.' : 'Todavía no hay nada que enseñar.');
             if (!old.length) return;
             const more = fold(parent, 'Años anteriores', 'ai-files');
-            for (const year of old) button(more, String(year), () => openWrapped(year, years, user), yearlyStatus);
+            for (const year of old) view(more, String(year), year);
         }
+        // The block is drawn again after a change, and what had the focus is no longer there.
+        const refocus = () => { if (!document.activeElement || document.activeElement === document.body) yearly.querySelector('input')?.focus(); };
         async function refreshWrapped() {
             const info = await wrapped('GET');
             const admin = t(info,'Administrator');
-            const [people, guests] = admin ? await Promise.all([wrapped('GET', '/Users'), wrapped('GET', '/Guests')]) : [[], []];
+            // Its own Wrapped does not depend on the lists of the others, which fail when the import file cannot be read.
+            const lists = admin ? await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null))) : [[], []];
+            const [people, guests] = lists.map(list => list || []);
             yearly.replaceChildren();
             const on = toggle(yearly, 'Apuntar lo que veo y escucho', t(info,'Enabled'));
             on.disabled = t(info,'RecoveryRequired');
             on.onchange = async () => {
                 on.disabled = true;
                 yearlyStatus.textContent = '';
+                let saved = true;
                 try { await wrapped('POST', '', { Enabled: on.checked }); }
-                catch (error) { yearlyStatus.textContent = error.message; }
+                catch (error) { saved = false; yearlyStatus.textContent = error.message; }
                 await refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; });
+                // Still here when the block could not be drawn again. It shows what was saved, and can be tried again.
+                if (on.isConnected) { on.disabled = false; if (!saved) on.checked = !on.checked; }
+                refocus();
             };
             line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Al desmarcarlo se conserva lo apuntado.');
             if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
@@ -317,9 +332,11 @@
                 await wrapped('DELETE');
                 await refreshWrapped();
                 yearlyStatus.textContent = 'Datos borrados.';
+                refocus();
             }, yearlyStatus);
             const others = [...people.filter(person => normalized(t(person,'Id')) !== id).map(p => ['/Users/' + t(p,'Id'), t(p,'Name'), t(p,'Years')]),
                 ...guests.map(p => ['/Guests/' + t(p,'Id'), t(p,'Name') + ' (sin cuenta)', t(p,'Years')])];
+            if (lists.includes(null)) line(yearly, 'p', 'No se pudo leer la lista de otras personas. Vuelve a intentarlo más tarde.');
             if (!others.length) return;
             const pick = choose(yearly, 'Ver el Wrapped de otra persona', [['', 'Elige a alguien'], ...others], '');
             const choices = line(yearly, 'div', '');

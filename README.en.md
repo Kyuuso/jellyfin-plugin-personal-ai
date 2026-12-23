@@ -22,7 +22,7 @@ A yearly summary of what each user watches and listens to, with screens that can
 - **Where:** in `DataPath/personal-ai/wrapped/<user id>/<year>.jsonl`, with the preferences in `settings.json`. Nothing leaves the server.
 - **When it can be seen:** each year appears once it has ended.
 - **Ranking:** video hours of those who have it on, without names. It needs at least three people. In a small group, someone could still guess whose they are.
-- **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox only stops recording. Deleting a Jellyfin account erases its data too.
+- **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox stops recording and hides the Wrapped, also from the administrator, until it is checked again. What was saved is kept. Deleting a Jellyfin account erases its data too.
 
 To import an older history, the administrator can leave `DataPath/personal-ai/wrapped/import.jsonl`, with one JSON line for each playback:
 

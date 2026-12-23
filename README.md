@@ -47,7 +47,7 @@ Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se puede
 - **Dónde:** en `DataPath/personal-ai/wrapped/<id del usuario>/<año>.jsonl`, y las preferencias en `settings.json`. Nada sale del servidor.
 - **Cuándo se ve:** el de cada año aparece cuando termina. Los anteriores están en **Años anteriores**.
 - **Clasificación:** muestra las horas de vídeo de quienes lo tienen activado, sin nombres. Con menos de tres personas no sale. En un grupo pequeño, alguien podría adivinar de quién son.
-- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer. Desmarcar la casilla solo deja de apuntar. Al eliminar una cuenta de Jellyfin también se borra lo suyo.
+- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer. Desmarcar la casilla deja de apuntar y oculta el Wrapped, también al administrador, hasta que se vuelva a marcar. Lo guardado se conserva. Al eliminar una cuenta de Jellyfin también se borra lo suyo.
 
 ### Importar un historial anterior
 

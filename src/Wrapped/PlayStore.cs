@@ -199,9 +199,12 @@ internal sealed class PlayStore(string folder)
     }
 
     // Everything of this user. The date stays, so that a newer import file does not bring it back.
-    internal void Erase(Guid owner, DateTime now)
+    // False when the import file could not be read or written now, for example while it is being copied. What the user
+    // had there never comes back, because of the date, and goes when Jellyfin starts.
+    internal bool Erase(Guid owner, DateTime now)
     {
         var account = Get(owner);
+        var clean = false;
         try
         {
             lock (account)
@@ -212,7 +215,16 @@ internal sealed class PlayStore(string folder)
                 foreach (var year in Years(owner)) SafeFile.Erase(RowsFile(owner, year));
             }
         }
-        finally { Withdraw(owner); }
+        finally
+        {
+            try
+            {
+                Withdraw(owner);
+                clean = true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return clean;
     }
 
     // The user was deleted from Jellyfin.
@@ -250,16 +262,20 @@ internal sealed class PlayStore(string folder)
             if (!File.Exists(ImportFile)) return;
             var temp = ImportFile + ".tmp";
             var removed = false;
-            using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write))
+            try
             {
-                using (var writer = new StreamWriter(file, leaveOpen: true) { NewLine = "\n" })
-                    foreach (var line in File.ReadLines(ImportFile))
-                        if (Origin(line) is not { } origin || keep(origin.User, origin.Start)) writer.WriteLine(line);
-                        else removed = true;
-                file.Flush(flushToDisk: true);
+                using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write))
+                {
+                    using (var writer = new StreamWriter(file, leaveOpen: true) { NewLine = "\n" })
+                        foreach (var line in File.ReadLines(ImportFile))
+                            if (Origin(line) is not { } origin || keep(origin.User, origin.Start)) writer.WriteLine(line);
+                            else removed = true;
+                    file.Flush(flushToDisk: true);
+                }
+                if (removed) File.Move(temp, ImportFile, overwrite: true);
             }
-            if (removed) File.Move(temp, ImportFile, overwrite: true);
-            else File.Delete(temp);
+            // Also when it stops halfway, so that half a copy never stays next to the file.
+            finally { File.Delete(temp); }
         }
     }
 

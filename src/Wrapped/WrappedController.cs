@@ -64,7 +64,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     {
         if (Caller is not { } id) return StatusCode(403);
         Tracker.Drop(id);
-        Store.Erase(id, DateTime.UtcNow);
+        if (!Store.Erase(id, DateTime.UtcNow)) logger.LogWarning("Wrapped could not take the erased rows out of the import file. They are not used, and go when Jellyfin starts");
         return NoContent();
     }
 

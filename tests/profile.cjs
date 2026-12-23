@@ -30,7 +30,7 @@ async function run() {
     let prompt;
     const last = new Date().getFullYear() - 1;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [], guests = [];
+    let people = [], guests = [], down = false;
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
@@ -139,9 +139,10 @@ async function run() {
             if (path.includes('Services')) body = {Revoked:false};
         }
         else if (path === 'POST Sync/Unlink') linked = reviewed = recognized = waiting = false;
+        else if (down && path.includes('Wrapped')) return {ok:false,status:503};
         else if (path === 'GET Wrapped') body = yearly;
         else if (path === 'GET Wrapped/Users') { assert.ok(yearly.Administrator, 'only an administrator asks for the others'); body = people; }
-        else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); body = guests; }
+        else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); if (guests === null) return {ok:false,status:500}; body = guests; }
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
         else if (path === 'GET Wrapped/Users/gone/' + last) return {ok:false,status:404};
@@ -394,16 +395,24 @@ async function run() {
     assert.ok(!block.open, 'folded at first');
     assert.match(block.textContent, /el administrador del servidor puede ver tu Wrapped/);
     assert.ok(!find('Borrar mis datos') && !block.querySelector('select'), 'nothing to erase, and no list of users');
-    const mark = async on => { const box = block.querySelector('input[type=checkbox]'); box.checked = on; box.onchange(); await tick(); };
+    const mark = async on => { const box = block.querySelector('input[type=checkbox]'); box.focus(); box.checked = on; box.onchange(); await tick(); };
     await mark(true);
     assert.ok(yearly.Enabled);
+    assert.equal(doc.activeElement, block.querySelector('input[type=checkbox]'), 'the box is drawn again, and the focus stays on it');
+    // Jellyfin does not answer: the box goes back to what was saved, and can be tried again.
+    down = true;
+    await mark(false);
+    const stuck = block.querySelector('input[type=checkbox]');
+    assert.ok(stuck.checked && !stuck.disabled && yearly.Enabled, 'a change that was not saved is not shown, and the box still works');
+    assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/);
+    down = false;
     assert.match(block.textContent, /Todavía no hay nada que enseñar/);
     yearly.Years = [last + 1];
     await reopen();
     assert.match(block.textContent, new RegExp('El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año'));
     assert.ok(!find(String(last + 1)) && !block.textContent.includes('Años anteriores'));
-    const opened = [];
-    window.PersonalAIWrapped = { open: async (data, options) => opened.push([data.Asked, options.first, options.url('Items/1'), options.token()]) };
+    const opened = [], backs = [];
+    window.PersonalAIWrapped = { open: async (data, options) => { backs.push(options.back); opened.push([data.Asked, options.first, options.url('Items/1'), options.token()]); } };
     yearly.Years = [last - 3, last - 1, last, last + 1];
     await reopen();
     await click('Ver mi Wrapped de ' + last);
@@ -411,6 +420,36 @@ async function run() {
     await click(String(last - 3));
     assert.deepEqual(opened, [['GET Wrapped/' + last, false, 'https://example.test/jellyfin/Items/1', 'mock'],
         ['GET Wrapped/' + (last - 3), true, 'https://example.test/jellyfin/Items/1', 'mock']]);
+    assert.deepEqual(backs.map(b => b?.textContent), ['Ver mi Wrapped de ' + last, String(last - 3)], 'it knows which button gets the focus back');
+    assert.ok(backs.every(b => b.isConnected && !b.disabled), 'and that button can take it');
+    // Two years asked for before the screens have arrived load them once.
+    const ready = window.PersonalAIWrapped;
+    delete window.PersonalAIWrapped;
+    const tags = () => [...doc.head.querySelectorAll('script')].filter(tag => tag.src.endsWith('/AI/Wrapped/wrapped.js'));
+    find('Ver mi Wrapped de ' + last).click();
+    find(String(last - 3)).click();
+    await tick();
+    assert.equal(tags().length, 1, 'one script, however many buttons');
+    window.PersonalAIWrapped = ready;
+    tags()[0].onload();
+    await tick();
+    assert.equal(opened.length, 4, 'and both go on when it arrives');
+    // If it does not arrive, it can be asked for again.
+    delete window.PersonalAIWrapped;
+    tags()[0].remove();
+    find('Ver mi Wrapped de ' + last).click();
+    await tick();
+    tags()[0].onerror();
+    await tick();
+    assert.match(block.querySelector('[role=status]').textContent, /No se pudo cargar el Wrapped/);
+    assert.equal(tags().length, 0);
+    find('Ver mi Wrapped de ' + last).click();
+    await tick();
+    assert.equal(tags().length, 1, 'a second try loads it again');
+    window.PersonalAIWrapped = ready;
+    tags()[0].onload();
+    await tick();
+    assert.equal(opened.length, 5);
     yearly = {...yearly, Administrator:true, Years:[last - 1]};
     people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]}];
     guests = [{Id:'g1',Name:'Ana',Years:[last]}];
@@ -429,14 +468,25 @@ async function run() {
     await choose('/Users/gone');
     await click('Ver el Wrapped de ' + last);
     assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/, 'a deleted account is only an error');
+    // An import file that cannot be read now leaves the administrator with everything else.
+    guests = null;
+    await reopen();
+    assert.ok(block.querySelector('input[type=checkbox]').checked && find('Borrar mis datos'), 'its own Wrapped does not depend on the others');
+    assert.deepEqual([...block.querySelector('select').options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new']);
+    assert.match(block.textContent, /No se pudo leer la lista de otras personas/);
+    guests = [];
+    await reopen();
+    assert.ok(!/No se pudo leer/.test(block.textContent));
     approved = false;
     await click('Borrar mis datos');
     assert.match(prompt, /no se podrá recuperar/);
     assert.ok(yearly.Years.length, 'erasing asks first');
     approved = true;
+    find('Borrar mis datos').focus();
     await click('Borrar mis datos');
     assert.match(block.textContent, /Datos borrados/);
     assert.ok(!block.querySelector('input[type=checkbox]').checked && !find('Borrar mis datos'));
+    assert.equal(doc.activeElement, block.querySelector('input[type=checkbox]'), 'the button is gone, and the focus goes to the box');
     yearly = {...yearly, RecoveryRequired:true};
     await reopen();
     assert.ok(block.querySelector('input[type=checkbox]').disabled && find('Borrar mis datos'), 'damaged preferences can be erased');

@@ -316,6 +316,20 @@ internal static class WrappedChecks
         store.Forget(other);
         check(!Directory.Exists(Path.Combine(folder, other.ToString("N"))) && !store.Enabled(other) && File.ReadAllLines(store.ImportFile) is ["not json"],
             "wrapped: deleting the account leaves nothing");
+
+        // An import file that cannot be read now, for example while it is being copied.
+        var busy = Guid.NewGuid();
+        store.Enable(busy, true, now.AddYears(-1));
+        store.Add(busy, Row("old", now.AddDays(-1)), false);
+        File.WriteAllLines(store.ImportFile, [Line(busy, "2024-01-01T00:00:00Z"), "not json"]);
+        bool clean;
+        using (new FileStream(store.ImportFile, FileMode.Open, FileAccess.Read, FileShare.None))
+            clean = store.Erase(busy, clock.Now.UtcDateTime);
+        check(!clean && store.Years(busy).Length == 0 && store.Settings(busy) is { Enabled: false, ErasedAt: not null }
+            && File.ReadAllLines(store.ImportFile).Length == 2 && !File.Exists(store.ImportFile + ".tmp"),
+            "wrapped: an import file that cannot be read does not stop the erasure, and leaves nothing behind");
+        store.Tidy([busy]);
+        check(File.ReadAllLines(store.ImportFile) is ["not json"], "wrapped: what stayed in the import file goes when Jellyfin starts");
     }
 
     private static PlayTitle Title(string type, string name, int? year = null, Dictionary<string, string>? ids = null, Guid? series = null,
