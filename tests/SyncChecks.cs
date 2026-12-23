@@ -551,6 +551,15 @@ internal static class SyncChecks
             "a decision made on another server still closes the conflict");
         var item = new CompatItem(Guid.NewGuid(), movie, 0, false, DateTimeOffset.UnixEpoch);
         var plain = new CompatAccount { Mode = "Merge", Rules = new() };
+        // The user chose an old position here. A connection for new activity does not take it, nor what it replaced.
+        var (decider, played) = (Guid.NewGuid(), ProgressPoint.New(Guid.NewGuid(), 2, movie, 12000000000, false, DateTimeOffset.UtcNow, []));
+        var before = ProgressPoint.New(decider, 1, movie, 30000000000, false, DateTimeOffset.UtcNow.AddDays(-9), [], historical: true);
+        var picked = ProgressPoint.Decide(decider, 2, before, [before, played]);
+        var recent = new CompatAccount { Mode = "Future", Since = DateTimeOffset.UtcNow.AddHours(-1) };
+        var blank = new CompatItem(Guid.NewGuid(), movie, 0, false, DateTimeOffset.UnixEpoch);
+        check(picked.Historical && CompatHub.SelectWrites(recent, [blank], new([decider, played.Origin], [played], [])).Jobs.Single().Item2 == played
+            && CompatHub.SelectWrites(recent, [blank], new([decider, played.Origin], [picked, played], [])).Jobs.Count == 0,
+            "a position that the user rejected is not written on a plain Jellyfin");
         check(CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), []).Jobs.Count == 1 &&
             CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), account.Conflicts) is { Jobs.Count: 0, Conflicts: 1 },
             "a title waiting for a decision is not written on a plain Jellyfin");

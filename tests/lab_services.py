@@ -204,7 +204,7 @@ def setup(site):
     assert api('/System/Info/Public')['ServerName']==name
     admin=api('/Users/AuthenticateByName','POST',{'Username':'LabAdmin','Pw':pw},auth=f['client'])['AccessToken']
     if site != 'd': assert api('/AI/Sync',token=admin)['Enabled']
-    assert any(p['Name']=='Jellyfin Personal Sync & AI' and p['Id'].replace('-','')=='a4198b25662f4296871be40e1fb166a1' for p in api('/Plugins',token=admin)) == (site != 'd')
+    assert any(p['Name']=='Personal AI' and p['Id'].replace('-','')=='a4198b25662f4296871be40e1fb166a1' for p in api('/Plugins',token=admin)) == (site != 'd')
     for user in ['Test'+site]+(['Otherb'] if site=='b' else []):
         if user not in [u['Name'] for u in api('/Users',token=admin)]:
             api('/Users/New','POST',{'Name':user,'Password':pw},admin)

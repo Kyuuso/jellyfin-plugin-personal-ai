@@ -21,7 +21,8 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
 {
     internal static readonly Guid PluginId = Guid.Parse("a4198b25-662f-4296-871b-e40e1fb166a1");
     public override Guid Id => PluginId;
-    public override string Name => "Jellyfin Personal Sync & AI";
+    // Jellyfin writes it over the catalog name once loaded, and removes the previous version by that name. Keep both the same.
+    public override string Name => "Personal AI";
     public override string Description => "Sincronización entre cuentas, claves por agente e importaciones con revisión personal.";
 }
 

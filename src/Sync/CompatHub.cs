@@ -297,7 +297,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         var groups = new Dictionary<Guid, List<ProgressPoint>>();
         var byId = items.ToDictionary(i => i.Id);
         int conflicts = 0, missing = 0, ambiguous = 0;
-        foreach (var p in frame.Points.Where(p => p.ClearedCategory == 0 && p.Origin != c.Node && (c.Mode == "Merge" || p.AllowedAfter(c.Since))))
+        // What an event that this connection does not take has replaced must not be written either.
+        foreach (var p in frame.Only(p => c.Mode == "Merge" || p.AllowedAfter(c.Since)).Points.Where(p => p.ClearedCategory == 0 && p.Origin != c.Node))
         {
             var candidates = p.Media.Keys().SelectMany(k => index[k]).DistinctBy(i => i.Id).ToArray();
             var matches = candidates.Where(i => i.Media.Compatible(p.Media)).ToArray();
