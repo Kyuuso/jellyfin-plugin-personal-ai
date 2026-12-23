@@ -228,6 +228,7 @@ try
     LoadChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);
+    WrappedChecks.Run(Check);
     Console.WriteLine($"{count} checks passed");
 }
 finally

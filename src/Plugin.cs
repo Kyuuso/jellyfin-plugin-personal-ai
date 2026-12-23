@@ -4,6 +4,7 @@ using System.Text.Json;
 using MediaBrowser.Common.Configuration;
 using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.PersonalAI.Sync;
+using Jellyfin.Plugin.PersonalAI.Wrapped;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
@@ -49,13 +50,17 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton<CompatHub>();
         services.AddSingleton<SyncEngine>();
         services.AddHostedService(provider => provider.GetRequiredService<SyncEngine>());
+        services.AddSingleton(provider => new PlayStore(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "wrapped")));
+        services.AddSingleton(provider => new PlayTracker(provider.GetRequiredService<PlayStore>(), TimeProvider.System));
+        services.AddHostedService<PlayRecorder>();
         services.AddHostedService<ProfileLink>();
         services.AddScoped<IEventConsumer<UserDeletedEventArgs>, DeletedUser>();
     }
 }
 
 // Without this, the history and the tokens of a deleted user stay on disk, and nobody can withdraw them.
-internal sealed class DeletedUser(SyncEngine engine, AccessStore keys, ImportStore imports, SeerrHub requests)
+internal sealed class DeletedUser(SyncEngine engine, AccessStore keys, ImportStore imports, SeerrHub requests, PlayStore plays, PlayTracker tracker)
     : IEventConsumer<UserDeletedEventArgs>
 {
     public async Task OnEvent(UserDeletedEventArgs eventArgs)
@@ -64,6 +69,7 @@ internal sealed class DeletedUser(SyncEngine engine, AccessStore keys, ImportSto
         // A step that fails, for example with a full disk, must not leave the rest behind. Jellyfin logs the error.
         await Task.WhenAll(engine.Forget(eventArgs.Argument), requests.Erase(owner),
             Task.Run(() => imports.Erase(owner)),
+            Task.Run(() => { tracker.Drop(owner); plays.Forget(owner); }),
             Task.Run(() => { foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id); }));
     }
 }
