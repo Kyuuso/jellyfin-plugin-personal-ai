@@ -47,6 +47,7 @@ internal static class WrappedChecks
             Matching(check);
             Lines(check);
             Importing(check, Path.Combine(root, "d"));
+            Years(check, Path.Combine(root, "e"));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -433,5 +434,42 @@ internal static class WrappedChecks
         Leave([.. Enumerable.Range(0, 5000).Select(i => Line(many, "m" + i, "2025-05-01T00:00:00Z"))]);
         var before = reads;
         check(import.Run().Imported == 5000 && Ids(many).Length == 5000 && reads == before + 1, "wrapped: a long history is read in parts, and the library once");
+    }
+
+    private static void Years(Action<bool, string> check, string folder)
+    {
+        var store = new PlayStore(folder);
+        var madrid = TimeZoneInfo.FindSystemTimeZoneById("Europe/Madrid");
+        var people = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+        var (user, second, third, off, unknown) = (people[0], people[1], people[2], people[3], people[4]);
+        DateTime At(string time) => DateTime.Parse(time, null, System.Globalization.DateTimeStyles.AdjustToUniversal);
+        void Add(Guid id, string time, int seconds, string type = "Movie") =>
+            store.Add(id, Row(Guid.NewGuid().ToString("N"), At(time)) with { Seconds = seconds, Type = type }, false);
+        foreach (var id in people) store.Enable(id, true, At("2027-02-01T00:00:00Z"));
+        Add(user, "2025-12-30T22:00:00Z", 100);
+        Add(user, "2025-12-31T23:30:00Z", 3600);
+        Add(user, "2026-07-01T00:00:00Z", 7200, "Episode");
+        Add(user, "2026-07-02T00:00:00Z", 90000, "Audio");
+        Add(user, "2026-12-31T23:30:00Z", 36000);
+        Add(user, "2027-01-02T00:00:00Z", 100);
+        check(PlayYears.Rows(store, user, 2026).Select(r => r.Seconds).SequenceEqual([3600, 7200, 90000, 36000]), "wrapped: a year goes with a day more on each side");
+        check(PlayYears.With(store, user, madrid).SequenceEqual([2025, 2026, 2027]) && PlayYears.With(store, second, madrid).Length == 0, "wrapped: only the years with something");
+
+        store.Add(user, Row("begun", At("2026-11-01T00:00:00Z")) with { Title = "Empezada", Item = "f1", Seconds = 0 }, false);
+        foreach (var (id, title, item, done) in new[] { ("done", "Otra", "f1", true), ("again", "empezada", null, true), ("half", "Empezada", "f1", false), ("no", "Distinta", "f2", true) })
+            store.Add(user, Row(id, At("2027-01-20T00:00:00Z")) with { Title = title, Item = item, Finished = done }, false);
+        check(PlayYears.Later(store, user, 2026, PlayYears.Rows(store, user, 2026)).Select(r => r.Id).SequenceEqual(["done", "again"]),
+            "wrapped: what was finished after the year goes apart, only for what began in it");
+
+        Add(second, "2026-03-01T00:00:00Z", 20000);
+        Add(off, "2026-03-01T00:00:00Z", 99999);
+        store.Enable(off, false, At("2027-02-01T00:00:00Z"));
+        check(PlayYears.Ranking(store, user, [user, second, off], 2026, madrid) == null, "wrapped: no ranking with two people");
+        Add(third, "2026-03-01T00:00:00Z", 1800);
+        var ranking = PlayYears.Ranking(store, user, [user, second, third, off], 2026, madrid)!;
+        check(ranking.Hours.SequenceEqual([5.6, 3, 0.5]) && ranking.Place == 2, "wrapped: the ranking counts video hours, of the local year, of who has it on");
+        check(JsonSerializer.Serialize(ranking) == """{"Hours":[5.6,3,0.5],"Place":2}""", "wrapped: the ranking says nothing about the others");
+        check(PlayYears.Ranking(store, third, [user, second, third, unknown], 2024, madrid) is { Place: 1, Hours: [0, 0, 0, 0] }, "wrapped: a tie");
+        check(PlayYears.Ranking(store, off, people, 2026, madrid) == null, "wrapped: who does not take part does not see it");
     }
 }

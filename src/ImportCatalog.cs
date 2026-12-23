@@ -14,13 +14,13 @@ internal sealed record MatchResult(int Index, string Status, string? Id = null, 
 internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager data,
     IDbContextFactory<JellyfinDbContext> database, User user)
 {
-    internal Dictionary<Guid, BaseItem> Visible(Guid[] ids)
+    internal Dictionary<Guid, BaseItem> Visible(Guid[] ids, BaseItemKind[]? kinds = null)
     {
         if (ids.Length == 0) return [];
         var query = new InternalItemsQuery(user)
         {
             Recursive = true, IsVirtualItem = false, CollapseBoxSetItems = false, EnableTotalRecordCount = false,
-            IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
+            IncludeItemTypes = kinds ?? [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
         };
         // As in the ratings feed, scope to this account before adding explicit IDs.
         library.ConfigureUserAccess(query, user);
