@@ -31,6 +31,8 @@ async function run() {
     const last = new Date().getFullYear() - 1;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
     let people = [], guests = [], down = false;
+    let full = false, removed = false, hold, keys = [], listed = false;
+    let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
@@ -46,8 +48,11 @@ async function run() {
         assert.equal(opts.headers.Authorization, 'MediaBrowser Token="mock"');
         const path = opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', '');
         let body;
-        if (path === 'GET Keys') body = [];
+        if (path === 'GET Keys') body = keys;
+        else if (path.startsWith('DELETE Keys/') && revokeFail) return {ok:false,status:404};
+        else if (path.startsWith('DELETE Keys/')) keys = keys.filter(key => !path.endsWith('/' + key.Id));
         else if (withdrawn && ['GET Imports','GET Requests'].includes(path)) return {ok:false,status:403};
+        else if (['GET Requests/Quota', 'GET Requests'].includes(path) && (path.endsWith('Quota') ? quotaFail : requestsFail)) return {ok:false,status:500};
         else if (path === 'GET Requests/Quota') body = { Movie: { Limit: 5, Remaining: 2, Days: 7 }, Tv: { Limit: 0 } };
         else if (path === 'GET Requests') body = { Enabled: seerr, Items: seerr ? [
             { ...batch, Status: ticket, Media: { Type: 'Series', Tmdb: 12, Title: '<img src=x>', Year: 2011, Seasons: [2] } }
@@ -67,7 +72,8 @@ async function run() {
         else if (path === 'POST Requests/123/Reject') ticket = 'Rejected';
         else if (path === 'POST Keys') {
             issued = JSON.parse(opts.body);
-            body = { Key: 'fixture' };
+            body = { Id: 'new-key', Key: 'fixture' };
+            if (listed) keys = [...keys, { Id: 'new-key', Name: issued.Name, Created: new Date().toISOString(), Permissions: issued.Permissions }];
         } else if (path === 'GET Imports') {
             if (importsFail) return { ok: false, status: 500, text: async () => '', json: async () => ({}) };
             body = [{ ...batch, Status: status }];
@@ -95,6 +101,7 @@ async function run() {
             assert.deepEqual(JSON.parse(opts.body), { Item:'movie', Choice:'00000000-0000-0000-0000-000000000000', Version:'snapshot' });
             keepLocal = false;
         }
+        else if (path === 'POST Sync/Jellyfin/Start' && hold) { await hold; return {ok:false,status:409}; }
         else if (path === 'POST Sync/Jellyfin/Start') {
             assert.deepEqual(JSON.parse(opts.body), {Server:'D',Mode:'Future'});
             body = {Code:'456789'};
@@ -116,10 +123,13 @@ async function run() {
             body = {Url:'https://myanimelist.net/v1/oauth2/authorize?state=fixture'};
         } else if (path === 'POST Sync/Services/Connect') options = JSON.parse(opts.body);
         else if (path === 'POST Sync/Services/Settings') options = JSON.parse(opts.body);
+        else if (path === 'DELETE Imports/123') removed = true;
         else if (path === 'POST Letterboxd/Import') {
+            if (full) return {ok:false,status:429};
             csv = JSON.parse(opts.body);
             body = { Matched: 1, Skipped: 1, Ambiguous: 1 };
         }
+        else if (path === 'POST Sync/Preview' && mismatch) return {ok:false,status:409};
         else if (path === 'POST Sync/Preview') { waiting = true; body = {Id:'456',AwaitingApproval:true}; }
         else if (path === 'POST Sync/Approve') recognized = true;
         else if (path === 'POST Sync/Review' && recognized) {
@@ -370,7 +380,7 @@ async function run() {
     assert.equal(options.Session,'trakt-1');
     assert.equal(options.Mask, 0);
     assert.equal(options.IncludeLinked, false);
-    assert.ok(!panel.textContent.includes('Usar AniList de B'));
+    assert.ok(panel.textContent.includes('Trakt') && !find('Guardar AniList'), 'the service that was saved is still there, and the one that is not connected has nothing to save');
     await click('Desvincular');
     assert.ok(!linked);
     assert.equal(panel.querySelector('img'), null);
@@ -490,6 +500,97 @@ async function run() {
     yearly = {...yearly, RecoveryRequired:true};
     await reopen();
     assert.ok(block.querySelector('input[type=checkbox]').disabled && find('Borrar mis datos'), 'damaged preferences can be erased');
+
+    // The rest of the block, after errors and answers that come late.
+    yearly = {...yearly, RecoveryRequired:false};
+    seerr = true; ticket = 'Pending'; quotaFull = false; elsewhere = true; importsFail = false; status = 'Pending'; approved = true;
+    await reopen();
+    // The quota can be looked at without losing the offer to ask anyway.
+    await click('Enviar a Seerr');
+    assert.ok(find('Pedir igualmente'));
+    await click('Consultar cuota');
+    assert.ok(find('Pedir igualmente'), 'looking at the quota keeps the offer');
+    assert.match(panel.querySelector('.ai-quota-info').textContent, /Películas/);
+    quotaFail = true;
+    await click('Consultar cuota');
+    quotaFail = false;
+    assert.ok(find('Pedir igualmente') && /Comprueba la conexión/.test(panel.querySelector('.ai-quota-info').textContent),
+        'a quota that cannot be read says so beside the offer, not in its place');
+    // A list that is read again without error takes the old error away.
+    requestsFail = true;
+    await click('Actualizar peticiones');
+    assert.match(panel.querySelector('[role=alert]').textContent, /Comprueba la conexión/);
+    requestsFail = false;
+    await click('Actualizar peticiones');
+    assert.equal(panel.querySelector('[role=alert]').textContent, '');
+    importsFail = true;
+    panel.querySelector('.ai-reload').click(); await tick();
+    assert.match(panel.querySelector('[role=alert]').textContent, /No se pudo completar/);
+    importsFail = false;
+    panel.querySelector('.ai-reload').click(); await tick();
+    assert.equal(panel.querySelector('[role=alert]').textContent, '');
+    // A proposal that another tab applied meanwhile is not erased as if it were still pending.
+    assert.ok(find('Rechazar'));
+    status = 'Applied';
+    await click('Rechazar');
+    assert.ok(!removed, 'what was applied elsewhere is not erased');
+    assert.match(panel.querySelector('.ai-feedback').textContent, /ha cambiado/);
+    assert.ok(find('Borrar registro') && !find('Rechazar'), 'and the list shows it as it is now');
+    await click('Borrar registro');
+    assert.ok(removed);
+    // Ten pending imports are the limit, and the message says so.
+    panel.querySelector('.letterboxd-page').value = 1;
+    panel.querySelector('.letterboxd-kind').value = 'ratings';
+    full = true;
+    file.text = async () => 'imdbID,Rating\ntt0133093,5\n';
+    await click('Preparar CSV');
+    assert.match(panel.querySelector('.letterboxd-status').textContent, /importaciones pendientes/);
+    full = false;
+    // A page without valid rows still says that there are more.
+    file.text = async () => 'Name,Year,Rating\n' + 'Film,2001,\n'.repeat(200) + 'Good,2001,4\n';
+    await click('Preparar CSV');
+    assert.equal(panel.querySelector('.letterboxd-status').textContent, 'No hay filas válidas en esta página. Continúa con la página 2.');
+    // An answer that arrives after the panel was drawn again still shows its error, and says what it is about.
+    let release;
+    hold = new Promise(done => { release = done; });
+    find('Conectar con D').click();
+    await tick();
+    await click('Actualizar conexiones');
+    release();
+    await tick(); await tick();
+    hold = undefined;
+    assert.match(panel.querySelector('[role=alert]').textContent, /otro Jellyfin/);
+    assert.equal(panel.querySelector('.sync-code').maxLength, 64, 'a code pasted with a space before it still fits');
+    // An invitation redeemed with another scope than the one it was made with says what to look at.
+    mismatch = true;
+    panel.querySelector('.sync-code').value = 'x'.repeat(43);
+    await click('Canjear invitación');
+    mismatch = false;
+    assert.match(panel.querySelector('.sync-panel').textContent, /alcance distinto del que se eligió al crearlo/);
+    // A new key to take the place of an old one: revoking the old one leaves the new one on the screen.
+    keys = [{ Id: 'old-key', Name: 'Vieja', Created: new Date().toISOString(), Permissions: { History: true } }];
+    listed = true;
+    await reopen();
+    form.elements.agent.value = 'Nueva';
+    form.elements.History.checked = true;
+    form.requestSubmit();
+    await tick();
+    const shown = panel.querySelector('.ai-key textarea');
+    assert.match(shown.value, /X-AI-Key: fixture/);
+    await click('Revocar');
+    assert.deepEqual(keys.map(key => key.Id), ['new-key']);
+    assert.match(shown.value, /X-AI-Key: fixture/, 'the key that was just made is still there to be copied');
+    await click('Revocar');
+    assert.ok(keys.length === 0 && shown.value === '' && panel.querySelector('.ai-key').hidden, 'and it goes when it is the one revoked');
+    // A key that another tab had already revoked leaves the list, with the error.
+    keys = [{ Id: 'gone-key', Name: 'Otra', Created: new Date().toISOString(), Permissions: { History: true } }];
+    await reopen();
+    assert.ok(find('Revocar'));
+    keys = [];
+    revokeFail = true;
+    await click('Revocar');
+    revokeFail = false;
+    assert.ok(!find('Revocar') && /No se pudo completar/.test(panel.querySelector('[role=alert]').textContent), 'the list is read again after a revocation that fails');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

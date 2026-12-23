@@ -37,7 +37,7 @@ internal static class ProviderChecks
         var ep = new MediaKey("Episode", new(), new() { ["AniList"] = "321" }, 1, 3, 12000000000, "");
         check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Confirmed", "AniList progress");
         check(await api.Send(2, tok, played with { Media = ep with { Season = 2 } }, false, ct) == "Skipped", "ambiguous season");
-        check(await api.Send(2, tok, played with { Media = ep with { Episode = 7 } }, false, ct) == "Skipped", "no gap filling");
+        check(await api.Send(2, tok, played with { Media = ep with { Episode = 7 } }, false, ct) == "Gap", "no gap filling");
         check(fake.Body.Contains("CURRENT"), "a planned series moves to the ones being watched");
         fake.Status = "PLANNING";
         fake.Episodes = 3;
@@ -49,7 +49,7 @@ internal static class ProviderChecks
         check(await api.Send(2, tok, played with { Media = ep with { Last = 4 } }, false, ct) == "Confirmed", "AniList receives the last episode of a file");
         check(await api.Send(2, tok, played with { Media = ep with { Episode = 2, Last = 4 } }, false, ct) == "Confirmed",
             "a file that starts at a known episode still advances");
-        check(await api.Send(2, tok, played with { Media = ep with { Episode = 4, Last = 5 } }, false, ct) == "Skipped", "no gap before a file with two episodes");
+        check(await api.Send(2, tok, played with { Media = ep with { Episode = 4, Last = 5 } }, false, ct) == "Gap", "no gap before a file with two episodes");
         fake.Saved = 3;
         fake.RejectNext = true;
         check(await api.Send(2, tok, played with { Media = ep }, false, ct) == "Retry", "AniList read failure before writing");
@@ -155,6 +155,8 @@ internal static class ProviderChecks
             var store = new SyncStore(root.FullName);
             using var hub = new ProviderHub(store, client, vault) { TraktPause = TimeSpan.FromMilliseconds(120) };
             await CheckMissing(check, store, hub, fake, tok, ct);
+            await CheckGap(check, store, hub, fake, tok, ct);
+            await CheckRenewal(check, store, hub, fake, vault, tok, ct);
             await CheckOutage(check, store, hub, fake, vault, tok, ct);
             await CheckQueue(check, store, hub, fake, tok, ct);
             await CheckHeads(check, store, hub, fake, tok, movie, ct);
@@ -295,11 +297,143 @@ internal static class ProviderChecks
         }
     }
 
+    // AniList only takes the next episode. One that was sent too soon is sent again when the one before it has gone.
+    private static async Task CheckGap(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake,
+        ProviderToken token, CancellationToken ct)
+    {
+        var owner = Guid.NewGuid();
+        await hub.Connect(owner, 2, token, ct);
+        hub.Configure(owner, 2, store.Read(owner, a => a.Providers.Single().Authorization), 4, false, 15, []);
+        var account = store.Read(owner, a => a);
+        var (sequence, seen) = (0, new Dictionary<int, ProgressPoint>());
+        void Watch(params int[] numbers)
+        {
+            foreach (var number in numbers)
+                seen[number] = ProgressPoint.New(account.Node, ++sequence,
+                    new("Episode", new(), new() { ["AniList"] = "321" }, 1, number, 14400000000, ""), 0, true, DateTimeOffset.UtcNow, []);
+        }
+        async Task Cycle()
+        {
+            store.Update(owner, a => { var p = a.Providers.Single(); p.RetryAfter = p.Next = default; return true; });
+            await hub.Dispatch(owner, new([account.Node], [.. seen.Values], []), account.PolicyRevision, false, (_, f) => f, ct);
+        }
+        string State(int number) => store.Read(owner, a => a.Providers.Single().Deliveries.GetValueOrDefault(seen[number].Id)?.State) ?? "-";
+        bool All(string state, params int[] numbers) => numbers.All(n => State(n) == state);
+        (fake.Listed, fake.Reads) = (0, 0);
+        try
+        {
+            Watch(1, 2, 3);
+            await Cycle();
+            // The fifth is finished before the fourth, which stayed a few minutes short.
+            Watch(5);
+            await Cycle();
+            check(fake.Listed == 3 && State(5) == "Gap" && JsonSerializer.Serialize(hub.Status(store.Read(owner, a => a))).Contains("\"Skipped\":1"),
+                "an episode sent before the one that comes first is left out, and counted");
+            var reads = fake.Reads;
+            await Cycle();
+            check(fake.Reads == reads, "and the service is not asked about it again while nothing changes");
+            Watch(6);
+            await Cycle();
+            check(State(6) == "Gap" && fake.Reads == reads + 1, "a later one is asked about once");
+            check(ProviderFlow.Mark(store.Read(owner, a => a), new([account.Node], [seen[5] with { Services = 2 }], []), (_, f) => f, _ => true)
+                .Points.Single().Handled == 0, "what waits is not passed to the other servers as dealt with");
+            // The one that was missing fails once. The ones that waited go behind it, not a whole interval later.
+            Watch(4);
+            fake.RejectNext = true;
+            await Cycle();
+            check(fake.Listed == 3 && State(4) == "Retry" && All("Gap", 5, 6), "while the missing one cannot be sent, the others wait");
+            store.Update(owner, a =>
+            {
+                var p = a.Providers.Single();
+                p.Deliveries[seen[4].Id] = p.Deliveries[seen[4].Id] with { At = DateTimeOffset.UtcNow.AddMinutes(-16) };
+                return true;
+            });
+            await Cycle();
+            check(fake.Listed == 6 && All("Confirmed", 4, 5, 6), "once the missing one goes, the ones that waited go after it in the same cycle");
+            // A real jump still waits, and an earlier one that jumps too stops the series for that cycle.
+            Watch(12);
+            await Cycle();
+            reads = fake.Reads;
+            await Cycle();
+            check(State(12) == "Gap" && fake.Reads == reads, "a real jump waits, without asking again");
+            Watch(10);
+            await Cycle();
+            check(All("Gap", 10, 12) && fake.Reads == reads + 1, "an earlier one that also jumps is asked about, and the later one is not");
+            // More of them than fit in one cycle.
+            foreach (var number in new[] { 8, 9, 11 })
+            {
+                Watch(number);
+                await Cycle();
+            }
+            check(fake.Listed == 6 && All("Gap", 8, 9, 10, 11, 12), "each one waits for its turn");
+            Watch(7);
+            await Cycle();
+            check(fake.Listed == 11 && All("Confirmed", 7, 8, 9, 10, 11) && State(12) == "Gap", "five go in one cycle");
+            await Cycle();
+            check(fake.Listed == 12 && State(12) == "Confirmed", "and the one that did not fit goes in the next one");
+        }
+        finally { fake.Listed = null; }
+    }
+
+    // A token is renewed while the one that renews it is still good, also with nothing to send.
+    private static async Task CheckRenewal(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake, ProviderVault vault,
+        ProviderToken token, CancellationToken ct)
+    {
+        var owner = Guid.NewGuid();
+        await hub.Connect(owner, 1, token, ct);
+        var session = store.Read(owner, a => a.Providers.Single().Authorization);
+        var node = store.Read(owner, a => a.Node);
+        async Task<int> Idle(ProviderToken held)
+        {
+            store.Update(owner, a =>
+            {
+                var p = a.Providers.Single();
+                p.Encrypted = vault.Lock(owner, 1, held);
+                p.RetryAfter = p.Next = default;
+                p.Error = null;
+                return true;
+            });
+            var before = fake.Renewals;
+            for (var i = 0; i < 2; i++)
+                await hub.Dispatch(owner, new([node], [], []), store.Read(owner, a => a.PolicyRevision), false, (_, f) => f, ct);
+            return fake.Renewals - before;
+        }
+        var now = DateTimeOffset.UtcNow;
+        check(await Idle(token with { Expires = now.AddDays(7), Issued = now }) == 0, "a token of today is left alone");
+        check(await Idle(token with { Expires = now.AddDays(5), Issued = now.AddDays(-2) }) == 0, "and one that has not lived half of its time");
+        check(await Idle(token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) }) == 1,
+            "past the half it is renewed with nothing to send, and with nothing chosen to send, and only once");
+        check(vault.Unlock(owner, 1, store.Read(owner, a => a.Providers.Single().Encrypted)).Issued > now.AddMinutes(-1),
+            "the new one says when it was issued");
+        check(await Idle(token with { Expires = now.AddMinutes(-1), Issued = now.AddHours(-2) }) == 1, "one that has expired is renewed too");
+        check(await Idle(token with { Expires = now.AddMinutes(-1) }) == 1 && await Idle(token with { Expires = now.AddDays(20) }) == 0,
+            "one saved without its date is renewed only when it expires");
+        hub.Configure(owner, 1, session, 1, false, 0, []);
+        check(await Idle(token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) }) == 1, "also when it only sends by hand");
+        fake.BadRequest = """{"error":"invalid_grant"}""";
+        await Idle(token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) });
+        check(store.Read(owner, a => a.Providers.Single().Error) == "Vuelve a autorizar la cuenta.", "a renewal that is refused says what to do");
+        fake.Fail = new HttpRequestException(HttpRequestError.ConnectionError);
+        await Idle(token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) });
+        var after = store.Read(owner, a => a.Providers.Single());
+        check(after.Error == "No se pudo renovar la autorización. Se reintentará en 15 minutos." && after.RetryAfter > now,
+            "one that could not be asked for says so, and not that a delivery failed");
+        store.Update(owner, a => { var p = a.Providers.Single(); p.RetryAfter = p.Next = default; return true; });
+        var renewed = fake.Renewals;
+        await hub.Dispatch(owner, new([node], [], []), store.Read(owner, a => a.PolicyRevision), false, (_, f) => f, ct);
+        check(fake.Renewals == renewed + 1 && store.Read(owner, a => a.Providers.Single().Error) == null, "and the notice goes when it is renewed");
+        await hub.Remove(owner, 1, session);
+    }
+
     // The service hands over a token only once, so it is either saved or revoked.
     private static async Task CheckSignIn(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake)
     {
-        var owners = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var owners = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
         foreach (var each in owners) await hub.Start(each, default);
+        // A second tab gets the code that the first one shows, so that either of them can finish.
+        var codes = fake.Codes;
+        check(JsonSerializer.Serialize(await hub.Start(owners[0], default)) == JsonSerializer.Serialize(await hub.Start(owners[0], default))
+            && fake.Codes == codes, "asking for a code twice gives the same one");
         await Task.Delay(TimeSpan.FromSeconds(5.1));
         using var closed = new CancellationTokenSource();
         fake.OnRequest = closed.Cancel;
@@ -314,6 +448,14 @@ internal static class ProviderChecks
         fake.Unnamed = false;
         check(failed && fake.Revoked == revoked + 1 && store.Read(owners[1], a => a.Providers.Count) == 0,
             "an authorization that cannot be saved is revoked");
+        // The user said no in the service. Its code is over, and asking again must bring another one.
+        var refused = false;
+        fake.Refused = true;
+        try { await hub.Poll(owners[2], default); } catch (HttpRequestException) { refused = true; }
+        fake.Refused = false;
+        var issued = fake.Codes;
+        await hub.Start(owners[2], default);
+        check(refused && fake.Codes == issued + 1, "a code that the service refused is not given again");
     }
 
     private static async Task CheckRemoval(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake, ProviderVault vault,
@@ -667,12 +809,15 @@ internal static class ProviderChecks
             movie with { Ids = new() { ["Tmdb"] = (910 + n).ToString() } }, latest.Position, false, latest.At, [])).ToArray();
         Task Poll() => hub.Dispatch(owner, frame with { Points = backlog }, account.PolicyRevision, false, (_, f) => f, ct);
         before = fake.Progress.Count;
+        fake.Slow = 150;
         await Poll();
         await Poll();
+        fake.Slow = 0;
         check(fake.Progress.Count == before + 6 && store.Read(owner, s => s.Providers.Single().Next) > DateTimeOffset.UtcNow.AddHours(23),
             "a daily schedule drains its backlog before waiting for the next day");
-        var gaps = fake.Sent.Take(5).Zip(fake.Sent.Skip(1).Take(4), (x, y) => System.Diagnostics.Stopwatch.GetElapsedTime(x, y).TotalMilliseconds).ToArray();
-        check(gaps.Length == 4 && gaps.All(g => g >= 100), "Trakt writes in one batch respect the one per second limit");
+        var gaps = fake.Sent.Zip(fake.Sent.Skip(1), (x, y) => System.Diagnostics.Stopwatch.GetElapsedTime(x, y).TotalMilliseconds).ToArray();
+        check(gaps.Length == 5 && gaps.All(g => g >= 240),
+            "Trakt writes respect the one per second limit, counted from its answer, also from one cycle to the next: " + string.Join(' ', gaps.Select(g => (int)g)));
 
         fake.DenyNext = true;
         await Dispatch(ProgressPoint.New(a, 300, movie with { Ids = new() { ["Tmdb"] = "920" } }, latest.Position, false, latest.At, []));
@@ -688,7 +833,10 @@ internal static class ProviderChecks
         public bool RejectNext;
         public bool DenyNext;
         public HttpStatusCode Missing = HttpStatusCode.NotFound;
-        public int Saved = 3, Episodes = 12, Renewals;
+        public int Saved = 3, Episodes = 12, Renewals, Reads, Codes, Slow;
+        public bool Refused;
+        // When set, AniList remembers the progress that it is given.
+        public int? Listed;
         public string Status = "CURRENT", Body = "";
         public readonly List<long> Sent = [];
         public Action? OnWrite;
@@ -715,13 +863,19 @@ internal static class ProviderChecks
             if (RejectNext) { RejectNext = false; return new HttpResponseMessage(HttpStatusCode.TooManyRequests); }
             var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
             if (body.Contains("404404")) return new HttpResponseMessage(Missing);
-            if (uri.Host == "api.trakt.tv" && req.Method == HttpMethod.Post) Sent.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+            if (uri.Host == "api.trakt.tv" && req.Method == HttpMethod.Post)
+            {
+                Sent.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+                if (Slow > 0) await Task.Delay(Slow, ct);
+            }
+            if (Refused && uri.AbsolutePath == "/oauth/device/token") return new HttpResponseMessage((HttpStatusCode)418);
             if (uri.Scheme != "https") throw new Exception("non-TLS provider");
             if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;
             if (uri.Host != "auth.trakt.tv" && req.Headers.Authorization?.Parameter != "only-this-user") throw new Exception("authorization");
             if (body.Contains("SaveMediaListEntry")) Body = body;
             if (body.Contains("\"grant_type\":\"refresh_token\"")) { Renewals++; OnRenew?.Invoke(); }
             if (uri.AbsolutePath == "/oauth/revoke") Revoked++;
+            if (uri.AbsolutePath == "/oauth/device/code") Codes++;
             if (Unnamed && uri.AbsolutePath == "/users/settings") return new HttpResponseMessage(HttpStatusCode.BadGateway);
             var result = (uri.Host + uri.AbsolutePath) switch
             {
@@ -733,13 +887,18 @@ internal static class ProviderChecks
                     Rows ?? JsonSerializer.Serialize(Enumerable.Repeat(new { type = "episode" }, History)),
                 "api.trakt.tv/sync/history" when req.Method == HttpMethod.Get => """[{"type":"movie","movie":{"ids":{"tmdb":900}}}]""",
                 "api.trakt.tv/scrobble/pause" => Pause(body),
-                "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":N}}}""".Replace("N", Saved.ToString())),
-                "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":E,"mediaListEntry":{"progress":2,"status":"S"}}}}""".Replace("E,", Episodes + ",").Replace("\"S\"", $"\"{Status}\""),
+                "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":N}}}""".Replace("N", Save(body).ToString())),
+                "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":E,"mediaListEntry":{"progress":P,"status":"S"}}}}""".Replace("E,", Episodes + ",").Replace("P,", (Listed ?? 2) + ",").Replace("\"S\"", $"\"{Status}\"").Replace("X", (++Reads).ToString()[..0]),
                 "graphql.anilist.co/" when body.Contains("Page") => """{"data":{"Page":{"mediaList":[{"mediaId":321,"progress":3,"score":8.5,"media":{"format":"TV"}}]}}}""",
                 "graphql.anilist.co/" when body.Contains("Viewer") => """{"data":{"Viewer":{"id":123,"name":"Tester"}}}""",
                 _ => throw new Exception("Unexpected API path " + uri.AbsolutePath)
             };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
+        }
+        private int Save(string body)
+        {
+            if (Listed != null) Listed = JsonSerializer.Deserialize<JsonElement>(body).GetProperty("variables").GetProperty("n").GetInt32();
+            return Listed ?? Saved;
         }
         private string Pause(string body)
         {

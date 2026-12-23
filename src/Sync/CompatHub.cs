@@ -436,6 +436,9 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             if (item.Played || (item.Value != 0 && replay) ||
                 ((item.Value != 0 || replay) && (known?.Point == null || !p.Dominates(known.Point))))
             { conflicts++; continue; }
+            // The copy there can be a few seconds shorter. A position past its end would hide the title from the next
+            // reading, and nothing more could be written to it. The end of the title, which comes next, is written.
+            if (!p.Played && p.Position >= item.Media.Duration) continue;
             jobs.Add((item,p));
         }
         return (jobs, conflicts, missing, ambiguous, agreed);

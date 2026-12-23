@@ -10,6 +10,7 @@ internal static class MalChecks
         check(options.Enabled(4) && !(options with { MalRedirectUri="http://public.test/callback" }).Enabled(4), "MAL callback restrictions");
         var auth = new MalAuth();
         var ticket = System.Text.Json.JsonSerializer.SerializeToElement(auth.Start(owner,options));
+        check(System.Text.Json.JsonSerializer.Serialize(auth.Start(owner,options)) == ticket.GetRawText(), "MAL a second tab gets the same address, so the first one still works");
         var url = new Uri(ticket.GetProperty("Url").GetString()!);
         var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(url.Query);
         var callback = options.MalRedirectUri + "?code=fixture&state=" + query["state"];
@@ -32,7 +33,7 @@ internal static class MalChecks
         try { await api.Send(4,token,p with { Media=media with { Series=new() { ["Mal"]="404404" } } },false,default); throw new Exception("unknown MAL title"); }
         catch (HttpRequestException ex) { check(ex.StatusCode==System.Net.HttpStatusCode.NotFound && handler.Writes==0,"MAL reports an unknown title instead of retrying forever"); }
         check(await api.Send(4,token,p,true,default)=="Missing" && handler.Writes==0,"MAL reconcile read only");
-        check(await api.Send(4,token,p with { Media=media with { Episode=5 } },false,default)=="Skipped","MAL no episode gaps");
+        check(await api.Send(4,token,p with { Media=media with { Episode=5 } },false,default)=="Gap","MAL no episode gaps");
         var both = p with { Media=media with { Series=new() { ["Mal"]="78" }, Last=4 } };
         check(await api.Send(4,token,both,false,default)=="Confirmed" && handler.Writes==0,"MAL receives the last episode of a file");
         var finale = p with { Media=media with { Series=new() { ["Mal"]="79" } } };
@@ -46,6 +47,27 @@ internal static class MalChecks
         var allowed = new LinkRules(Services:4).Outbound(frame,owner,services:4);
         check(denied.Points.Single().Handled==0 && allowed.Points.Single().Confirmed==4,
             "MAL receipts require both permissions");
+        // Its token is renewed in time with nothing to send. The one that renews it lasts only a few days more.
+        var root = Directory.CreateTempSubdirectory("sync-mal-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "sync.json"), System.Text.Json.JsonSerializer.Serialize(new SyncConfig(true, "A", [], options)));
+            var store = new SyncStore(root.FullName);
+            var vault = new ProviderVault(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            using var hub = new ProviderHub(store, new HttpClient(handler), vault);
+            var now = DateTimeOffset.UtcNow;
+            store.Update(owner, a =>
+            {
+                a.Providers.Add(new() { Provider = 4, Account = "987", Name = "Tester",
+                    Encrypted = vault.Lock(owner, 4, new ProviderToken("mal-old", "refresh", now.AddDays(10), now.AddDays(-20))) });
+                return true;
+            });
+            var account = store.Read(owner, a => a);
+            await hub.Dispatch(owner, new([account.Node], [], []), account.PolicyRevision, false, (_, f) => f, default);
+            check(vault.Unlock(owner, 4, store.Read(owner, a => a.Providers.Single().Encrypted)).Refresh == "rotated",
+                "MAL renews its token with nothing to send");
+        }
+        finally { root.Delete(true); }
     }
 
     private sealed class Mock : HttpMessageHandler

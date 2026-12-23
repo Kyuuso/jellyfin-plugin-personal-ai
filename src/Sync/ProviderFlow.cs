@@ -62,7 +62,7 @@ internal sealed class ProviderAccount : DeliveryLog
     internal string? Claim(ProgressPoint point, DateTimeOffset now)
     {
         var id = point.Id;
-        if (!Deliveries.TryGetValue(id, out var previous) || (previous.State == "Retry" && previous.At.AddMinutes(15) <= now))
+        if (!Deliveries.TryGetValue(id, out var previous) || previous.State == "Gap" || (previous.State == "Retry" && previous.At.AddMinutes(15) <= now))
         {
             if (previous == null && Covers(point)) return null;
             // Keep the checks already made. They limit how often a verified absence can lead to another attempt.
@@ -116,12 +116,21 @@ internal static class ProviderFlow
     internal static ProgressPoint[] Queue(ProviderAccount account, IEnumerable<ProgressPoint> points, DateTimeOffset now, int size)
     {
         DeliveryState? State(ProgressPoint p) => account.Deliveries.GetValueOrDefault(p.Id);
-        bool Due(ProgressPoint p) => State(p) is not { } s || s.At.AddMinutes(s.State == "Retry" ? 15 : 10) <= now;
-        // An episode waits for the earlier ones of its series. Sent before them, it would be skipped for good.
+        bool Due(ProgressPoint p) => State(p) is not { } s || s.State == "Gap" || s.At.AddMinutes(s.State == "Retry" ? 15 : 10) <= now;
+        // An episode waits for the earlier ones of its series. Sent before them, the service leaves it out ("Gap"), and it
+        // is not asked about again until an earlier one of that series is still to be sent, or has been sent since.
         // Titles that already failed go last, so one that always fails cannot hold back the others.
-        return points.DistinctBy(p => p.Id).Where(p => State(p) is null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 })
-            .GroupBy(p => Title(account.Provider, p))
-            .Select(g => g.OrderBy(p => p.Media.Episode).ThenBy(p => p.Sequence).TakeWhile(Due).ToArray())
+        bool Filled(ProgressPoint gap, DeliveryState left, IEnumerable<ProgressPoint> series) => series.Any(p =>
+            p.Media.Episode < gap.Media.Episode && State(p) switch
+            {
+                null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 } => true,
+                { State: "Confirmed" } sent => sent.At > left.At,
+                _ => false
+            });
+        return points.DistinctBy(p => p.Id).GroupBy(p => Title(account.Provider, p))
+            .Select(g => g.Where(p => State(p) is null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 }
+                    || (State(p) is { State: "Gap" } left && Filled(p, left, g)))
+                .OrderBy(p => p.Media.Episode).ThenBy(p => p.Sequence).TakeWhile(Due).ToArray())
             .Where(g => g.Length > 0)
             .OrderBy(g => State(g[0])?.At ?? DateTimeOffset.MinValue).ThenBy(g => g[0].Sequence).ThenBy(g => g[0].Origin)
             .SelectMany(g => g).Take(size).ToArray();
@@ -212,7 +221,7 @@ internal static class ProviderFlow
                 if ((p.Services & bit) == 0) return p;
                 var sent = p.Delivery;
                 var state = provider.Deliveries.GetValueOrDefault(sent.Id)?.State;
-                if (state == "Skipped" || (state == null && !eligible.Contains(sent.Id) && !provider.Covers(sent))) return p;
+                if (state is "Skipped" or "Gap" || (state == null && !eligible.Contains(sent.Id) && !provider.Covers(sent))) return p;
                 return p with { Handled = p.Handled | bit, Confirmed = state == "Confirmed" ? p.Confirmed | bit : p.Confirmed };
             }).ToArray() };
         }

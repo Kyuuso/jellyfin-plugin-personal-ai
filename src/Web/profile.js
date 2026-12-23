@@ -195,7 +195,10 @@
         const secret = get('textarea');
         const box = get('.ai-key');
         const list = get('.ai-saved');
+        // The key that is on the screen now, shown only once.
+        let shown;
         const clear = () => {
+            shown = undefined;
             secret.value = '';
             box.hidden = true;
             get('.ai-copy').textContent = 'Copiar conexión';
@@ -229,11 +232,17 @@
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
             if (!response.ok && section === 'Wrapped') throw Error('No se pudo completar la operación del Wrapped. Vuelve a intentarlo.');
+            if (section === 'Letterboxd' && response.status === 429)
+                throw Error('Hay demasiadas importaciones pendientes. Confirma o rechaza alguna antes de preparar más páginas.');
             if (section === 'Sync' && response.status === 429) throw Error('Espera tres segundos antes de volver a sincronizar.');
             if (section === 'Sync' && suffix === '/Review' && response.status === 409)
                 throw Error('Comprueba que has reconocido la cuenta en el otro servidor. Si la invitación caducó o los datos cambiaron, cancela el vínculo pendiente y crea otra invitación.');
             if (section === 'Sync' && suffix === '/Resolve' && response.status === 409)
                 throw Error('El conflicto ha cambiado o el título se está reproduciendo. Sincroniza y vuelve a elegir.');
+            if (section === 'Sync' && suffix.startsWith('/Jellyfin/') && response.status === 409)
+                throw Error('La conexión con el otro Jellyfin ha caducado, ha cambiado o no responde. Pulsa Actualizar conexiones y vuelve a intentarlo.');
+            if (section === 'Sync' && suffix === '/Preview' && response.status === 409)
+                throw Error('Código caducado o ya utilizado, alcance distinto del que se eligió al crearlo, o servidor desconectado. Comprueba el alcance y, si sigue fallando, crea otra invitación.');
             if (!response.ok && section === 'Sync') throw Error(response.status === 409
                 ? 'Código caducado o ya utilizado, servidor desconectado o datos modificados. Actualiza la vista previa con una invitación nueva.'
                 : 'No se pudo acceder a la sincronización. Comprueba los permisos y la conexión.');
@@ -262,7 +271,8 @@
                 el.disabled = true;
                 status.textContent = '';
                 errors.textContent = '';
-                try { await run(); } catch (error) { errors.textContent = error.message; }
+                // What it wrote to may have been drawn again meanwhile, and nobody would see it there.
+                try { await run(); } catch (error) { (errors.isConnected ? errors : status).textContent = error.message; }
                 finally { el.disabled = false; }
             };
             return el;
@@ -354,7 +364,7 @@
             if (!file || file.size > 16 * 1024 * 1024 || !Number.isInteger(page) || page < 1 || page > 10000)
                 throw Error('Selecciona un CSV de hasta 16 MiB y una página válida.');
             const part = filePage(await file.text(), watched, page);
-            if (!part.items.length) throw Error('No hay filas válidas en esta página.');
+            if (!part.items.length) throw Error('No hay filas válidas en esta página.' + (part.more ? ' Continúa con la página ' + (page + 1) + '.' : ''));
             const result = await request('POST', '/Import', { Items: part.items, Watched: watched }, 'Letterboxd');
             fileMessage.textContent = t(result,'Matched') + ' cambios para revisar · ' + (t(result,'Skipped') + part.skipped) +
                 ' omitidos, incluidos ' + t(result,'Ambiguous') + ' dudosos.' + (part.more ? ' Continúa con la página ' + (page + 1) + '.' : '');
@@ -596,7 +606,7 @@
                         const preview = counts.map(c => t(c,'Offline') ? t(c,'Server') + ' · sin respuesta, no se pueden calcular sus cambios' :
                             t(c,'Server') + ' · ' + t(c,'Changes') + ' cambios · ' +
                             t(c,'Missing') + ' sin copia · ' + t(c,'Conflicts') + ' conflictos · ' + t(c,'Ambiguous') + ' dudosos');
-                        if (!confirm(['¿Aplicar estos permisos a ' + label + '?',
+                        if (!confirm(['¿Aplicar estos permisos a ' + label + '? Las invitaciones pendientes se cancelarán.',
                             counts.length ? 'Cambios previstos con el historial actual' : 'Se pausará el intercambio.',...preview].join('\n'))) return;
                         await post('Settings',{Rules:rules});
                         if (rules.Send || rules.Receive) await syncPost('Now',{});
@@ -776,7 +786,7 @@
             code.type = 'text';
             code.className = 'sync-code';
             code.autocomplete = 'off';
-            code.maxLength = 43;
+            code.maxLength = 64;
             control(syncPanel, 'Crear invitación', async () => {
                 const scope = mode.value === 'Merge' ? 'comparar tu historial y el de tus cuentas vinculadas' : 'compartir solo cambios futuros';
                 if (!confirm('¿Crear una invitación para ' + scope + ' con ' + peer.value + '? Tendrás que reconocer la cuenta.')) return;
@@ -822,11 +832,14 @@
         get('.ai-quota').onclick = async event => {
             const el = event.currentTarget;
             el.disabled = true;
-            quotaInfo.textContent = ticketFeedback.textContent = '';
+            // An offer to ask anyway stays: the quota is what helps to decide.
+            const offer = ticketFeedback.querySelector('button');
+            quotaInfo.textContent = '';
+            if (!offer) ticketFeedback.textContent = '';
             try {
                 const quota = await request('GET', '/Quota', null, 'Requests');
                 if (node.open && node.isConnected && normalized(client.getCurrentUserId()) === id) showQuota(quota);
-            } catch (error) { ticketFeedback.textContent = error.message; }
+            } catch (error) { (offer ? quotaInfo : ticketFeedback).textContent = error.message; }
             finally { el.disabled = false; }
         };
         const ticketStates = { Pending: 'Pendiente de tu confirmación', Rejected: 'Rechazada', Submitted: 'Enviada a Seerr',
@@ -901,7 +914,7 @@
                 }, ticketFeedback);
             }
         }
-        get('.ai-request-reload').onclick = () => refreshRequests().catch(report);
+        get('.ai-request-reload').onclick = () => { status.textContent = ''; return refreshRequests().catch(report); };
         async function refreshImports() {
             const batches = await imports('GET');
             const area = get('.ai-batches');
@@ -942,6 +955,12 @@
                     }).className = 'ai-approve';
                 });
                 if (!interrupted) button(card, pending ? 'Rechazar' : 'Borrar registro', async () => {
+                    // Another tab may have applied it meanwhile, and erasing it then would leave no way to undo it.
+                    const now = (await imports('GET')).find(other => t(other, 'Id') === t(batch, 'Id'));
+                    if (!now || t(now, 'Status') !== state) {
+                        await refreshImports();
+                        throw Error('La importación ha cambiado. Revisa la lista antes de seguir.');
+                    }
                     if (!confirm(pending ? '¿Descartar esta propuesta?' : '¿Borrar el registro? Ya no podrás deshacerlo.')) return;
                     await imports('DELETE', path);
                     await refreshImports();
@@ -949,7 +968,7 @@
                 card.append(details);
             }
         }
-        get('.ai-reload').onclick = () => refreshImports().catch(report);
+        get('.ai-reload').onclick = () => { status.textContent = ''; return refreshImports().catch(report); };
         async function refresh() {
             const entries = await request('GET');
             list.replaceChildren();
@@ -971,10 +990,15 @@
                     if (!confirm('¿Revocar el acceso de ' + name.textContent + '?')) return;
                     try {
                         await request('DELETE', '/' + t(entry, 'Id'));
-                        clear();
+                        // A key that was just made to take the place of this one stays, to be copied.
+                        if (!shown || shown === normalized(t(entry, 'Id'))) clear();
                         status.textContent = 'Clave revocada.';
                         await refresh();
-                    } catch (error) { report(error); }
+                    } catch (error) {
+                        // It may be gone already, revoked from another tab.
+                        await refresh().catch(() => {});
+                        report(error);
+                    }
                 };
                 row.append(name, info, revoke);
                 list.append(row);
@@ -1047,6 +1071,7 @@
                     if (permissions.SendRequests) endpoints.push('POST ' + new URL('Requests/Send', root).href);
                     secret.value = endpoints.join('\n') + '\nX-AI-Key: ' + t(issued, 'Key');
                     box.hidden = false;
+                    shown = normalized(t(issued, 'Id'));
                     secret.focus();
                     secret.select();
                     if (root.protocol !== 'https:') status.textContent = 'Para un agente externo, usa la URL HTTPS pública de Jellyfin. Nunca envíes la clave por HTTP a través de Internet.';
@@ -1065,7 +1090,7 @@
     }
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     window.addEventListener('hashchange', schedule);
-    document.addEventListener('pageshow', schedule);
+    window.addEventListener('pageshow', schedule);
     window.addEventListener('pagehide', () => { active?.node.remove(); active = undefined; });
     schedule();
 })();

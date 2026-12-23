@@ -63,7 +63,7 @@ internal sealed class ProviderHub : IDisposable
             p.Provider, Session = p.Authorization, p.Name, p.Mask, p.IncludeLinked, p.Minutes, p.Exclude, p.Error, Ready = Ready(p.Provider),
             Confirmed = p.Deliveries.Count(d => d.Value.State == "Confirmed"),
             Uncertain = p.Deliveries.Count(d => d.Value.State == "Uncertain"),
-            Skipped = p.Deliveries.Count(d => d.Value.State == "Skipped")
+            Skipped = p.Deliveries.Count(d => d.Value.State is "Skipped" or "Gap")
         }).ToArray()
     };
 
@@ -72,8 +72,13 @@ internal sealed class ProviderHub : IDisposable
         if (!Ready(1)) throw new InvalidOperationException();
         foreach (var (id, info) in _pending)
             if (info.Ticket.Expires <= DateTimeOffset.UtcNow) _pending.TryRemove(id, out _);
-        var ticket = await _api.Start(ct);
-        _pending[owner] = (ticket, DateTimeOffset.UtcNow.AddSeconds(ticket.Interval));
+        // A second tab gets the code of the first one. With another, the first could be authorized and never be asked about.
+        if (!_pending.TryGetValue(owner, out var open) || open.Ticket.Expires <= DateTimeOffset.UtcNow.AddMinutes(1))
+        {
+            var issued = await _api.Start(ct);
+            _pending[owner] = open = (issued, DateTimeOffset.UtcNow.AddSeconds(issued.Interval));
+        }
+        var ticket = open.Ticket;
         return new { ticket.UserCode, ticket.Url, ticket.Expires, ticket.Interval };
     }
 
@@ -85,7 +90,15 @@ internal sealed class ProviderHub : IDisposable
             (item.Ticket, DateTimeOffset.UtcNow.AddSeconds(item.Ticket.Interval)), item)) return false;
         ct.ThrowIfCancellationRequested();
         // Trakt hands over the token only once. Closing the page now must not lose it.
-        var token = await _api.Poll(item.Ticket, CancellationToken.None);
+        ProviderToken? token;
+        try { token = await _api.Poll(item.Ticket, CancellationToken.None); }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.Gone
+            or (HttpStatusCode)418)
+        {
+            // The code is unknown, used, expired or denied there. Asking again must bring another one.
+            if (_pending.TryGetValue(owner, out var over) && over.Ticket == item.Ticket) _pending.TryRemove(new(owner, over));
+            throw;
+        }
         if (token == null) return false;
         try
         {
@@ -166,7 +179,12 @@ internal sealed class ProviderHub : IDisposable
     {
         if (!Ready(p.Provider)) throw new InvalidOperationException();
         var token = _vault!.Unlock(owner, p.Provider, p.Encrypted);
-        if (p.Provider is not (1 or 4) || token.Expires > DateTimeOffset.UtcNow.AddMinutes(5)) return token;
+        // Renewed past the half of its life, and not only when it is about to expire. The token that renews it expires too,
+        // in MyAnimeList a few days after this one, and then the account has to be authorized again. Not more often than
+        // that, since each renewal replaces both tokens and an answer that is lost leaves none.
+        var now = DateTimeOffset.UtcNow;
+        var halfway = token.Issued is { } issued && now - issued >= (token.Expires - issued) / 2;
+        if (p.Provider is not (1 or 4) || (token.Expires > now.AddMinutes(5) && !halfway)) return token;
         ProviderToken next;
         ct.ThrowIfCancellationRequested();
         try
@@ -204,8 +222,10 @@ internal sealed class ProviderHub : IDisposable
     }
 
     private const int BatchSize = 5;
-    // Trakt accepts one write per second and account.
+    private const string Unrenewed = "No se pudo renovar la autorización. Se reintentará en 15 minutos.";
+    // Trakt accepts one write per second and account, whichever cycle it comes from.
     internal TimeSpan TraktPause { get; init; } = TimeSpan.FromSeconds(1.1);
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _written = new();
 
     internal async Task Dispatch(Guid owner, SyncFrame frame, long revision, bool manual,
         Func<LinkRules,SyncFrame,SyncFrame> restrict, CancellationToken ct)
@@ -219,20 +239,29 @@ internal sealed class ProviderHub : IDisposable
             foreach (var p in snapshot.Providers)
             {
                 var now = DateTimeOffset.UtcNow;
-                if (p.Mask == 0 || !Ready(p.Provider) || p.RetryAfter > now ||
-                    (!manual && (p.Minutes == 0 || p.Next > now))) continue;
-                var eligible = ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame));
-                var jobs = ProviderFlow.Queue(p, restrict(new(Exclude: p.Exclude), eligible).Points, now, BatchSize);
-                if (jobs.Length == 0) continue;
+                if (!Ready(p.Provider) || p.RetryAfter > now) continue;
+                var waiting = p.Mask == 0 || (!manual && (p.Minutes == 0 || p.Next > now));
+                var jobs = waiting ? [] : ProviderFlow.Queue(p, restrict(new(Exclude: p.Exclude),
+                    ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame))).Points, now, BatchSize);
+                // With nothing to send, a token that can be renewed is still looked at, so that it is renewed in time.
+                if (jobs.Length == 0 && p.Provider is not (1 or 4)) continue;
                 string? held = null;
                 try
                 {
                     var token = await Token(owner, p, ct);
+                    if (p.Error == Unrenewed) _store.UpdateExisting(owner, a =>
+                    {
+                        var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
+                        if (current?.Error != Unrenewed) return false;
+                        current.Error = null;
+                        return true;
+                    });
                     foreach (var point in jobs)
                     {
                         if (ProviderFlow.Title(p.Provider, point) == held) continue;
                         // Wait before the claim. Shutting down here must not leave an uncertain delivery.
-                        if (p.Provider == 1 && point != jobs[0]) await Task.Delay(TraktPause, ct);
+                        if (p.Provider == 1 && _written.TryGetValue(owner, out var last) && last + TraktPause - DateTimeOffset.UtcNow is var left
+                            && left > TimeSpan.Zero) await Task.Delay(left, ct);
                         ct.ThrowIfCancellationRequested();
                         var claim = _store.UpdateExisting(owner, a =>
                         {
@@ -257,6 +286,8 @@ internal sealed class ProviderHub : IDisposable
                             result = ProviderFlow.Refused(ex)!;
                             denied = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized };
                         }
+                        // The pause counts from the answer, however it ended, and not from when the request left.
+                        finally { if (p.Provider == 1) _written[owner] = DateTimeOffset.UtcNow; }
                         if (result == "Missing") result = "Retry";
                         _store.UpdateExisting(owner, a =>
                         {
@@ -269,7 +300,8 @@ internal sealed class ProviderHub : IDisposable
                             return true;
                         });
                         if (result == "Retry") break;
-                        if (result == "Uncertain") held = ProviderFlow.Title(p.Provider, point);
+                        // The later episodes of a series cannot go before this one.
+                        if (result is "Uncertain" or "Gap") held = ProviderFlow.Title(p.Provider, point);
                     }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -278,8 +310,9 @@ internal sealed class ProviderHub : IDisposable
                     {
                         var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                         if (current == null) return false;
-                        current.Error = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }
-                            ? "Vuelve a autorizar la cuenta." : "No se pudo verificar el envío. Se comprobará más tarde.";
+                        // Nothing was being sent when only the token was looked at.
+                        current.Error = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } ? "Vuelve a autorizar la cuenta."
+                            : jobs.Length > 0 ? "No se pudo verificar el envío. Se comprobará más tarde." : Unrenewed;
                         current.RetryAfter = now.AddMinutes(15);
                         return true;
                     });

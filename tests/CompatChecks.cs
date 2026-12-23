@@ -470,6 +470,13 @@ internal static class CompatChecks
             var taken = store.Read(fifth, a => a);
             var onward = ProgressPoint.New(Id(8), 1, movie, 9000000000, false, DateTimeOffset.UtcNow, [taken.Applied[film]]);
             check(CompatHub.SelectWrites(taken.Jellyfin[0], [place], new([Id(8)], [onward], [])).Jobs.Count == 1, "later progress reaches D");
+            // The copy there can be a little shorter. A position past its end would hide the title from the next reading.
+            var shorter = place with { Media = movie with { Duration = movie.Duration - movie.Duration / 500 } };
+            var nearEnd = ProgressPoint.New(Id(8), 2, movie, movie.Duration - movie.Duration / 1000, false, DateTimeOffset.UtcNow, [onward]);
+            var over = ProgressPoint.New(Id(8), 3, movie, 0, true, DateTimeOffset.UtcNow, [nearEnd]);
+            check(shorter.Media.Compatible(movie) && CompatHub.SelectWrites(taken.Jellyfin[0], [shorter], new([Id(8)], [nearEnd], [])).Jobs.Count == 0
+                && CompatHub.SelectWrites(taken.Jellyfin[0], [shorter], new([Id(8)], [over], [])).Jobs.Count == 1,
+                "the last seconds of a copy that is shorter there wait for the end");
             taken.Jellyfin[0].Observe([place with { Position = 12000000000, At = DateTimeOffset.UtcNow }], false);
             check(taken.Jellyfin[0].Points().Single().Dominates(taken.Applied[film]), "and what is played there continues it");
             // The one that stays had read D before the other one did, so what it offers is older.

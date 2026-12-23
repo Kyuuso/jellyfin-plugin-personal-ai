@@ -20,7 +20,8 @@ internal sealed record ProviderOptions(string? TraktId = null, string? TraktSecr
     };
 }
 
-internal sealed record ProviderToken(string Access, string? Refresh, DateTimeOffset Expires);
+// "Issued" is missing in a token saved before it existed.
+internal sealed record ProviderToken(string Access, string? Refresh, DateTimeOffset Expires, DateTimeOffset? Issued = null);
 internal sealed record DeviceTicket(string Code, string UserCode, string Url, DateTimeOffset Expires, int Interval);
 internal sealed record ProviderRow(string Kind, Dictionary<string,string> Ids, double? Score, int Episodes = 0);
 internal sealed class ProviderVault(byte[] key)
@@ -100,8 +101,9 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
 
     internal static ProviderToken ReadToken(JsonElement data)
     {
+        var now = DateTimeOffset.UtcNow;
         var token = new ProviderToken(data.GetProperty("access_token").GetString()!, data.GetProperty("refresh_token").GetString(),
-            DateTimeOffset.UtcNow.AddSeconds(data.GetProperty("expires_in").GetInt32()));
+            now.AddSeconds(data.GetProperty("expires_in").GetInt32()), now);
         if (string.IsNullOrWhiteSpace(token.Access) || string.IsNullOrWhiteSpace(token.Refresh)) throw new InvalidDataException();
         return token;
     }
@@ -261,9 +263,11 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         if (progress >= last) return "Confirmed";
         if (reconcile) return "Missing";
         var count = media.GetProperty("episodes");
-        if (progress + 1 < m.Episode || (count.ValueKind == JsonValueKind.Number && last > count.GetInt32()) ||
+        if ((count.ValueKind == JsonValueKind.Number && last > count.GetInt32()) ||
             (entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() is "DROPPED" or "PAUSED" or "COMPLETED"))
             return "Skipped";
+        // The episode before it is missing there. It is sent when that one has gone. See ProviderFlow.Queue.
+        if (progress + 1 < m.Episode) return "Gap";
         // Move a planned series to the ones being watched, and complete it at the end. A second viewing keeps its status.
         var s = count.ValueKind == JsonValueKind.Number && last == count.GetInt32() ? "COMPLETED" : "CURRENT";
         var again = entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() == "REPEATING";

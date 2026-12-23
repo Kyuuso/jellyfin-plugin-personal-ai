@@ -21,8 +21,9 @@ internal sealed class MalAuth
     {
         foreach (var pair in _pending)
             if (pair.Value.Expires <= DateTimeOffset.UtcNow) _pending.TryRemove(pair);
-        var ticket = new Ticket(SyncStore.Secret(), SyncStore.Secret() + SyncStore.Secret(), DateTimeOffset.UtcNow.AddMinutes(10));
-        _pending[owner] = ticket;
+        // A second tab gets the address of the first one, which would stop working with another.
+        if (!_pending.TryGetValue(owner, out var ticket) || ticket.Expires <= DateTimeOffset.UtcNow.AddMinutes(1))
+            _pending[owner] = ticket = new Ticket(SyncStore.Secret(), SyncStore.Secret() + SyncStore.Secret(), DateTimeOffset.UtcNow.AddMinutes(10));
         // MyAnimeList accepts only the plain challenge method. The verifier never travels via another Jellyfin.
         var url = QueryHelpers.AddQueryString("https://myanimelist.net/v1/oauth2/authorize", new Dictionary<string, string?>
         {
@@ -118,8 +119,10 @@ internal sealed partial class ProviderApi
         if (progress >= last) return "Confirmed";
         if (reconcile) return "Missing";
         var count = anime.GetProperty("num_episodes").GetInt32();
-        if (progress + 1 < m.Episode || (count > 0 && last > count) ||
+        if ((count > 0 && last > count) ||
             (has && status.GetProperty("status").GetString() is "on_hold" or "dropped" or "completed")) return "Skipped";
+        // The episode before it is missing there. It is sent when that one has gone. See ProviderFlow.Queue.
+        if (progress + 1 < m.Episode) return "Gap";
         var result = await MalCall($"anime/{id}/my_list_status", token, last, ct,
             count > 0 && last == count ? "completed" : "watching");
         return result.GetProperty("num_episodes_watched").GetInt32() == last ? "Confirmed" : "Uncertain";
