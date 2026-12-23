@@ -129,6 +129,11 @@
         <summary>Jellyfin Personal Sync &amp; AI</summary>
         <div class="ai-card">
           <div class="sync-panel" hidden></div>
+          <details class="ai-files ai-yearly">
+            <summary>Wrapped · Tu resumen del año</summary>
+            <div class="ai-year"></div>
+            <div class="ai-year-status" role="status"></div>
+          </details>
           <details class="ai-files">
             <summary>Letterboxd · Importar o exportar CSV</summary>
             <p>Selecciona ratings.csv o watched.csv. Solo se envían a Jellyfin los títulos, años o identificadores y las notas elegidas. Cada página contiene hasta 200 filas.</p>
@@ -221,6 +226,7 @@
             if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
+            if (!response.ok && section === 'Wrapped') throw Error('No se pudo completar la operación del Wrapped. Vuelve a intentarlo.');
             if (section === 'Sync' && response.status === 429) throw Error('Espera tres segundos antes de volver a sincronizar.');
             if (section === 'Sync' && suffix === '/Review' && response.status === 409)
                 throw Error('Comprueba que has reconocido la cuenta en el otro servidor. Si la invitación caducó o los datos cambiaron, cancela el vínculo pendiente y crea otra invitación.');
@@ -260,6 +266,67 @@
             return el;
         }
         const syncPanel = get('.sync-panel');
+        const yearly = get('.ai-year');
+        const yearlyStatus = get('.ai-year-status');
+        const wrapped = (method, suffix = '', body) => request(method, suffix, body, 'Wrapped');
+        // Loaded only when it is opened.
+        const wrappedScript = () => window.PersonalAIWrapped ? Promise.resolve() : new Promise((done, fail) => {
+            const script = document.createElement('script');
+            script.src = new URL('Wrapped/wrapped.js', root).href;
+            script.onload = done;
+            script.onerror = () => { script.remove(); fail(Error('No se pudo cargar el Wrapped. Vuelve a intentarlo.')); };
+            document.head.append(script);
+        });
+        async function openWrapped(year, years, user = '') {
+            const [data] = await Promise.all([wrapped('GET', (user && '/Users/' + user) + '/' + year), wrappedScript()]);
+            if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
+            await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
+                url: path => new URL('../' + path, root).href });
+        }
+        // A year appears when it has ended.
+        function yearButtons(parent, years, user) {
+            const last = new Date().getFullYear() - 1;
+            const old = years.filter(year => year < last).sort((a, b) => b - a);
+            if (years.includes(last)) button(parent, user ? 'Ver el Wrapped de ' + last : 'Ver mi Wrapped de ' + last, () => openWrapped(last, years, user), yearlyStatus)
+                .className = 'ai-approve';
+            else line(parent, 'p', years.includes(last + 1) ? 'El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año.' : 'Todavía no hay nada que enseñar.');
+            if (!old.length) return;
+            const more = fold(parent, 'Años anteriores', 'ai-files');
+            for (const year of old) button(more, String(year), () => openWrapped(year, years, user), yearlyStatus);
+        }
+        async function refreshWrapped() {
+            const info = await wrapped('GET');
+            const people = t(info,'Administrator') ? await wrapped('GET', '/Users') : [];
+            yearly.replaceChildren();
+            const on = toggle(yearly, 'Apuntar lo que veo y escucho', t(info,'Enabled'));
+            on.disabled = t(info,'RecoveryRequired');
+            on.onchange = async () => {
+                on.disabled = true;
+                yearlyStatus.textContent = '';
+                try { await wrapped('POST', '', { Enabled: on.checked }); }
+                catch (error) { yearlyStatus.textContent = error.message; }
+                await refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; });
+            };
+            line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Al desmarcarlo se conserva lo apuntado.');
+            if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
+            const years = t(info,'Years');
+            if (t(info,'Enabled')) yearButtons(yearly, years, '');
+            if (t(info,'Enabled') || years.length || t(info,'RecoveryRequired')) button(yearly, 'Borrar mis datos', async () => {
+                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borra el historial antiguo, y no se podrá recuperar.')) return;
+                await wrapped('DELETE');
+                await refreshWrapped();
+                yearlyStatus.textContent = 'Datos borrados.';
+            }, yearlyStatus);
+            const others = people.filter(person => normalized(t(person,'Id')) !== id);
+            if (!others.length) return;
+            const pick = choose(yearly, 'Ver el Wrapped de otro usuario', [['', 'Elige un usuario'], ...others.map(p => [t(p,'Id'), t(p,'Name')])], '');
+            const choices = line(yearly, 'div', '');
+            pick.onchange = () => {
+                choices.replaceChildren();
+                const person = others.find(p => t(p,'Id') === pick.value);
+                if (person) yearButtons(choices, t(person,'Years'), pick.value);
+            };
+        }
         const fileMessage = get('.letterboxd-status');
         button(get('.letterboxd-import'), 'Preparar CSV', async () => {
             const file = get('.letterboxd-file').files[0];
@@ -895,6 +962,7 @@
             }
             await refreshImports().catch(report);
             await refreshRequests().catch(report);
+            await refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; });
             await refreshSync();
         }
         node.ontoggle = () => {
@@ -902,6 +970,8 @@
             get('.letterboxd-file').value = '';
             fileMessage.textContent = '';
             syncPanel.replaceChildren();
+            yearly.replaceChildren();
+            yearlyStatus.textContent = '';
             status.textContent = '';
             tickets.replaceChildren();
             ticketFeedback.textContent = '';

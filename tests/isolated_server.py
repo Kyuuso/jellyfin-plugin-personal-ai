@@ -424,6 +424,7 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
         time.sleep(1)
     song = songs[0]["Id"]
     year = time.gmtime().tm_year
+    assert b"PersonalAIWrapped" in api("/AI/Wrapped/wrapped.js")
     api("/AI/Wrapped", expect=(401, 403))
     api("/AI/Wrapped", "DELETE", token=token)
     state = api("/AI/Wrapped", token=token)

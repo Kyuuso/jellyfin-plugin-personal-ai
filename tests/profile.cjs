@@ -28,6 +28,9 @@ async function run() {
     let waiting = false, recognized = false, reviewed = false, stale = false;
     const draft = {Peer:'B',Id:'456',Mode:'Merge',Expires:new Date(Date.now()+300000).toISOString()};
     let prompt;
+    const last = new Date().getFullYear() - 1;
+    let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
+    let people = [];
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
@@ -136,6 +139,12 @@ async function run() {
             if (path.includes('Services')) body = {Revoked:false};
         }
         else if (path === 'POST Sync/Unlink') linked = reviewed = recognized = waiting = false;
+        else if (path === 'GET Wrapped') body = yearly;
+        else if (path === 'GET Wrapped/Users') { assert.ok(yearly.Administrator, 'only an administrator asks for the others'); body = people; }
+        else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
+        else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
+        else if (path === 'GET Wrapped/Users/gone/' + last) return {ok:false,status:404};
+        else if (/^GET Wrapped\/(Users\/def\/)?\d+$/.test(path)) body = {Asked:path};
         else throw Error(path);
         return { ok: true, status: body ? 200 : 204, json: () => body };
     };
@@ -375,6 +384,56 @@ async function run() {
     panel.open = false; await tick();
     panel.open = true; await tick(); await tick();
     assert.match(panel.querySelector('[role=alert]').textContent, /permisos de dispositivos y acceso/, 'the refusal must not blame Seerr');
+
+    // The Wrapped.
+    withdrawn = undefined;
+    const reopen = async () => { panel.open = false; await tick(); panel.open = true; await tick(); await tick(); };
+    await reopen();
+    const block = panel.querySelector('.ai-yearly');
+    assert.ok(!block.open, 'folded at first');
+    assert.match(block.textContent, /el administrador del servidor puede ver tu Wrapped/);
+    assert.ok(!find('Borrar mis datos') && !block.querySelector('select'), 'nothing to erase, and no list of users');
+    const mark = async on => { const box = block.querySelector('input[type=checkbox]'); box.checked = on; box.onchange(); await tick(); };
+    await mark(true);
+    assert.ok(yearly.Enabled);
+    assert.match(block.textContent, /Todavía no hay nada que enseñar/);
+    yearly.Years = [last + 1];
+    await reopen();
+    assert.match(block.textContent, new RegExp('El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año'));
+    assert.ok(!find(String(last + 1)) && !block.textContent.includes('Años anteriores'));
+    const opened = [];
+    window.PersonalAIWrapped = { open: async (data, options) => opened.push([data.Asked, options.first, options.url('Items/1'), options.token()]) };
+    yearly.Years = [last - 3, last - 1, last, last + 1];
+    await reopen();
+    await click('Ver mi Wrapped de ' + last);
+    assert.deepEqual([...block.querySelectorAll('.ai-year details button')].map(b => b.textContent), [String(last - 1), String(last - 3)]);
+    await click(String(last - 3));
+    assert.deepEqual(opened, [['GET Wrapped/' + last, false, 'https://example.test/jellyfin/Items/1', 'mock'],
+        ['GET Wrapped/' + (last - 3), true, 'https://example.test/jellyfin/Items/1', 'mock']]);
+    yearly = {...yearly, Administrator:true, Years:[last - 1]};
+    people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]}];
+    await reopen();
+    const pick = block.querySelector('select');
+    assert.deepEqual([...pick.options].map(o => o.value), ['', 'def', 'gone', 'new'], 'an administrator can choose another user');
+    assert.equal(block.querySelector('img'), null);
+    const choose = async value => { pick.value = value; pick.onchange(); await tick(); };
+    await choose('def');
+    await click('Ver el Wrapped de ' + last);
+    assert.equal(opened.at(-1)[0], 'GET Wrapped/Users/def/' + last);
+    await choose('gone');
+    await click('Ver el Wrapped de ' + last);
+    assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/, 'a deleted account is only an error');
+    approved = false;
+    await click('Borrar mis datos');
+    assert.match(prompt, /no se podrá recuperar/);
+    assert.ok(yearly.Years.length, 'erasing asks first');
+    approved = true;
+    await click('Borrar mis datos');
+    assert.match(block.textContent, /Datos borrados/);
+    assert.ok(!block.querySelector('input[type=checkbox]').checked && !find('Borrar mis datos'));
+    yearly = {...yearly, RecoveryRequired:true};
+    await reopen();
+    assert.ok(block.querySelector('input[type=checkbox]').disabled && find('Borrar mis datos'), 'damaged preferences can be erased');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

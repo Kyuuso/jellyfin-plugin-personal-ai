@@ -25,6 +25,10 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     // Only the web session of a user. An agent key never gets here, not even one of an administrator.
     private Guid? Caller => Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") ? null : AccessStore.Owner(User);
 
+    [HttpGet("wrapped.js"), AllowAnonymous]
+    public IActionResult Script() => File(typeof(Plugin).Assembly.GetManifestResourceStream(
+        "Jellyfin.Plugin.PersonalAI.Web.wrapped.js")!, "text/javascript; charset=utf-8");
+
     [Authorize, HttpGet]
     public IActionResult Status()
     {
