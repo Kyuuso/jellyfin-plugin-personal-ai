@@ -29,6 +29,7 @@ try {
     dotnet tests/bin/Debug/net10.0/Tests.dll
     if ($LASTEXITCODE) { throw 'Tests failed' }
     node --check src/Web/profile.js
+    if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
     node --check src/Web/wrapped.js
     if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
 
