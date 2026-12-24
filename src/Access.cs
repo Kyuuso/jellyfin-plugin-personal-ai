@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.PersonalAI;
 
@@ -43,12 +44,22 @@ public sealed class AccessStore
     private readonly object _gate = new();
     private Grant[] _grants;
 
-    public AccessStore(string path)
+    // Everything else needs this one, so a damaged file is set aside for the administrator. Its keys stop working.
+    // One that cannot be read now is not damaged, and the next request tries again.
+    public AccessStore(string path, ILogger? logger = null)
     {
         _path = path;
-        _grants = File.Exists(path)
-            ? JsonSerializer.Deserialize<Grant[]>(File.ReadAllBytes(path)) ?? throw new InvalidDataException()
-            : [];
+        if (!File.Exists(path)) { _grants = []; return; }
+        Grant[]? grants = null;
+        try { grants = JsonSerializer.Deserialize<Grant[]>(File.ReadAllBytes(path)); }
+        catch (JsonException) { }
+        if (grants?.All(g => g is { Info.Permissions: not null, Hash: not null }) != true)
+        {
+            grants = [];
+            File.Move(path, path + ".damaged", overwrite: true);
+            logger?.LogError("The file with the keys of the agents was damaged. It is now {File}, and every user has to create new keys", Path.GetFileName(path) + ".damaged");
+        }
+        _grants = grants;
     }
 
     // Only the authenticated Jellyfin session can select the owner, never the request body.

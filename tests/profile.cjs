@@ -33,6 +33,7 @@ async function run() {
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
     let people = [], guests = [], down = false;
     let full = false, removed = false, hold, keys = [], listed = false;
+    let keysFail = false, halfErased = false, preview;
     let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
@@ -49,6 +50,7 @@ async function run() {
         assert.equal(opts.headers.Authorization, 'MediaBrowser Token="mock"');
         const path = opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', '');
         let body;
+        if (path === 'GET Keys' && keysFail) return {ok:false,status:500};
         if (path === 'GET Keys') body = keys;
         else if (path.startsWith('DELETE Keys/') && revokeFail) return {ok:false,status:404};
         else if (path.startsWith('DELETE Keys/')) keys = keys.filter(key => !path.endsWith('/' + key.Id));
@@ -80,7 +82,7 @@ async function run() {
             body = [{ ...batch, Status: status }];
         }
         else if (path === 'GET Imports/123') body = { ...batch, Status: status, Hidden: status === 'Undoing' ? 3 : 0,
-            Rows: [{ Title: 'Example', Type: 'Movie', Before: before, After: after }] };
+            Rows: [{ Title: 'Example', Type: 'Movie', Before: before, After: after }], ...preview };
         else if (path === 'POST Imports/123/Confirm') status = 'Applied';
         else if (path === 'POST Imports/123/Undo') status = 'Undone';
         else if (path === 'GET Sync' && withdrawn) body = { Enabled: true, Name: 'A', Restricted: true, Jellyfin: { Links: [] },
@@ -159,6 +161,7 @@ async function run() {
         else if (path === 'GET Wrapped/Users') { assert.ok(yearly.Administrator, 'only an administrator asks for the others'); body = people; }
         else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); if (guests === null) return {ok:false,status:500}; body = guests; }
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
+        else if (path === 'DELETE Wrapped' && halfErased) { yearly = {...yearly, Enabled:false}; return {ok:false,status:500}; }
         else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
         else if (path === 'GET Wrapped/Users/gone/' + last) return {ok:false,status:404};
         else if (/^GET Wrapped\/((Users\/def|Guests\/g1)\/)?\d+$/.test(path)) body = {Asked:path};
@@ -242,7 +245,19 @@ async function run() {
     approved = true;
     await click('Confirmar cambios');
     assert.equal(status, 'Applied');
+    // Some titles were deleted or changed since then, and at last all of them.
+    preview = { Kept: 1 };
     await click('Ver cambios');
+    assert.match(panel.textContent, /modificó después: 1 título\./);
+    assert.ok(find('Deshacer cambios'));
+    await click('Ver cambios');
+    preview = { Kept: 2, Rows: [] };
+    await click('Ver cambios');
+    assert.ok(/modificó después: 2 títulos\./.test(panel.textContent) && !find('Deshacer cambios'), 'nothing left to undo');
+    await click('Ver cambios');
+    preview = undefined;
+    await click('Ver cambios');
+    assert.ok(!/modificó después/.test(panel.textContent));
     await click('Deshacer cambios');
     assert.equal(status, 'Undone');
     status = 'Undoing';
@@ -433,6 +448,9 @@ async function run() {
     assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/);
     down = false;
     assert.match(block.textContent, /Todavía no hay nada que enseñar/);
+    yearly.Years = [last - 2];
+    await reopen();
+    assert.ok(/Años anteriores/.test(block.textContent) && !/Todavía no hay nada/.test(block.textContent), 'an older year is something to show');
     yearly.Years = [last + 1];
     await reopen();
     assert.match(block.textContent, new RegExp('El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año'));
@@ -508,9 +526,13 @@ async function run() {
     assert.ok(!/No se pudo leer/.test(block.textContent));
     approved = false;
     await click('Borrar mis datos');
-    assert.match(prompt, /no se podrá recuperar/);
+    assert.match(prompt, /no se podrá recuperar\. Se dejará de apuntar/);
     assert.ok(yearly.Years.length, 'erasing asks first');
-    approved = true;
+    approved = halfErased = true;
+    await click('Borrar mis datos');
+    assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/);
+    assert.ok(!block.querySelector('input[type=checkbox]').checked, 'an erasure that stops halfway shows what was left');
+    halfErased = false;
     find('Borrar mis datos').focus();
     await click('Borrar mis datos');
     assert.match(block.textContent, /Datos borrados/);
@@ -523,6 +545,18 @@ async function run() {
     // The rest of the block, after errors and answers that come late.
     yearly = {...yearly, RecoveryRequired:false};
     seerr = true; ticket = 'Pending'; quotaFull = false; elsewhere = true; importsFail = false; status = 'Pending'; approved = true;
+    await reopen();
+    // A button is off while it works, and then has the focus again unless something else took it.
+    find('Actualizar peticiones').focus();
+    await click('Actualizar peticiones');
+    assert.equal(doc.activeElement, find('Actualizar peticiones'), 'the focus stays on the button');
+    // The keys cannot be read, and everything else still works.
+    keysFail = true;
+    await reopen();
+    assert.match(panel.textContent, /No se han podido leer tus claves/);
+    assert.ok(block.querySelector('input[type=checkbox]') && panel.querySelector('.sync-panel').textContent.includes('Sincronización entre cuentas')
+        && find('Enviar a Seerr'), 'the rest does not depend on the keys');
+    keysFail = false;
     await reopen();
     // The quota can be looked at without losing the offer to ask anyway.
     await click('Enviar a Seerr');

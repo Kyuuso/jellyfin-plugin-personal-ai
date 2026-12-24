@@ -20,6 +20,7 @@ await Long();
 await Deleted();
 await Watched();
 VersionChecks.Run(Check);
+ImportChecks.Run(Check);
 Console.WriteLine($"{count} checks passed");
 
 // A returns to a state in which it does not know what it had already shared.
@@ -502,12 +503,36 @@ async Task Deleted()
     a.Start();
     string[] Left(Guid owner) => [.. Directory.GetFileSystemEntries(folder, $"{owner:N}*", SearchOption.AllDirectories).Select(Path.GetFileName)!,
         .. keys.List(owner).Select(k => k.Name)];
+    // This one only has lines in the import file of the Wrapped.
+    var listed = Guid.NewGuid();
+    Directory.CreateDirectory(Path.Combine(folder, "wrapped"));
+    void List() => File.WriteAllText(plays.ImportFile, $"{{\"User\":\"{listed:N}\",\"Start\":\"2025-01-01T00:00:00Z\"}}\n");
+    List();
+    var clock = new Later();
     async Task Sweep(params Guid[] users) => await new DeletedUsers(Double.Of<IUserManager>(("GetUsersIds", _ => users)), a.Engine, keys, imports,
-        requests, plays, new PlayTracker(plays, TimeProvider.System)).Sweep();
+        requests, plays, new PlayTracker(plays, TimeProvider.System), new Absences(Path.Combine(folder, "missing.json"), clock)).Sweep();
+    bool Whole() => Left(gone).Length == 4 && new[] { damaged, agent, requested }.All(u => Left(u).Length == 1) && plays.Owners().Contains(listed);
+    clock.Days = -40;
     await Sweep();
-    Check(Left(gone).Length == 4 && new[] { damaged, agent, requested }.All(u => Left(u).Length == 1), "nothing is deleted when the users cannot be read");
+    clock.Days = 0;
+    await Sweep();
+    Check(Whole(), "nothing is deleted when the users cannot be read");
+    // Jellyfin started with a new database, which has another user.
+    await Sweep(Guid.NewGuid());
+    clock.Days = 29;
+    await Sweep(Guid.NewGuid());
+    Check(Whole() && Left(stays).Length == 3, "nor when Jellyfin starts with another database");
+    await Sweep(stays, gone, damaged, agent, requested, listed);
+    Check(!File.Exists(Path.Combine(folder, "missing.json")), "with the right one nobody is missing");
+    clock.Days = 40;
     await Sweep(stays);
-    Check(new[] { gone, damaged, agent, requested }.All(u => Left(u).Length == 0) && Left(stays).Length == 3, "only what belonged to deleted users goes");
+    clock.Days = 69;
+    await Sweep(stays);
+    Check(Whole(), "the time starts again when they go missing again");
+    clock.Days = 70;
+    await Sweep(stays);
+    Check(new[] { gone, damaged, agent, requested }.All(u => Left(u).Length == 0) && plays.Owners().Length == 0 && Left(stays).Length == 3,
+        "only what belonged to deleted users goes, a month later");
     Check(b.Account.Links.Count == 0, "and the other server knows that the link ended");
 }
 

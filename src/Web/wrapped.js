@@ -376,7 +376,8 @@
             }, top.map(x => x.cover));
         }
 
-        if (s.ranking) {
+        // Without anything to count, everybody would be the first one.
+        if (s.ranking && s.seconds) {
             const rows = places(s.ranking);
             const most = Math.max(...s.ranking.hours, .1);
             const own = s.ranking.hours[s.ranking.place - 1];
@@ -385,7 +386,8 @@
             const figure = value => value < 10 ? Math.round(value * 10) / 10 : Math.round(value);
             const here = s.seconds / 3600, above = s.ranking.hours[s.ranking.place - 2] ?? Infinity, below = s.ranking.hours[s.ranking.place] ?? 0;
             const mine = Math.abs(here - own) < .06 && figure(above) >= figure(here) && figure(here) >= figure(below) ? s.seconds : own * 3600;
-            page('ranking', '#1d1346', '#c9adff', `Clasificación: puesto ${s.ranking.place} de ${s.ranking.hours.length}, con ${hours(mine).full}.`, (c, _, accent) => {
+            const shown = hours(mine).text === '0' ? lasted(mine) : hours(mine).full;
+            page('ranking', '#1d1346', '#c9adff', `Clasificación: puesto ${s.ranking.place} de ${s.ranking.hours.length}, con ${shown}.`, (c, _, accent) => {
                 put(c, 'En este servidor vas', M, 260, { size: 64, weight: 700 });
                 put(c, number(s.ranking.place) + '.º', M - 8, 340, { size: 320, least: 200, weight: 900, color: accent });
                 put(c, `de ${number(s.ranking.hours.length)} personas, por horas de películas y series`, M, 700, { size: 50, lines: 2, weight: 500, color: SOFT });
@@ -418,7 +420,7 @@
                         }
                     };
                     write(number(row.place) + '.º' + (row.you ? '  Tú' : ''), M + 28, y + 14, { size: 48, weight: row.you ? 900 : 700, width: 400 });
-                    write(hours(row.you ? mine : row.hours * 3600).full, W - M - 28, y + 18, { size: 42, weight: 700, align: 'right', width: 420 });
+                    write(row.you ? shown : hours(row.hours * 3600).full, W - M - 28, y + 18, { size: 42, weight: 700, align: 'right', width: 420 });
                     y += 104;
                 }
             });
@@ -430,7 +432,7 @@
             show && [count(sum(s.shows, x => x.episodes), 'capítulo', 'capítulos'), show.name],
             s.genres.length && s.labelled >= 5 && [s.genres[0].name, 'género favorito'],
             s.songs.length && [count(Math.round(s.music / 60), 'minuto de música', 'minutos de música'), s.artists[0]?.name || s.songs[0].name],
-            s.ranking && [`Puesto ${s.ranking.place} de ${s.ranking.hours.length}`, 'en este servidor']
+            s.ranking && s.seconds && [`Puesto ${s.ranking.place} de ${s.ranking.hours.length}`, 'en este servidor']
         ].filter(Boolean);
         const wall = [...new Set([...s.shows.slice(0, 3), ...s.films.slice(0, 3)].sort((a, b) => b.seconds - a.seconds).map(x => x.cover).filter(Boolean))].slice(0, 3);
         page('summary', '#1b1036', '#c792ea', `Resumen de ${s.year}: ${facts.map(f => f.join(', ')).join('. ') || 'sin datos'}.`, (c, images, accent) => {

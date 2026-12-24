@@ -300,6 +300,13 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
         NullLogger<JellyfinDbContext>.Instance, Double.Of<IJellyfinDatabaseProvider>(), new NoLockBehavior(NullLogger<NoLockBehavior>.Instance));
 }
 
+internal sealed class Later : TimeProvider
+{
+    internal int Days;
+    private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow() => _now.AddDays(Days);
+}
+
 // An object of an interface of Jellyfin that only knows how to do these things. The rest answers nothing.
 internal class Double : DispatchProxy
 {

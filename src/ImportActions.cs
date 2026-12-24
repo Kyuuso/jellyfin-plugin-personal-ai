@@ -56,7 +56,7 @@ public sealed partial class PersonalAIController
             return Ok(imports.List(owner.Id).Select(b => new
             {
                 b.Id, b.Agent, b.Source, b.Status, b.Created, b.Reviewed, b.Skipped,
-                Matched = b.Rows.Length, Changes = b.Affected.Count(r => r.Before != r.After)
+                Matched = b.Rows.Length, Changes = b.Affected.Count(r => r.Shown() != r.After)
             }).ToArray());
     }
 
@@ -101,17 +101,19 @@ public sealed partial class PersonalAIController
             var items = catalog.Visible(rows.Select(r => r.Id).ToArray());
             var kept = 0;
             ImportRow[] hidden = [];
-            if (recovering)
+            // Undoing leaves alone the titles deleted or changed since then, and an interrupted batch can always be closed.
+            if (recovering || batch.Status == "Applied")
             {
                 // Titles in a library this account cannot open now can still be undone later.
                 hidden = rows.Where(r => !items.ContainsKey(r.Id) && library.GetItemById(r.Id) is { } item
                     && ImportCatalog.SameItem(r, item) && catalog.Transition(r, item, true, false, false)).ToArray();
-                // An interrupted batch must always be closable. Leave alone the titles deleted or changed since then.
                 var open = rows.Where(r => items.TryGetValue(r.Id, out var item) && ImportCatalog.SameItem(r, item)
-                    && catalog.Transition(r, item, true, false, true)).ToArray();
+                    && catalog.Transition(r, item, true, false, recovering)).ToArray();
                 kept = rows.Length - open.Length - hidden.Length;
                 rows = open;
+                if (undo && !recovering && rows.Length == 0) return Conflict("Nothing left to undo.");
             }
+            else if (batch.Status == "Undone") rows = rows.Where(r => items.TryGetValue(r.Id, out var item) && ImportCatalog.SameItem(r, item)).ToArray();
             if (rows.Any(r => !items.TryGetValue(r.Id, out var item) || !ImportCatalog.SameItem(r, item)))
                 return Conflict("Library access or title changed.");
             if (action == "Confirm" && batch.ServiceAuthorization is { } auth)
@@ -122,8 +124,8 @@ public sealed partial class PersonalAIController
             }
             if (action == "Preview")
                 return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped, Kept = kept, Hidden = hidden.Length,
-                    Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Before.ChangesFrom(r.After),
-                        After = r.After.ChangesFrom(r.Before) }).ToArray() });
+                    Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Shown().ChangesFrom(r.After),
+                        After = r.After.ChangesFrom(r.Shown()) }).ToArray() });
 
             // Check the entire batch before touching anything. Recheck each item at write time.
             if (rows.Any(r => !catalog.Transition(r, items[r.Id], undo, false, recovering)))
@@ -149,15 +151,15 @@ public sealed partial class PersonalAIController
                     if (!undo) imports.Save(owner.Id, batch.FailedAt(index));
                     return Conflict("Data changed during import.");
                 }
-                if (row.Before.Played != row.After.Played)
-                    sync.RecordImport(owner.Id, row.Id, undo ? row.Before : row.After);
+                if (row.Shown().Played != row.After.Played)
+                    sync.RecordImport(owner.Id, row.Id, undo ? row.Shown() : row.After);
                 catalog.WriteVersions(row, undo);
             }
             sync.Flush();
             // What could not be reached stays as an applied import, which can be undone or deleted.
             imports.Save(owner.Id, hidden.Length > 0
                 ? batch with { Rows = hidden, Attempted = hidden.Length, Status = "Applied", Reviewed = DateTimeOffset.UtcNow }
-                : batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
+                : batch with { Rows = rows, Attempted = rows.Length, Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
             return NoContent();
         }
     }

@@ -457,7 +457,7 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     watched = next(r for r in rows["Rows"] if r["Type"] == "Movie")
     assert watched["Item"] == movie and watched["Finished"] is True and 70 <= watched["Seconds"] <= 90
     assert next(r for r in rows["Rows"] if r["Type"] == "Audio")["Item"] == song
-    assert rows["Name"] == "Demo" and set(rows["Visible"]) == {movie, song} and rows["Later"] == [] and not rows.get("Ranking")
+    assert rows["Name"] == "Demo" and set(rows["Visible"]) == {movie, song} and rows["Finished"] == [] and not rows.get("Ranking")
     assert state["Administrator"] is False and api("/AI/Wrapped", token=admin)["Administrator"] is True
 
     # The background music of the Wrapped is only a file for Jellyfin.

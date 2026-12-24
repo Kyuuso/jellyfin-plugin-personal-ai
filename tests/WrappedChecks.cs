@@ -137,6 +137,17 @@ internal static class WrappedChecks
         p.Start(1000);
         p.Stop(p.Watch(1000, 4800));
         check(Last().Group == first.Group && Last().Id != first.Id && Last().Finished && !first.Finished, "wrapped: a resumed playback keeps its group");
+        // The player went quiet in the last tenth and then went on, so the end is not another time.
+        p = New();
+        p.Start();
+        p.Stop(p.Watch(0, 5460));
+        first = Last();
+        p.Start(5460);
+        p.Stop(p.Watch(5460, 300));
+        check(first.Finished && Last().Group == first.Group && Last().Id != first.Id, "wrapped: the end of a finished playback is the same time");
+        p.Start(1000);
+        p.Stop(p.Watch(1000, 100));
+        check(Last().Group != first.Group, "wrapped: going back to the middle of a finished one is another time");
         p.Start();
         p.Stop(p.Watch(0, 100));
         check(Last().Group != first.Group, "wrapped: seeing it again is another group");
@@ -226,6 +237,26 @@ internal static class WrappedChecks
         var failed = false;
         try { p.Stop(at); } catch (AggregateException) { failed = true; }
         check(failed && store.Read(friend, 2027).Length == 1, "wrapped: a failed write is reported and does not affect the others");
+        tracker.Sweep();
+        Directory.Delete(Path.Combine(folder, user.ToString("N"), "2027.jsonl"));
+        check(store.Read(user, 2027).Length == 0, "wrapped: it cannot be written yet");
+        tracker.Sweep();
+        tracker.Sweep();
+        check(store.Read(user, 2027) is [{ Seconds: 100 }] && store.Read(friend, 2027).Length == 1, "wrapped: it is written, once, as soon as it can be");
+
+        // The user erased everything before it could be written.
+        Directory.CreateDirectory(Path.Combine(folder, user.ToString("N"), "2028.jsonl"));
+        clock.Now = new(2028, 1, 5, 0, 0, 0, TimeSpan.Zero);
+        p = New();
+        p.Start();
+        at = p.Watch(0, 100);
+        try { p.Stop(at); } catch (AggregateException) { }
+        Directory.Delete(Path.Combine(folder, user.ToString("N"), "2028.jsonl"));
+        clock.Now += TimeSpan.FromSeconds(1);
+        store.Erase(user, clock.Now.UtcDateTime);
+        store.Enable(user, true, clock.Now.UtcDateTime);
+        tracker.Sweep();
+        check(store.Years(user).Length == 0, "wrapped: what was erased meanwhile is not written");
     }
 
     private static PlayRow Row(string id, DateTime start) =>
@@ -294,9 +325,10 @@ internal static class WrappedChecks
             check(!store.Enabled(busy) && Fails(() => store.Settings(busy)) && Fails(() => store.Enable(busy, true, day)),
                 "wrapped: settings that cannot be read now are not damaged settings");
             check(PlayYears.Ranking(store, user, [user, busy, third, gone], 2026, TimeZoneInfo.Utc) == null, "wrapped: no ranking when it is not known who takes part");
+            store.Erase(gone, day);
             File.WriteAllLines(store.ImportFile, [Line(busy, "b1"), Line(user, "u1"), Line(gone, "g1")]);
-            store.Tidy([user, busy, third]);
-            check(File.ReadAllLines(store.ImportFile).Length == 2 && !Directory.Exists(Path.Combine(folder, gone.ToString("N"))),
+            store.Tidy();
+            check(File.ReadAllLines(store.ImportFile) is [var one, var two] && one.Contains("b1") && two.Contains("u1"),
                 "wrapped: the account that cannot be read does not stop the cleaning, and keeps its lines");
             check(new PlayImport(store, () => library).Run().Imported == 1 && store.Read(user, 2025).Length == 1, "wrapped: nor the import of the others");
         }
@@ -320,17 +352,19 @@ internal static class WrappedChecks
         File.WriteAllLines(store.ImportFile, [Line(gone, "g1"), Line(user, "u2")]);
         File.SetLastWriteTimeUtc(store.ImportFile, day.AddYears(2));
         Directory.CreateDirectory(store.ImportFile + ".tmp");
-        new PlayImport(store, () => library).Start([user, busy, third], Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        new PlayImport(store, () => library).Start(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         check(store.Read(user, 2025).Length == 2, "wrapped: a cleaning that fails does not stop the import");
         Directory.Delete(store.ImportFile + ".tmp");
 
         // What belongs to nobody. The rest of the folder is not touched.
         Directory.CreateDirectory(Path.Combine(folder, "notes"));
-        Directory.CreateDirectory(Path.Combine(folder, gone.ToString("N")));
         File.WriteAllText(Of(gone, "2025.jsonl"), "");
-        store.Tidy([]);
-        check(Directory.Exists(Path.Combine(folder, gone.ToString("N"))), "wrapped: without a list of users no history is removed");
-        store.Tidy([user, busy, third]);
+        var listed = Guid.NewGuid();
+        File.WriteAllLines(store.ImportFile, [Line(listed, "x1"), Line(user, "u3"), "not json"]);
+        check(store.Owners().ToHashSet().SetEquals([user, busy, third, gone, listed]), "wrapped: everyone that has something here, also only in the import file");
+        store.Forget(gone);
+        store.Forget(listed);
+        check(File.ReadAllLines(store.ImportFile) is [_, "not json"], "wrapped: nothing of them stays in the import file");
         check(Directory.GetDirectories(folder).Select(Path.GetFileName).Order().SequenceEqual(new[] { user, busy, third }.Select(u => u.ToString("N")).Append("notes").Order()),
             "wrapped: an account that was deleted while the plugin was off leaves nothing either");
 
@@ -408,7 +442,7 @@ internal static class WrappedChecks
         check(!clean && store.Years(busy).Length == 0 && store.Settings(busy) is { Enabled: false, ErasedAt: not null }
             && File.ReadAllLines(store.ImportFile).Length == 2 && !File.Exists(store.ImportFile + ".tmp"),
             "wrapped: an import file that cannot be read does not stop the erasure, and leaves nothing behind");
-        store.Tidy([busy]);
+        store.Tidy();
         check(File.ReadAllLines(store.ImportFile) is ["not json"], "wrapped: what stayed in the import file goes when Jellyfin starts");
     }
 
@@ -521,12 +555,10 @@ internal static class WrappedChecks
         Leave([.. lines, Line(user, "h", "2026-06-10T23:00:00Z"), Line(user, "i", "2026-06-11T01:00:00Z")]);
         store.Enable(user, true, active.AddDays(20));
         check(import.Run().Imported == 1 && Ids(user).SequenceEqual(["i"]), "wrapped: a newer file does not bring back what was erased");
-        store.Tidy([user, off]);
+        store.Tidy();
         var left = File.ReadAllText(store.ImportFile);
-        check(left.Contains("\"i\"") && !left.Contains("\"h\"") && !left.Contains("\"a\"") && !left.Contains(other.ToString("N")) && left.Contains(off.ToString("N")),
-            "wrapped: at the start, erased rows and those of deleted accounts leave the file");
-        store.Tidy([]);
-        check(File.ReadAllText(store.ImportFile) == left, "wrapped: without a list of users nothing is removed");
+        check(left.Contains("\"i\"") && !left.Contains("\"h\"") && !left.Contains("\"a\"") && left.Contains(other.ToString("N")) && left.Contains(off.ToString("N")),
+            "wrapped: at the start, erased rows leave the file");
 
         // The row belongs to the ID of the account, whatever its name is now.
         var renamed = Guid.NewGuid();
@@ -546,7 +578,7 @@ internal static class WrappedChecks
             && guests.Read(Guid.NewGuid()).Length == 0 && guests.Read(renamed).Length == 0, "wrapped: each one has only their rows, linked to the library");
         check(import.Run() is { Imported: 1, Bad: 1 } && Ids(renamed).SequenceEqual(["k6"]) && !Directory.EnumerateDirectories(folder).Any(d => d.EndsWith(people[0].Id.ToString("N"))),
             "wrapped: they are not imported nor reported as bad lines, and a user's line stays theirs");
-        store.Tidy([user, renamed]);
+        store.Tidy();
         check(guests.List(TimeZoneInfo.Utc).Length == 2, "wrapped: tidying the file keeps them");
         Leave(Of("Luis", "k3", "2024-05-01T00:00:00Z"));
         check(guests.List(TimeZoneInfo.Utc).Single().Name == "Luis" && guests.Read(people[0].Id).Length == 0, "wrapped: without their lines they are gone");

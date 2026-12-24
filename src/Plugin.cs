@@ -33,7 +33,7 @@ public sealed class Services : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)
     {
         services.AddSingleton(provider => new AccessStore(Path.Combine(
-            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "keys.json")));
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "keys.json"), provider.GetRequiredService<ILogger<AccessStore>>()));
         services.AddSingleton(provider => new ImportStore(Path.Combine(
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "imports")));
         services.AddSingleton(provider => new SyncStore(Path.Combine(
@@ -59,26 +59,51 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton(provider => new PlayGuests(provider.GetRequiredService<PlayStore>(), provider.GetRequiredService<PlayLibrary>().Titles));
         services.AddHostedService<PlayRecorder>();
         services.AddHostedService<ProfileLink>();
+        services.AddSingleton(provider => new Absences(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "missing.json"), TimeProvider.System));
         services.AddSingleton<DeletedUsers>();
         services.AddHostedService<Leftovers>();
         services.AddScoped<IEventConsumer<UserDeletedEventArgs>>(provider => provider.GetRequiredService<DeletedUsers>());
     }
 }
 
+// Since when Jellyfin does not know the owner of something saved here. It may only have started with a new or an older database,
+// and what is erased does not come back with the right one.
+internal sealed class Absences(string path, TimeProvider clock)
+{
+    internal static readonly TimeSpan Grace = TimeSpan.FromDays(30);
+
+    // The ones that have been missing for long enough.
+    internal Guid[] Gone(IEnumerable<Guid> owners, IReadOnlySet<Guid> known)
+    {
+        Dictionary<Guid, DateTimeOffset> before = [];
+        try { if (File.Exists(path)) before = JsonSerializer.Deserialize<Dictionary<Guid, DateTimeOffset>>(File.ReadAllBytes(path)) ?? []; }
+        // Without the dates, the time starts again.
+        catch (JsonException) { }
+        var now = clock.GetUtcNow();
+        var missing = owners.Where(owner => !known.Contains(owner)).Distinct()
+            .ToDictionary(owner => owner, owner => before.TryGetValue(owner, out var since) && since < now ? since : now);
+        if (missing.Count == 0) SafeFile.Erase(path);
+        else SafeFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(missing));
+        return [.. missing.Where(m => now - m.Value >= Grace).Select(m => m.Key)];
+    }
+}
+
 // Without this, the history and the tokens of a deleted user stay on disk, and nobody can withdraw them.
 internal sealed class DeletedUsers(IUserManager users, SyncEngine engine, AccessStore keys, ImportStore imports, SeerrHub requests,
-    PlayStore plays, PlayTracker tracker) : IEventConsumer<UserDeletedEventArgs>
+    PlayStore plays, PlayTracker tracker, Absences absences) : IEventConsumer<UserDeletedEventArgs>
 {
     public Task OnEvent(UserDeletedEventArgs eventArgs) => Forget(eventArgs.Argument.Id);
 
-    // The ones that were deleted while the plugin was not loaded. The Wrapped looks for its own, see PlayStore.Tidy.
+    // The ones that were deleted while the plugin was not loaded.
     internal async Task Sweep()
     {
         // Before the list of users, so that somebody created meanwhile is not taken for a deleted one.
-        var owners = engine.Store.Stored().Concat(keys.Owners()).Concat(imports.Owners()).Concat(requests.Owners()).Distinct().ToArray();
+        var owners = engine.Store.Stored().Concat(keys.Owners()).Concat(imports.Owners()).Concat(requests.Owners())
+            .Concat(plays.Owners()).ToArray();
         var known = users.GetUsersIds().ToHashSet();
         // Jellyfin always has a user, so none means that the list could not be read.
-        if (known.Count > 0) await Task.WhenAll(owners.Where(owner => !known.Contains(owner)).Select(Forget));
+        if (known.Count > 0) await Task.WhenAll(absences.Gone(owners, known).Select(Forget));
     }
 
     // A step that fails, for example with a full disk, must not leave the rest behind. Jellyfin logs the error.
@@ -88,24 +113,23 @@ internal sealed class DeletedUsers(IUserManager users, SyncEngine engine, Access
         Task.Run(() => { foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id); }));
 }
 
-// Jellyfin does not start if one of its services cannot be created, and a damaged file of keys prevents creating the others.
-internal sealed class Leftovers(IServiceProvider services, ILogger<Leftovers> logger) : IHostedService
+// Jellyfin does not start if one of its services cannot be created, and these need files that may not be readable now.
+internal sealed class Leftovers(IServiceProvider services, ILogger<Leftovers> logger) : BackgroundService
 {
-    // Jellyfin must not wait for it to start.
-    public Task StartAsync(CancellationToken cancellationToken)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _ = Task.Run(async () =>
+        // Jellyfin must not wait for it to start.
+        await Task.Yield();
+        using var daily = new PeriodicTimer(TimeSpan.FromDays(1));
+        do
         {
             try { await services.GetRequiredService<DeletedUsers>().Sweep(); }
             catch (Exception ex)
             {
                 logger.LogWarning("Jellyfin Personal Sync & AI could not look for the data of deleted users ({Kind})", ex.GetType().Name);
             }
-        }, cancellationToken);
-        return Task.CompletedTask;
+        } while (await daily.WaitForNextTickAsync(stoppingToken));
     }
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
 // File Transformation provides the web hook. Never rewrite Jellyfin's index.html on disk.

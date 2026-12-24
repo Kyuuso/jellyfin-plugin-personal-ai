@@ -122,7 +122,13 @@ function conditions() {
     same([music.seconds, music.music, music.marathon, music.night.times, music.genres.length], [0, 27000, null, 0, 0]);
     same(keys(stats([1, 2, 3, 4].map(n => song('C' + n, 'Grupo', day + '10:00:00Z')))), ['intro', 'summary']);
 
-    assert.ok(keys(stats([], { Ranking: { Hours: [3, 2, 1], Place: 2 } })).includes('ranking'));
+    const placed = { Ranking: { Hours: [3, 2, 1], Place: 2 } };
+    assert.ok(keys(stats([film('A', '2026-03-01T10:00:00Z', 7200)], placed)).includes('ranking'));
+    // The server gives the first place to whoever asks when nobody has seen anything.
+    for (const rows of [[], [1, 2, 3, 4, 5].map(n => song('C' + n, 'Grupo', `2026-05-02T0${n}:00:00Z`))]) {
+        const shown = api.screens(stats(rows, { Ranking: { Hours: [0, 0, 0], Place: 1 } }));
+        assert.ok(!shown.some(page => page.key === 'ranking') && !/Puesto/.test(shown.at(-1).alt), 'no place without films or series');
+    }
     const many = { hours: Array.from({ length: 100 }, (_, i) => 100 - i), place: 50 };
     same(api.places(many).map(p => p.place), [1, 2, 3, 48, 49, 50, 51, 52]);
     assert.equal(api.places(many).filter(p => p.you).length, 1);
@@ -179,6 +185,8 @@ async function words() {
     // Nor more than whoever comes before: the server rounds two hours and a quarter down, and here they would go up.
     const under = await drawn([film('Uno', '2026-03-01T20:00:00Z', 8100, { Finished: true })], { Ranking: { Hours: [5, 2.2, 2.2], Place: 3 } });
     same([under.written.filter(w => w.text === '2,2 horas').length, under.written.filter(w => w.text === '2,3 horas' && w.clip).length], [3, 0], 'the last one does not pass the one before');
+    const little = await drawn([film('Uno', '2026-03-01T20:00:00Z', 90)], { Ranking: { Hours: [5, 0, 0], Place: 2 } });
+    assert.match(little.alts, /Clasificación: puesto 2 de 3, con 2 minutos\./);
     // In another time zone the year of the server is not cut at the same moment, and then its figure stays.
     const apart = await drawn([film('Uno', '2026-03-01T20:00:00Z', 7200, { Finished: true })], { Ranking: { Hours: [500, 120.5, 2.2], Place: 2 } });
     assert.match(apart.alts, /con 121 horas\./);

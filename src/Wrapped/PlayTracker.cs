@@ -9,13 +9,19 @@ internal sealed class PlayTracker(PlayStore store, TimeProvider clock)
     // Jellyfin closes a playback by itself about five minutes after the last report. This is only in case it does not.
     internal static readonly TimeSpan Idle = TimeSpan.FromMinutes(10);
     // The start of a playback and its first progress can arrive in the opposite order.
-    private static readonly TimeSpan Late = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Delay = TimeSpan.FromSeconds(5);
+
+    private static bool Late(PlayRow row, long position) => row.Runtime is > 0 and var length && position >= length * 0.9 * TimeSpan.TicksPerSecond;
+
+    private sealed record Kept(Guid User, PlayRow Row, bool Resumed, bool Ending);
 
     private sealed class Open(PlayRow row, string? play, long from, long now)
     {
         internal readonly PlayRow Row = row;
         internal readonly string? Play = play;
         internal readonly bool Resumed = from > 0;
+        // It goes on from the last tenth, when it already counts as finished.
+        internal readonly bool Ending = Late(row, from);
         internal readonly long Opened = now;
         internal long At = now;
         internal long Position = from;
@@ -24,6 +30,8 @@ internal sealed class PlayTracker(PlayStore store, TimeProvider clock)
     }
 
     private readonly Dictionary<(string Session, Guid Item, Guid User), Open> _open = [];
+    // What could not be written, for example because a backup had the file.
+    private readonly List<Kept> _unsaved = [];
     private readonly Lock _gate = new();
 
     // "describe" gives the title, without the fields that depend on the playback.
@@ -41,7 +49,7 @@ internal sealed class PlayTracker(PlayStore store, TimeProvider clock)
             {
                 var key = (report.Session, report.Item, user);
                 var open = _open.GetValueOrDefault(key);
-                if (open != null && (!start || clock.GetElapsedTime(open.Opened) < Late))
+                if (open != null && (!start || clock.GetElapsedTime(open.Opened) < Delay))
                 {
                     Count(open, report.Position, report.Paused);
                     continue;
@@ -92,25 +100,36 @@ internal sealed class PlayTracker(PlayStore store, TimeProvider clock)
     internal void Finish(Guid? user = null) => Close(o => user == null || o.Key.User == user);
     internal void Drop(Guid user)
     {
-        lock (_gate) foreach (var key in _open.Keys.Where(k => k.User == user).ToArray()) _open.Remove(key);
+        lock (_gate)
+        {
+            foreach (var key in _open.Keys.Where(k => k.User == user).ToArray()) _open.Remove(key);
+            _unsaved.RemoveAll(k => k.User == user);
+        }
     }
 
     private void Close(Func<KeyValuePair<(string Session, Guid Item, Guid User), Open>, bool> which)
     {
         var closed = new List<(Guid, Open)>();
+        Kept[] before;
         lock (_gate)
+        {
+            before = [.. _unsaved];
+            _unsaved.Clear();
             foreach (var pair in _open.Where(which).ToArray())
             {
                 _open.Remove(pair.Key);
                 closed.Add((pair.Key.User, pair.Value));
             }
+        }
+        // That it still fails was already said the first time.
+        Write(before);
         Save(closed);
     }
 
-    // Outside the lock, since it waits for the disk. One that fails must not lose the others.
+    // Outside the lock, since it waits for the disk.
     private void Save(List<(Guid User, Open Play)> closed)
     {
-        List<Exception>? failed = null;
+        var rows = new List<Kept>();
         foreach (var (user, open) in closed)
         {
             var seconds = (int)open.Watched.TotalSeconds;
@@ -118,10 +137,24 @@ internal sealed class PlayTracker(PlayStore store, TimeProvider clock)
             if (seconds < PlayRow.Least(open.Row.Type)) continue;
             var id = Guid.NewGuid().ToString("N");
             // Jellyfin takes a playback that ends without a position as finished, so its own answer is not used.
-            var finished = open.Row.Runtime is > 0 and var length && open.Position >= length * 0.9 * TimeSpan.TicksPerSecond;
-            try { store.Add(user, open.Row with { Id = id, Group = id, Seconds = seconds, Finished = finished }, open.Resumed); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { (failed ??= []).Add(ex); }
+            rows.Add(new(user, open.Row with { Id = id, Group = id, Seconds = seconds, Finished = Late(open.Row, open.Position) }, open.Resumed, open.Ending));
         }
-        if (failed != null) throw new AggregateException(failed);
+        if (Write(rows) is { Count: > 0 } failed) throw new AggregateException(failed);
+    }
+
+    // One that fails must not lose the others. It is tried again each minute, and when Jellyfin stops.
+    private List<Exception> Write(IEnumerable<Kept> rows)
+    {
+        var failed = new List<Exception>();
+        foreach (var kept in rows)
+        {
+            try { store.Add(kept.User, kept.Row, kept.Resumed, kept.Ending); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failed.Add(ex);
+                lock (_gate) _unsaved.Add(kept);
+            }
+        }
+        return failed;
     }
 }

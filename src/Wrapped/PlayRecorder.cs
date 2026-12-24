@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.PersonalAI.Wrapped;
 
 // Listens to the players. UserDataSaved is not enough, since it also happens when a title is marked by hand.
-internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager library, IUserManager users, PlayImport import,
+internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager library, PlayImport import,
     PlayTracker tracker, ILogger<PlayRecorder> logger)
     : IHostedService, IDisposable
 {
@@ -23,7 +23,7 @@ internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager lib
         sessions.PlaybackStopped += OnStop;
         _sweeper = new(_ => Try(tracker.Sweep), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
         // Jellyfin must not wait for it to start.
-        _ = Task.Run(() => import.Start(users.GetUsersIds(), logger), cancellationToken);
+        _ = Task.Run(() => import.Start(logger), cancellationToken);
         return Task.CompletedTask;
     }
 

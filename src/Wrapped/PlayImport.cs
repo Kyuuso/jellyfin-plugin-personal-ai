@@ -68,11 +68,11 @@ internal sealed class PlayImport(PlayStore store, Func<IEnumerable<PlayTitle>> l
 {
     private const int Batch = 2000;
 
-    // The import does not need the cleaning: it leaves out by itself what was erased, and accounts that do not exist.
-    internal void Start(IEnumerable<Guid> users, ILogger logger)
+    // The import does not need the cleaning: it leaves out by itself what was erased.
+    internal void Start(ILogger logger)
     {
-        try { store.Tidy(users); }
-        catch (Exception ex) { logger.LogWarning("Wrapped could not remove what was erased or belongs to deleted accounts ({Kind})", ex.GetType().Name); }
+        try { store.Tidy(); }
+        catch (Exception ex) { logger.LogWarning("Wrapped could not remove what was erased ({Kind})", ex.GetType().Name); }
         Run(null, logger);
     }
 

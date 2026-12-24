@@ -86,7 +86,7 @@ internal sealed class PlayStore(string folder)
     }
 
     // Returns false for what the user no longer wants, for example because it was erased while it was playing.
-    internal bool Add(Guid owner, PlayRow row, bool resumed)
+    internal bool Add(Guid owner, PlayRow row, bool resumed, bool ending = false)
     {
         var account = Get(owner);
         lock (account)
@@ -95,7 +95,7 @@ internal sealed class PlayStore(string folder)
             var last = account.Last ??= Latest(owner);
             if (Key(row) is { } key)
             {
-                if (resumed && last.TryGetValue(key, out var known) && !known.Finished) row = row with { Group = known.Group };
+                if (resumed && last.TryGetValue(key, out var known) && (ending || !known.Finished)) row = row with { Group = known.Group };
                 last[key] = (row.Group, row.Finished);
             }
             try { Append(RowsFile(owner, row.Start.Year), [row]); }
@@ -180,11 +180,11 @@ internal sealed class PlayStore(string folder)
         lock (account)
         {
             var path = RowsFile(owner, year);
-            return File.Exists(path) ? [.. Lines(path).Select(Parse).OfType<PlayRow>()] : [];
+            return File.Exists(path) ? [.. Lines(path).Select(Parse).OfType<PlayRow>().DistinctBy(r => r.Id)] : [];
         }
     }
 
-    // Leaves out a last line without its end.
+    // A row can be twice, when the disk failed after writing it. Leaves out a last line without its end.
     private static IEnumerable<string> Lines(string path)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -259,16 +259,14 @@ internal sealed class PlayStore(string folder)
 
     private void Withdraw(Guid owner) => Prune((user, _) => user != owner);
 
-    // Accounts that were deleted while this was off, and what a newer import file brought back.
-    internal void Tidy(IEnumerable<Guid> users)
+    // What a newer import file brought back after it was erased.
+    internal void Tidy() => Prune((user, start) => !(Known(user)?.ErasedAt is { } erased && !(start > erased)));
+
+    // Also the ones that only have lines in the import file.
+    internal Guid[] Owners()
     {
-        var known = users.ToHashSet();
-        // Jellyfin always has a user, so none means that the list could not be read.
-        if (known.Count == 0) return;
-        if (Directory.Exists(folder))
-            foreach (var path in Directory.GetDirectories(folder))
-                if (Guid.TryParseExact(Path.GetFileName(path), "N", out var user) && !known.Contains(user)) Directory.Delete(path, true);
-        Prune((user, start) => known.Contains(user) && !(Known(user)?.ErasedAt is { } erased && !(start > erased)));
+        lock (ImportGate)
+            return [.. SafeFile.Owners(folder), .. File.Exists(ImportFile) ? ImportLines().Select(l => Origin(l)?.User).OfType<Guid>().Distinct() : []];
     }
 
     // Rewrites the import file without the rows that do not pass. A line without a readable user stays, since it may be of anyone.

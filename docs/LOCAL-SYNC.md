@@ -37,7 +37,7 @@ El receptor entrega un identificador de sesión público mediante HTTP 428 al em
 ## Comportamiento y límites de esta prueba
 
 - Si paras un título en un servidor y lo terminas en otro antes de la siguiente consulta, de unos 30 segundos, el perfil pide elegir.
-- Al borrar un usuario de Jellyfin se retiran sus vínculos y servicios, y se elimina todo lo que el plugin guardaba de su cuenta, también sus claves e importaciones.
+- Al borrar un usuario de Jellyfin se retiran sus vínculos y servicios, y se elimina todo lo que el plugin guardaba de su cuenta, también sus claves e importaciones. Si el plugin estaba apagado, se hace cuando la cuenta lleva 30 días sin aparecer. Así no se pierde nada si Jellyfin arranca un día con una base de datos nueva o antigua.
 - Si cambias permisos en otra página mientras se confirma un vínculo, puede aparecer un error aunque el vínculo haya quedado activo. La lista de conexiones muestra el estado real.
 - Con el plugin quitado, la sincronización desactivada o `sync.json` ilegible no se anota nada. Lo que se vea entonces no se comparte al volver a activarla. Para compartir un título, quítalo de vistos y vuelve a marcarlo.
 - Una consulta de disponibilidad que coincida con una actualización interna puede dar un servidor como desconocido. Al repetirla se resuelve.

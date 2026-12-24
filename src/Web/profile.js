@@ -265,6 +265,11 @@
             parent.append(el);
             return el;
         }
+        // A button that is off loses the focus, and whoever uses the keyboard would not know where they are.
+        function ready(el) {
+            el.disabled = false;
+            if (el.isConnected && (!document.activeElement || document.activeElement === document.body)) el.focus({ preventScroll: true });
+        }
         function button(parent, text, run, errors = feedback) {
             const el = line(parent, 'button', text);
             el.type = 'button';
@@ -274,7 +279,7 @@
                 errors.textContent = '';
                 // What it wrote to may have been drawn again meanwhile, and nobody would see it there.
                 try { await run(); } catch (error) { (errors.isConnected ? errors : status).textContent = error.message; }
-                finally { el.disabled = false; }
+                finally { ready(el); }
             };
             return el;
         }
@@ -308,7 +313,8 @@
                 return opener;
             };
             if (years.includes(last)) view(parent, user ? 'Ver el Wrapped de ' + last : 'Ver mi Wrapped de ' + last, last).className = 'ai-approve';
-            else line(parent, 'p', years.includes(last + 1) ? 'El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año.' : 'Todavía no hay nada que enseñar.');
+            else if (years.includes(last + 1)) line(parent, 'p', 'El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año.');
+            else if (!old.length) line(parent, 'p', 'Todavía no hay nada que enseñar.');
             if (!old.length) return;
             const more = fold(parent, 'Años anteriores', 'ai-files');
             for (const year of old) view(more, String(year), year);
@@ -335,13 +341,16 @@
                 if (on.isConnected) { on.disabled = false; if (!saved) on.checked = !on.checked; }
                 refocus();
             };
-            line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Al desmarcarlo se conserva lo apuntado.');
+            line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Si lo usan tres personas o más, tus horas de vídeo ' +
+                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado.');
             if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
             const years = t(info,'Years');
             if (t(info,'Enabled')) yearButtons(yearly, years, '');
             if (t(info,'Enabled') || years.length || t(info,'RecoveryRequired')) button(yearly, 'Borrar mis datos', async () => {
-                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borra el historial antiguo, y no se podrá recuperar.')) return;
-                await wrapped('DELETE');
+                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borra el historial antiguo, y no se podrá recuperar. ' +
+                    'Se dejará de apuntar hasta que lo vuelvas a marcar.')) return;
+                // It may have stopped halfway, and then the box is no longer what the server has.
+                try { await wrapped('DELETE'); } catch (error) { await refreshWrapped().catch(() => {}); refocus(); throw error; }
                 await refreshWrapped();
                 yearlyStatus.textContent = 'Datos borrados.';
                 refocus();
@@ -848,7 +857,7 @@
                 const quota = await request('GET', '/Quota', null, 'Requests');
                 if (node.open && node.isConnected && normalized(client.getCurrentUserId()) === id) showQuota(quota);
             } catch (error) { (offer ? quotaInfo : ticketFeedback).textContent = error.message; }
-            finally { el.disabled = false; }
+            finally { ready(el); }
         };
         const ticketStates = { Pending: 'Pendiente de tu confirmación', Rejected: 'Rechazada', Submitted: 'Enviada a Seerr',
             Revoked: 'Clave revocada', Expired: 'Caducada', Unavailable: 'Ya disponible, solicitada o bloqueada',
@@ -952,9 +961,14 @@
                     const label = pending ? 'Confirmar cambios' : 'Deshacer cambios';
                     const kept = t(preview, 'Kept');
                     const hidden = t(preview, 'Hidden');
-                    if (interrupted) line(details, 'small', 'Se restaurarán los cambios que llegaron a aplicarse.' +
-                        (kept ? ' Se dejarán como están ' + kept + ' títulos eliminados o modificados después.' : '') +
-                        (hidden ? ' Ahora no tienes acceso a ' + hidden + ' títulos. Seguirán en el historial para deshacerlos más adelante.' : ''));
+                    const titles = count => count + (count === 1 ? ' título' : ' títulos');
+                    const left = [
+                        interrupted && 'Se restaurarán los cambios que llegaron a aplicarse.',
+                        kept && 'No se tocará lo que se eliminó o modificó después: ' + titles(kept) + '.',
+                        hidden && 'Ahora no tienes acceso a ' + titles(hidden) + '. Se podrá deshacer más adelante desde este historial.'
+                    ].filter(Boolean).join(' ');
+                    if (left) line(details, 'small', left);
+                    if (state === 'Applied' && !t(preview, 'Rows').length) return;
                     button(details, label, async () => {
                         if (!confirm('¿' + label + ' de ' + t(batch, 'Agent') + ' en tu cuenta?')) return;
                         await imports('POST', path + (pending ? '/Confirm' : '/Undo'));
@@ -978,12 +992,13 @@
         }
         get('.ai-reload').onclick = () => { status.textContent = ''; return refreshImports().catch(report); };
         async function refresh() {
-            const entries = await request('GET');
+            // The rest does not depend on the keys.
+            const entries = await request('GET').catch(error => { report(error); return null; });
             list.replaceChildren();
             const heading = document.createElement('strong');
-            heading.textContent = entries.length ? 'Claves activas (' + entries.length + '/10)' : 'Sin claves activas';
+            heading.textContent = !entries ? 'No se han podido leer tus claves.' : entries.length ? 'Claves activas (' + entries.length + '/10)' : 'Sin claves activas';
             list.append(heading);
-            for (const entry of entries) {
+            for (const entry of entries || []) {
                 const row = document.createElement('div');
                 row.className = 'ai-saved';
                 const name = document.createElement('strong');
@@ -1086,7 +1101,7 @@
                 }
                 await refresh();
             } catch (error) { report(error); }
-            finally { submit.disabled = false; }
+            finally { ready(submit); }
         };
     }
 

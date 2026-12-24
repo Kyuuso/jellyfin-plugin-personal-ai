@@ -47,7 +47,7 @@ Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se puede
 - **Dónde:** en `DataPath/personal-ai/wrapped/<id del usuario>/<año>.jsonl`, y las preferencias en `settings.json`. Nada sale del servidor.
 - **Cuándo se ve:** el de cada año aparece cuando termina. Los anteriores están en **Años anteriores**.
 - **Clasificación:** muestra las horas de vídeo de quienes lo tienen activado, sin nombres. Con menos de tres personas no sale. En un grupo pequeño, alguien podría adivinar de quién son.
-- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer. Desmarcar la casilla deja de apuntar y oculta el Wrapped, también al administrador, hasta que se vuelva a marcar. Lo guardado se conserva. Al eliminar una cuenta de Jellyfin también se borra lo suyo. Si el plugin estaba apagado, se borra cuando vuelve a arrancar.
+- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer, y deja de apuntar hasta que se vuelva a marcar la casilla. Desmarcarla deja de apuntar y oculta el Wrapped, también al administrador, hasta que se marque de nuevo. Lo guardado se conserva. Al eliminar una cuenta de Jellyfin también se borra lo suyo. Si el plugin estaba apagado, se borra cuando la cuenta lleva 30 días sin aparecer en Jellyfin.
 
 ### Importar un historial anterior
 
@@ -106,13 +106,13 @@ Cada fila requiere `Type` y el `Id` local de Jellyfin o uno o varios `ProviderId
 
 Los campos omitidos se conservan. Cambiar a visto borra el punto de reanudación, asegura al menos una reproducción y conserva la fecha disponible. Cambiar a no visto borra el avance, la fecha y el contador. Una nota por sí sola no altera estos datos.
 
-El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, un `Id` de propuesta. `Unmatched`, `Ambiguous` y `Duplicate` se omiten. Una respuesta correcta aún requiere confirmación. Solo la sesión de la cuenta puede revisar, confirmar, rechazar o deshacer. Si falta un permiso se rechaza toda la petición (403). Una propuesta con datos inválidos devuelve 400. Al alcanzar diez propuestas abiertas se devuelve 429.
+El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, un `Id` de propuesta. `Unmatched`, `Ambiguous` y `Duplicate` se omiten. Dos versiones de una película en bibliotecas distintas cuentan como una al marcarla como vista o no vista: se usa la principal, y la otra sale como `Duplicate`. Una respuesta correcta aún requiere confirmación. Solo la sesión de la cuenta puede revisar, confirmar, rechazar o deshacer. Si falta un permiso se rechaza toda la petición (403). Una propuesta con datos inválidos devuelve 400. Al alcanzar diez propuestas abiertas se devuelve 429.
 
 ### Historial y seguridad
 
 Las propuestas pendientes caducan a los siete días y se retiran al revocar la clave. El historial conserva hasta 30 lotes terminados por cuenta, ordenados por fecha de revisión. Protege `DataPath/personal-ai/imports` y sus copias de seguridad. Allí se guardan referencias a títulos, la procedencia y los valores necesarios para revisar o deshacer las operaciones.
 
-Antes de confirmar y deshacer se revisan de nuevo el acceso, la identidad de cada título y los campos que van a cambiar. Si hay un conflicto (409), revisa los datos actuales. Jellyfin escribe por título. Si se interrumpe el proceso, abre el registro y usa **Deshacer cambios** para recuperar los elementos afectados. Si en ese momento no tienes acceso a algún título, sigue en el historial para deshacerlo más adelante. Los cambios posteriores en otros campos se conservan.
+Antes de confirmar se revisan de nuevo el acceso, la identidad de cada título y los campos que van a cambiar. Si algo ha cambiado (409), no se aplica nada: rechaza la propuesta y pide otra. Al deshacer, los títulos eliminados o modificados después se dejan como están y se deshace el resto. Si ya no queda nada que deshacer, se devuelve 409. Jellyfin escribe por título. Si se interrumpe el proceso, abre el registro y usa **Deshacer cambios** para recuperar los elementos afectados. Si en ese momento no tienes acceso a algún título, sigue en el historial para deshacerlo más adelante. Los cambios posteriores en otros campos se conservan.
 
 ## Consultas de lectura
 

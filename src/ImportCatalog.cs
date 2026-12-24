@@ -105,6 +105,14 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
         }).ToArray();
         if (!edit) return (results, []);
 
+        // A mark is of the whole title, also when two of its versions appear apart.
+        foreach (var title in results.Where(r => r.Id != null && inputs[r.Index].Played != null).GroupBy(r => visible[Guid.Parse(r.Id!)] is Video
+            { PrimaryVersionId: { } main } ? main.ToString("N") : r.Id!).Where(g => g.Count() > 1).ToArray())
+        {
+            var one = title.Select(r => inputs[r.Index].Played).Distinct().Count() > 1 ? null : (title.FirstOrDefault(r => r.Id == title.Key) ?? title.First()).Id;
+            foreach (var version in title.Where(r => r.Id != one)) results[version.Index] = new(version.Index, "Duplicate");
+        }
+
         var rows = new List<ImportRow>();
         var states = data.GetUserDataBatch(results.Where(r => r.Id != null)
             .Select(r => visible[Guid.Parse(r.Id!)]).DistinctBy(i => i.Id).ToArray(), user);
@@ -120,12 +128,14 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
             var item = visible[Guid.Parse(group.Key)];
             var input = inputs[match.Index];
             var before = Snapshot(states[item.Id]).ForProposal(input);
-            rows.Add(new(item.Id, item.GetType().Name, match.Title!, Identity(item), before, before.Apply(input)));
+            var row = new ImportRow(item.Id, item.GetType().Name, match.Title!, Identity(item), before, before.Apply(input));
+            if (input.Played == false && !before.Played) row = row with { Versions = Versions.Others(data, item, user, false) };
+            rows.Add(row);
         }
         return (results, rows.ToArray());
     }
 
-    internal ImportRow WithVersions(ImportRow row, BaseItem item) => row.Before.Played == row.After.Played ? row
+    internal ImportRow WithVersions(ImportRow row, BaseItem item) => row.Shown().Played == row.After.Played ? row
         : row with { Versions = Versions.Others(data, item, user, row.After.Played) };
 
     internal void WriteVersions(ImportRow row, bool undo)
