@@ -32,6 +32,8 @@ internal sealed class CompatAccount
     public Guid? Holder { get; set; }
     // It has just stopped, so what it wrote there is not new activity.
     public bool Rejoined { get; set; }
+    // The last poll saw another connection in use too.
+    public bool Together { get; set; }
 
     internal void Observe(IEnumerable<CompatItem> items, bool initial, IReadOnlyCollection<SyncConflict>? conflicts = null,
         Func<CompatItem, ProgressPoint[]>? shared = null)
@@ -305,6 +307,18 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             foreach (var c in a.Jellyfin) c.Holder = Holder(a, c);
             return true;
         });
+        // Another connection may have been in use while this one was paused, or while this server was off. What it wrote there
+        // is not new activity either.
+        bool InUse(SyncAccount a, CompatAccount c) => (frame.Plain ?? []).Any(p => p.Value == Identity(c) && a.Jellyfin.All(o => o.Node != p.Key));
+        if (store.Read(owner, a => a.Jellyfin.Any(c => InUse(a, c) != c.Together))) store.UpdateExisting(owner, a =>
+        {
+            foreach (var c in a.Jellyfin.Where(c => InUse(a, c) != c.Together).ToArray())
+            {
+                c.Together = !c.Together;
+                if (c.Together && c.LastSync != null) (c.Rejoined, c.Next) = (true, default);
+            }
+            return true;
+        });
         // What this poll had already read there.
         var waiting = store.Read(owner, a => a.Jellyfin.Where(c => c.Elsewhere).Select(c => c.Node).ToHashSet());
         // One that has just resumed was not announced yet.
@@ -324,8 +338,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     // What is known here about a title of that server, including what the user has not decided yet.
     internal static Func<CompatItem, ProgressPoint[]> Shared(SyncAccount a)
     {
-        var index = a.Local.Values.Concat(a.Applied.Values).Concat(a.Pending).Concat(a.Conflicts.SelectMany(c => c.Options))
-            .SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
+        var index = a.Events().SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
         return item => item.Media.Keys().SelectMany(k => index[k]).DistinctBy(p => p.Id).Where(p => item.Media.Compatible(p.Media)).ToArray();
     }
 
@@ -402,8 +415,9 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     }
 
     internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous, List<(Guid, Guid)> Agreed) SelectWrites(
-        CompatAccount c, CompatItem[] items, SyncFrame frame, List<SyncConflict>? undecided = null)
+        CompatAccount c, CompatItem[] items, SyncFrame frame, SyncAccount? account = null)
     {
+        frame = account?.Settle(frame) ?? frame;
         var jobs = new List<(CompatItem,ProgressPoint)>();
         var agreed = new List<(Guid, Guid)>();
         var index = items.SelectMany(i => i.Media.Keys().Select(k => (k,i))).ToLookup(e => e.k, e => e.i);
@@ -424,7 +438,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var item = byId[id];
             var heads = ProgressPoint.Heads(group);
             // The user has not decided yet. One of the options may be missing here because of the rules or of a server that does not answer.
-            if (undecided?.Any(u => u.Options.Any(o => o.Media.Compatible(item.Media))) == true) { conflicts++; continue; }
+            if (account?.Conflicts.Any(u => u.Options.Any(o => o.Media.Compatible(item.Media))) == true) { conflicts++; continue; }
             if (ProgressPoint.Agreed(heads) is not { } p) { conflicts++; continue; }
             // Removing the mark there later must not bring back an event that was already true there.
             if (item.Same(p)) { agreed.Add((id, p.Id)); continue; }
@@ -434,7 +448,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var replay = known?.Value == -1 && !item.Played;
             if (replay && p.Played) { agreed.Add((id, p.Id)); continue; }
             if (item.Played || (item.Value != 0 && replay) ||
-                ((item.Value != 0 || replay) && (known?.Point == null || !p.Dominates(known.Point))))
+                ((item.Value != 0 || replay) && (known?.Point == null || !(account?.Includes(p, known.Point) ?? p.Dominates(known.Point)))))
             { conflicts++; continue; }
             // The copy there can be a few seconds shorter. A position past its end would hide the title from the next
             // reading, and nothing more could be written to it. The end of the title, which comes next, is written.
@@ -447,7 +461,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     private async Task Push(Guid owner, CompatAccount c, SyncAccount account, CompatItem[] items, SyncFrame frame, CancellationToken ct)
     {
         var client = Client(owner,c);
-        var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c, items, frame, account.Conflicts);
+        var (jobs, conflicts, _, ambiguous, agreed) = SelectWrites(c, items, frame, account);
         var silent = 0;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (var (item,p) in jobs.OrderBy(j => _refused.GetValueOrDefault((c.Node, j.Item1.Id))).Take(100))

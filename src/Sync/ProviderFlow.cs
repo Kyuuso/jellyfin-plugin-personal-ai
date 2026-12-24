@@ -151,6 +151,7 @@ internal static class ProviderFlow
     // Independent changes can reach the same state without a conflict, so a title may have several final events.
     internal static ProgressPoint[][] Candidates(SyncAccount account, SyncFrame frame)
     {
+        frame = account.Settle(frame);
         if (frame.Points.Length == 0) return [];
         var blocked = account.Conflicts.SelectMany(c => c.Options).SelectMany(p => p.Media.Keys()).ToHashSet();
         var index = frame.Points.Concat(account.Local.Values).Concat(account.Applied.Values)

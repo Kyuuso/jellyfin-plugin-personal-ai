@@ -290,7 +290,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         }
         if (!store.Read(user.Id,a => a.PolicyRevision == account.PolicyRevision))
             throw new InvalidOperationException("Changed");
-        var changes = CompatHub.SelectWrites(c, items, Out(user,rules,account.Node,frame), account.Conflicts);
+        var changes = CompatHub.SelectWrites(c, items, Out(user,rules,account.Node,frame), account);
         return ([..counts, new(server,changes.Jobs.Count,changes.Missing,changes.Conflicts,changes.Ambiguous)],
             offline.Union(frame.Offline.Where(s => s != server)).ToArray());
     }
@@ -318,6 +318,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var pending = store.Read(user.Id, a => a.Drafts.Where(d => d.Prepared != null).ToArray());
         foreach (var draft in pending) await Recover(user, draft, ct);
         catalog.FollowFiles(user);
+        // After some time without reading a plain Jellyfin, another server may have been using it. Know that before reading it.
+        if (store.Read(user.Id, a => a.Links.Count > 0 && a.Jellyfin.Any(c => c.LastSync < DateTimeOffset.UtcNow.AddMinutes(-15))))
+            compat.Yield(user.Id, await Gather(user, [], false, ct));
         return store.Read(user.Id, a => a.Jellyfin.Count > 0)
             ? await compat.Refresh(user.Id, manual, () => Inspect(user, ct, manual), (r, f) => catalog.Restrict(user, r, f), ct)
             : (await Inspect(user, ct, manual)).Preview;

@@ -57,6 +57,209 @@ internal static class SyncChecks
         check(frame.Filter(link).Points.Length == 1 && frame.Filter(old).Points.Length == 0, "only the new link shares it");
     }
 
+    // Two servers can hold the same playback as events that do not know each other: they used the same plain Jellyfin before
+    // they were linked, or one of them was linked again. Going on from it is not a second opinion.
+    internal static void Copies(Action<bool,string> check)
+    {
+        MediaKey Film(int n) => new("Movie", new() { ["Tmdb"] = n.ToString() }, null, null, null, 60000000000, "");
+        var movie = Film(1);
+        var (a, b, c) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var turn = 0;
+        ProgressPoint At(Guid node, long seconds, params ProgressPoint[] after) => ProgressPoint.New(node, ++turn, after.Length > 0 ? after[0].Media : movie,
+            Math.Max(seconds, 0) * TimeSpan.TicksPerSecond, seconds < 0, DateTimeOffset.UtcNow, after);
+        Guid[] Heads(params ProgressPoint[] points) => ProgressPoint.Heads(points).Select(p => p.Id).ToArray();
+        bool Only(ProgressPoint p, params ProgressPoint[] points) => Heads(points).SequenceEqual([p.Id]);
+        ProgressPoint Cleared(ProgressPoint p) => At(p.Origin, 0, p) with { ClearedCategory = p.Category };
+
+        var (here, there) = (At(a, 43), At(c, 43));
+        var (more, back, end) = (At(a, 52, here), At(a, 10, here), At(a, -1, here));
+        check(Heads(here, there).Length == 2 && !here.Dominates(there), "two copies of one playback do not know each other");
+        foreach (var next in new[] { more, back, end, Cleared(here) })
+            check(Only(next, here, there, next) && Only(next, there, next, here), "what goes on from one copy replaces both");
+        check(Heads(there, more).Length == 2, "without the copy that it goes on from, nothing says so");
+        var rival = At(c, 50, there);
+        check(Heads(here, there, more, rival).ToHashSet().SetEquals([more.Id, rival.Id]), "playing on from both copies is still a question");
+        var (seen, alsoSeen) = (At(a, -1), At(c, -1));
+        check(Heads(seen, alsoSeen, Cleared(seen)).Length == 2, "a mark of another server has its own playback behind it");
+        var again = ProgressPoint.Decide(b, ++turn, here, [here, end]);
+        check(Only(again, here, there, end, again),
+            "choosing the position again goes after the mark that had replaced it");
+        // One goes from 43 to 52 and the other from 52 to 43. Neither of them is the later one.
+        var (high, low) = (At(c, 52), At(a, 43));
+        var (up, down) = (At(a, 52, low), At(c, 43, high));
+        var alien = At(b, 30);
+        check(Heads(high, low, up, down, alien).ToHashSet().SetEquals([up.Id, down.Id, alien.Id]), "copies that cross do not hide each other");
+        var (ten, twenty, thirty) = (At(a, 10), At(b, 20), At(c, 30));
+        ProgressPoint[] ring = [At(a, 20, ten), At(b, 30, twenty), At(c, 10, thirty)];
+        check(Heads([ten, twenty, thirty, .. ring]).Length == 3, "nor do three of them");
+
+        // B holds the event of C, and A has a copy of it. A never hears of the one of C.
+        var item = Guid.NewGuid();
+        SyncAccount Holding(ProgressPoint known) => new() { Node = b, Applied = new() { [item] = known } };
+        var account = Holding(there);
+        var first = account.Weigh(item, movie, [there, here]);
+        check(first.Head?.Id == there.Id && first.Covered.Single().Id == here.Id, "a copy of the known event is remembered");
+        account.Cover(item, first.Covered);
+        var second = account.Weigh(item, movie, [there, more]);
+        check(second.Head?.Id == more.Id && second.Covered.Single().Id == there.Id, "the copy is gone when its server goes on, and that is no question");
+        check(Holding(there).Weigh(item, movie, [there, more]) is { Head: null, Heads.Length: 2 }, "unless this server never saw it");
+        account.Accept(item, more, second.Covered);
+        check(account.Covered[item].Single().Id == there.Id, "it is kept with the event that replaced it");
+        var fresh = Holding(there);
+        fresh.Cover(item, [here]);
+        fresh.Accept(item, rival);
+        check(fresh.Covered.Count == 0, "and forgotten with an event that has nothing to do with it");
+        check(Holding(seen).Weigh(item, movie, [alsoSeen]) is { Head: not null, Covered.Length: 0 }, "a mark never covers another mark");
+        // Both had 43 minutes, D and A went to 45, and D went on.
+        var (d43, a45, d45) = (At(Guid.NewGuid(), 43), At(a, 45, here), At(b, 45));
+        check(Holding(At(b, 52, d45)).Weigh(item, movie, [d43, here, there, a45, d45]).Covered.Select(p => p.Id).ToHashSet().SetEquals([d43.Id, there.Id, a45.Id]),
+            "every copy that can come back alone is remembered");
+        var turned = Holding(here);
+        turned.Cover(item, [more]);
+        check(turned.Weigh(item, movie, []).Head?.Id == here.Id, "a title always keeps an event");
+        // C is late, so it still offers the old one, and another server something even older.
+        var older = At(Guid.NewGuid(), 20);
+        there = At(c, 43, older);
+        account.Cover(item, [there]);
+        var third = account.Weigh(item, movie, [there, older, more]);
+        check(third.Head?.Id == more.Id && third.Covered.Single().Id == there.Id, "what was replaced does not come back while its server is late");
+        var apart = account.Weigh(item, movie, [At(c, 45, there), more]);
+        check(apart is { Head: null, Heads.Length: 2 } && apart.Covered.Single().Id == there.Id, "new playback there is a question");
+        var on = At(a, 55, more);
+        check(account.Weigh(item, movie, [there, on]) is { Head: { } last, Covered: [var still] } && last.Id == on.Id && still.Id == there.Id,
+            "the next event of the same playback covers the same");
+        check(account.Weigh(item, Film(2), []) is { Heads.Length: 0, Covered.Length: 0 }, "another film in the same place starts afresh");
+        check(new SyncAccount().Weigh(item, movie, [here, At(c, 43)]) is { Head: not null, Covered.Length: 1 }, "two copies that arrive together leave one event");
+        check(Holding(here).Weigh(item, movie, Enumerable.Range(0, 50).Select(_ => At(Guid.NewGuid(), 43))).Covered.Length == SyncAccount.MaxCovered,
+            "the copies that are remembered have a limit");
+
+        // For a service or a plain Jellyfin, what is covered is not there.
+        var second2 = At(c, 43) with { Media = Film(2) };
+        var frame = new SyncFrame([a, b, c], [there, older, more, second2], []);
+        check(account.Settle(frame).Points.Select(p => p.Id).SequenceEqual([more.Id, second2.Id]), "covered events are left out of what is sent");
+        check(account.Includes(more, there) && account.Includes(on, older) && !account.Includes(there, more) && !more.Dominates(there)
+            && !account.Includes(second2, there), "this account knows what the event includes");
+        var equal = Holding(there);
+        equal.Cover(item, [here]);
+        check(equal.Settle(new([a], [here], [])).Points.Length == 1, "a copy of the known event is as good as the known one");
+        var plain = new CompatAccount { Mode = "Merge", Rules = new() };
+        var title = new CompatItem(Guid.NewGuid(), movie, there.Position, false, there.At);
+        plain.Seen[title.Id] = new(title.Value, there);
+        check(CompatHub.SelectWrites(plain, [title], frame, account).Jobs.Single().Item2.Id == more.Id
+            && CompatHub.SelectWrites(plain, [title], frame).Jobs.Count == 0, "a plain Jellyfin with the covered event takes the later one");
+        account.Providers.Add(new() { Provider = 1, Mask = 15 });
+        check(ProviderFlow.Candidates(account, frame with { Points = [there, more] }).Single().Single().Id == more.Id, "a service receives the later one");
+
+        // What this server adds knows everything that it covers.
+        SyncAccount Copy() => JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.Serialize(account))!;
+        var played = Copy();
+        check(played.Covered[item].Single().Id == there.Id && played.Track(item, movie, new(false, 58 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), false)
+            && played.Local[item].Dominates(there) && played.Local[item].Dominates(more) && played.Covered.Count == 0, "playback here replaces all of it by itself");
+        var question = new SyncConflict(item, "Film", [more, rival], new(false, 58 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow));
+        var chosen = Copy();
+        chosen.Conflicts.Add(question);
+        chosen.Choose(question, rival);
+        check(chosen.Local[item] is { Position: 50 * TimeSpan.TicksPerSecond } choice && choice.Dominates(there) && choice.Dominates(more) && choice.Dominates(rival)
+            && chosen is { Applied.Count: 0, Covered.Count: 0, Conflicts.Count: 0 }, "a choice replaces the options and what they covered");
+        var kept = Copy();
+        kept.KeepLocal(question, movie);
+        check(kept.Applied[item].Dominates(there) && kept.Applied[item].Dominates(rival) && kept.Covered.Count == 0, "keeping this server's state does too");
+        var moved = Copy();
+        var to = Guid.NewGuid();
+        check(moved.Move(item, to, more.Position) && moved.Covered.Keys.SequenceEqual([to]), "it follows a file that was replaced");
+        var alone = Copy();
+        alone.ForgetRemote();
+        check(alone.Covered.Count == 0, "nothing is remembered without connections");
+        check(account.Highest(c) == there.Sequence, "the counters of what is covered count too");
+        var heir = Holding(At(b, 5));
+        heir.Cover(item, [there]);
+        heir.Plain[c] = "D";
+        var takes = Guid.NewGuid();
+        check(heir.Inherit(new() { [takes] = "D" }, new([], [], [], new() { [takes] = 7 })) && heir.Covered[item].Single() is { Sequence: 7 } copy
+            && copy.Origin == takes && copy.Valid() && heir.Plain.Keys.SequenceEqual([takes]), "a session that takes over also inherits what is covered");
+
+        // Two servers read the same position in D, each through its own session. Then one session takes the place of the other,
+        // and it returns, or its event becomes history of this server. What goes on from either reading is still no question.
+        foreach (var returns in new[] { true, false })
+        {
+            var (mine, other) = (Guid.NewGuid(), Guid.NewGuid());
+            var (read, theirs) = (At(mine, 43), At(other, 43));
+            var turns = new SyncAccount { Node = b, Plain = new() { [mine] = "D" }, Applied = new() { [item] = read } };
+            SyncFrame Offers(Guid session, params ProgressPoint[] points) => new([session], points, [], new() { [session] = 1000 });
+            check(turns.Inherit(new() { [other] = "D" }, Offers(other, theirs)) && turns.Applied[item] is { Reread: true } held && held.Origin == other
+                && turns.Covered.Count == 0, "the other session read the same state");
+            turns.Inherit(new() { [other] = "D" }, Offers(other, theirs));
+            check(turns.Covered.Count == 0, "its event still says so while that session is open");
+            var next = At(c, 52, theirs);
+            if (returns)
+            {
+                check(turns.Inherit(new() { [mine] = "D" }, Offers(mine)) && turns.Applied[item].Origin == mine && turns.Covered[item].Length == 1, "the first session is back");
+                turns.Inherit(new() { [other] = "D" }, Offers(other, theirs));
+                turns.Inherit(new() { [mine] = "D" }, Offers(mine));
+                check(turns.Covered[item].Length == 1, "taking turns does not add up");
+            }
+            else check(turns.Adopt([a, c]) && turns.Local[item].Position == read.Position && turns.Covered[item].Length == 1, "its event is history of this server now");
+            check(turns.Covered[item].Single() is { Reread: false } reading && reading.Valid() && theirs.Clock.All(k => reading.Clock[k.Key] == k.Value)
+                && !reading.Clock.ContainsKey(b) && reading.Id != turns.Applied.GetValueOrDefault(item)?.Id, "that reading is an event of its own");
+            check(turns.Weigh(item, movie, [next]) is { Head: { } winner } && winner.Id == next.Id,
+                "what goes on from the reading of the other session is no question");
+            check(turns.Weigh(item, movie, [At(Guid.NewGuid(), 20)]) is { Head: null, Heads.Length: 2 }, "an event of somebody else still is");
+        }
+        var marked = new SyncAccount { Node = b, Applied = new() { [item] = At(c, -1) with { Adopted = 0, Reread = true } } };
+        check(marked.Adopt([a]) && marked.Covered.Count == 0, "a mark is not remembered that way");
+        // The two cases of the review: both had the same position before they were linked, or they were linked, unlinked and linked again.
+        foreach (var relinked in new[] { false, true })
+            foreach (var goes in new[] { 70, -1 })
+            {
+                var (left, right) = (new SyncAccount(), new SyncAccount());
+                void Play(SyncAccount s, int minutes, bool seed = false) => s.Track(item, movie, new(minutes < 0, Math.Max(minutes, 0) * TimeSpan.TicksPerMinute, DateTimeOffset.UtcNow), seed);
+                bool Poll()
+                {
+                    foreach (var (to, from) in new[] { (left, right), (right, left), (left, right) })
+                    {
+                        var (heads, head, covered) = to.Weigh(item, movie, from.Local.Values);
+                        if (head == null) return false;
+                        to.Cover(item, covered);
+                        if (to.Local.GetValueOrDefault(item)?.Id != head.Id && to.Applied.GetValueOrDefault(item)?.Id != head.Id) to.Accept(item, head, covered);
+                    }
+                    return true;
+                }
+                Play(left, 50, true);
+                if (!relinked) Play(right, 50, true);
+                check(Poll(), "the same position is no question");
+                if (relinked)
+                {
+                    foreach (var s in new[] { left, right }) { s.ForgetRemote(); if (s.Baseline.Count > 0) Play(s, 50, true); }
+                    check(right.Local.Count == 1 && !right.Local[item].Dominates(left.Local[item]) && Poll(), "linked again, each one has its own event");
+                }
+                Play(right, goes);
+                check(Poll() && left.Applied[item].Value == right.Local[item].Value, "going on from there is no question on either side");
+            }
+
+        var root = Directory.CreateTempSubdirectory("sync-copies-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, "A",
+                [new("B", "https://b.test/", Convert.ToBase64String(new byte[32]))])));
+            var folder = root.CreateSubdirectory("sync").FullName;
+            var owners = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToArray();
+            string Saved(Guid owner) => Path.Combine(folder, owner.ToString("N") + ".json");
+            var text = JsonSerializer.Serialize(account);
+            var node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
+            File.WriteAllText(Saved(owners[0]), text);
+            node["Covered"] = System.Text.Json.Nodes.JsonNode.Parse($"{{\"{item}\":null}}");
+            File.WriteAllText(Saved(owners[1]), node.ToJsonString());
+            node["Covered"] = null;
+            File.WriteAllText(Saved(owners[2]), node.ToJsonString());
+            var store = new SyncStore(root.FullName);
+            check(owners.Select(store.Unavailable).SequenceEqual([false, true, true]), "a damaged list only stops its own account");
+            var before = store.Read(owners[0], x => x);
+            store.Progress(owners[0], x => x.Track(item, movie, new(false, 58 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), false));
+            check(before.Covered.Count == 1 && store.Read(owners[0], x => x.Covered.Count) == 0, "playback does not change an account that is being read");
+        }
+        finally { root.Delete(true); }
+    }
+
     internal static void Secret(Action<bool,string> check)
     {
         var saved = new[] { "", "JELLYFIN_" }.ToDictionary(p => p, p => Environment.GetEnvironmentVariable(p + Secrets.Sync));
@@ -640,8 +843,8 @@ internal static class SyncChecks
         check(picked.Historical && CompatHub.SelectWrites(recent, [blank], new([decider, played.Origin], [played], [])).Jobs.Single().Item2 == played
             && CompatHub.SelectWrites(recent, [blank], new([decider, played.Origin], [picked, played], [])).Jobs.Count == 0,
             "a position that the user rejected is not written on a plain Jellyfin");
-        check(CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), []).Jobs.Count == 1 &&
-            CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), account.Conflicts) is { Jobs.Count: 0, Conflicts: 1 },
+        check(CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), new()).Jobs.Count == 1 &&
+            CompatHub.SelectWrites(plain, [item], Seen([], [here], mine), account) is { Jobs.Count: 0, Conflicts: 1 },
             "a title waiting for a decision is not written on a plain Jellyfin");
     }
 

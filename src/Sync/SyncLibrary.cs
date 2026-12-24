@@ -294,7 +294,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         new(state.Played, state.PlaybackPositionTicks, state.LastPlayedDate);
 
     internal sealed record Inspection(SyncPreview Preview, List<SyncConflict> Conflicts, List<ProgressPoint> Pending,
-        List<(BaseItem Item, ProgressPoint Point, LocalPlayback Before)> Writes);
+        List<(BaseItem Item, ProgressPoint Point, LocalPlayback Before, ProgressPoint[] Covered)> Writes, List<(Guid Item, ProgressPoint[] Points)> Covered);
 
     private bool Write(User user, BaseItem item, ProgressPoint point, UserItemData state)
     {
@@ -330,7 +330,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var groups = new Dictionary<Guid, List<ProgressPoint>>();
         var pending = new List<ProgressPoint>();
         var conflicts = new List<SyncConflict>();
-        var writes = new List<(BaseItem, ProgressPoint, LocalPlayback)>();
+        var writes = new List<(BaseItem, ProgressPoint, LocalPlayback, ProgressPoint[])>();
+        var known = new List<(Guid, ProgressPoint[])>();
         int changes = 0, missing = 0, ambiguous = 0;
         foreach (var point in incoming)
         {
@@ -354,12 +355,15 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         {
             var current = account.Known(id, Describe(items[id]));
             if (current != null) candidates.Add(current);
-            var heads = ProgressPoint.Heads(candidates);
-            var head = ProgressPoint.Agreed(heads, current);
+            var (heads, head, covered) = account.Weigh(id, Describe(items[id]), candidates);
             var state = states[id];
             // Starting it again and stopping at once empties the title, but is not progress of its own.
             var restarted = state is { Played: false, PlaybackPositionTicks: 0 } && account.IsRestarted(id);
-            if (heads.Length == 0 || (head != null && head.Id == current?.Id)) continue;
+            if (head != null && head.Id == current?.Id)
+            {
+                known.Add((id, covered));
+                continue;
+            }
             if (head == null || Playing(user.Id, id) || (!Same(head, state) && ((state.Played && !head.Played && !head.ValidClear())
                 || (current != null && !restarted && !Same(current, state)) || (current == null && (state.Played || state.PlaybackPositionTicks > 0)))))
             {
@@ -376,7 +380,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 var target = library.GetItemById(id);
                 if (target == null || Describe(target) is not { } media || !media.Compatible(head.Media))
                     pending.Add(head);
-                else writes.Add((target, head, Playback(own[id])));
+                else writes.Add((target, head, Playback(own[id]), covered));
             }
         }
         var digest = !preview ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
@@ -385,7 +389,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 id, states[id].PlaybackPositionTicks, states[id].Played, items[id].RunTimeTicks,
                 Changes = groups[id].Select(p => p.Id).Distinct().Order().ToArray()
             }).ToArray())));
-        return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest, account.Node), conflicts, pending, writes);
+        return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest, account.Node), conflicts, pending, writes, known);
     }
 
     internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame)
@@ -397,7 +401,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         {
             account.ObserveClocks(frame.Points.Where(p => p.Origin != account.Node));
             ProviderFlow.Observe(account, frame.Revisions);
-            foreach (var (item, point, before) in plan.Writes)
+            foreach (var (item, covered) in plan.Covered) account.Cover(item, covered);
+            foreach (var (item, point, before, covered) in plan.Writes)
             {
                 // A recalled option only keeps the question open. Without its server it is not applied.
                 if (!live.Contains(point.Id))
@@ -412,7 +417,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                     plan.Pending.Add(point);
                     continue;
                 }
-                account.Accept(item.Id, point);
+                account.Accept(item.Id, point, covered);
             }
             account.Pending = plan.Pending.ToArray();
             account.Conflicts = plan.Conflicts;
@@ -446,12 +451,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             }
             var chosen = conflict.Options.FirstOrDefault(p => p.Id == choice);
             if (chosen == null || !media.Compatible(chosen.Media) || !Write(user, title, chosen, own[item])) return false;
-            account.ObserveClocks(conflict.Options);
-            account.Local[item] = ProgressPoint.Decide(account.Node, ++account.Revision, chosen, conflict.Options);
-            account.Imported.Remove(item);
-            account.Baseline.Remove(item);
-            account.Applied.Remove(item);
-            account.Conflicts.RemoveAll(c => c.Item == item);
+            account.Choose(conflict, chosen);
             return true;
         }, snapshot);
     }

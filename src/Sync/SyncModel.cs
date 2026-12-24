@@ -159,12 +159,26 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         && Media.Last == MediaKey.LastOf(Media.Episode, Media.Last)
         && Media.Keys().Any() && (ClearedCategory != 0 ? ValidClear() : Played ? Position == 0 : Position > 0 && Position < Media.Duration);
 
-    internal static ProgressPoint[] Heads(IEnumerable<ProgressPoint> values)
+    // The same position, to the tick, is the same playback that came by two ways, such as a plain Jellyfin that two servers
+    // used or an account that was linked again. A mark says less, since each server can have its own playback behind it.
+    // What goes on from one of those events goes on from all of them, unless the others also went on to this one.
+    // What the known event covers can be continued, but never replaces that event, whatever its clock says.
+    internal static ProgressPoint[] Heads(IEnumerable<ProgressPoint> values, ProgressPoint? known = null, ProgressPoint[]? covered = null)
     {
-        var points = values.DistinctBy(p => p.Id).ToArray();
-        return points.Where(p => !points.Any(q => p.Id != q.Id && q.Dominates(p)))
-            .OrderBy(p => p.Id).ToArray();
+        var points = values.DistinctBy(p => p.Id).OrderBy(p => p.Id).ToArray();
+        var replaced = points.Select(p => points.Where(q => p.Id != q.Id && p.Dominates(q)).ToArray()).ToArray();
+        var continued = replaced.Select(r => r.Select(q => q.Value).Where(v => v > 0).ToHashSet()).ToArray();
+        bool Below(int q, int p) => points[p].Id == known?.Id && covered?.Any(c => c.Id == points[q].Id) == true;
+        bool Replaces(int q, int p) => p != q && !Below(q, p) && (replaced[q].Contains(points[p]) || (continued[q].Contains(points[p].Value)
+            && !replaced[p].Contains(points[q]) && !continued[p].Contains(points[q].Value)));
+        var all = Enumerable.Range(0, points.Length).ToArray();
+        var heads = all.Where(p => !all.Any(q => Replaces(q, p))).Select(p => points[p]).ToArray();
+        return heads.Length > 0 ? heads : Last(points);
     }
+
+    // Only by their clocks.
+    internal static ProgressPoint[] Last(ProgressPoint[] points) =>
+        points.Where(p => !points.Any(q => p.Id != q.Id && q.Dominates(p))).ToArray();
 
     // Independent changes that end in the same state need no decision. Null means a real conflict.
     internal static ProgressPoint? Agreed(ProgressPoint[] heads, ProgressPoint? current = null) =>
@@ -282,9 +296,20 @@ internal sealed record SyncAccount
         ObserveClocks(conflict.Options);
         // Acknowledge the competing clocks privately. Only later playback may publish a successor.
         var decision = ProgressPoint.New(Node, ++Revision, media, state.Position, state.Played,
-            state.At ?? DateTimeOffset.UnixEpoch, conflict.Options, historical: true);
+            state.At ?? DateTimeOffset.UnixEpoch, [.. conflict.Options, .. Included(conflict.Item)], historical: true);
         Applied[conflict.Item] = decision with { MayForward = false, DecisionOrigin = Node, Services = 0 };
         Local.Remove(conflict.Item);
+        Covered.Remove(conflict.Item);
+        Conflicts.RemoveAll(c => c.Item == conflict.Item);
+    }
+    internal void Choose(SyncConflict conflict, ProgressPoint chosen)
+    {
+        ObserveClocks(conflict.Options);
+        Local[conflict.Item] = ProgressPoint.Decide(Node, ++Revision, chosen, [.. conflict.Options, .. Included(conflict.Item)]);
+        Imported.Remove(conflict.Item);
+        Baseline.Remove(conflict.Item);
+        Applied.Remove(conflict.Item);
+        Covered.Remove(conflict.Item);
         Conflicts.RemoveAll(c => c.Item == conflict.Item);
     }
     internal void ObserveClocks(IEnumerable<ProgressPoint> points)
@@ -299,8 +324,7 @@ internal sealed record SyncAccount
     }
     // The highest counter of another account seen here. That server may have lost it by restoring a backup.
     internal long Highest(Guid node) =>
-        Local.Values.Concat(Applied.Values).Concat(Pending).Concat(Conflicts.SelectMany(c => c.Options))
-            .Select(p => p.Clock.GetValueOrDefault(node))
+        Events().Select(p => p.Clock.GetValueOrDefault(node))
             .Concat(Links.Select(l => l.Floors?.GetValueOrDefault(node) ?? 0))
             .Concat(Providers.Select(p => Math.Max(p.Starts.GetValueOrDefault(node), p.Retired.GetValueOrDefault(node))))
             .Append(0).Max();
@@ -310,10 +334,56 @@ internal sealed record SyncAccount
         Revision = ProgressPoint.Advance(Revision, seen);
         return Revision != before;
     }
+    internal IEnumerable<ProgressPoint> Events() => Local.Values.Concat(Applied.Values).Concat(Pending)
+        .Concat(Conflicts.SelectMany(c => c.Options)).Concat(Covered.Values.SelectMany(p => p));
     private ProgressPoint? Known(Guid item) => Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item);
     // After its identification is corrected, or its file replaced by another cut, the known event is about something else.
     internal ProgressPoint? Known(Guid item, MediaKey? media) =>
         Known(item) is { } point && (media == null || point.Media.Compatible(media)) ? point : null;
+
+    private ProgressPoint[] Included(Guid item) => Covered.GetValueOrDefault(item) ?? [];
+
+    // The final events of a title, the one that remains if they agree, and what that one covers. See Covered.
+    internal (ProgressPoint[] Heads, ProgressPoint? Head, ProgressPoint[] Covered) Weigh(Guid item, MediaKey? media, IEnumerable<ProgressPoint> offered)
+    {
+        var current = Known(item, media);
+        var before = current == null ? [] : Included(item);
+        ProgressPoint[] all = [.. offered.Concat(before).Concat(current == null ? [] : [current]).DistinctBy(p => p.Id)];
+        var heads = ProgressPoint.Heads(all, current, before).Where(h => before.All(b => b.Id != h.Id)).ToArray();
+        if (heads.Length == 0 && current != null) heads = [current];
+        var head = ProgressPoint.Agreed(heads, current);
+        return (heads, head, head == null ? before : [.. ProgressPoint.Last([.. all.Where(p => p.Id != head.Id && p.Value > 0 && !head.Dominates(p))])
+            .OrderByDescending(p => p.At).ThenBy(p => p.Id).Take(MaxCovered)]);
+    }
+
+    internal void Cover(Guid item, ProgressPoint[] covered)
+    {
+        if (covered.Length == 0) Covered.Remove(item);
+        else Covered[item] = covered;
+    }
+
+    // The session that this event came from had read the same state on its own. Its new origin says nothing about that
+    // reading, and what another server plays may go on from it.
+    private void Remember(Guid item, ProgressPoint old)
+    {
+        if (!old.Reread || old.Value <= 0 || Included(item).Any(p => p.Value == old.Value && p.Clock.GetValueOrDefault(old.Origin) >= old.Sequence)) return;
+        Covered[item] = [.. Included(item), old with { Id = Guid.NewGuid(), Clock = new() { [old.Origin] = old.Sequence }, Adopted = null, Reread = false }];
+    }
+
+    // Whether an event includes another one, as far as this account knows.
+    internal bool Includes(ProgressPoint later, ProgressPoint earlier) => later.Dominates(earlier) || Covered.Any(c =>
+        Known(c.Key) is { } known && (known.Id == later.Id || later.Dominates(known)) && c.Value.Any(p => Replaced(p, earlier)));
+    private static bool Replaced(ProgressPoint covered, ProgressPoint point) =>
+        covered.Id == point.Id || (covered.Media.Compatible(point.Media) && covered.Dominates(point));
+
+    // Without what the known events cover, which is not another opinion for a service or a plain Jellyfin.
+    internal SyncFrame Settle(SyncFrame frame)
+    {
+        var covered = Covered.SelectMany(c => c.Value.Where(p => Known(c.Key) is { } known && p.Value != known.Value))
+            .SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
+        return covered.Count == 0 ? frame
+            : frame with { Points = frame.Points.Where(p => !p.Media.Keys().SelectMany(k => covered[k]).Any(c => Replaced(c, p))).ToArray() };
+    }
 
     // A server that does not answer takes its events with it. The options that it had in a conflict still count,
     // or the title would look decided until it returns.
@@ -373,12 +443,13 @@ internal sealed record SyncAccount
         // The title had left the known state without this account, so coming back to it is new.
         if (replay || (previous?.Value == state.Value && (seed || !settled))) return changed;
         var point = ProgressPoint.New(Node, ++Revision, media, state.Position, state.Played,
-            seed ? state.At ?? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow, [.. previous == null ? Array.Empty<ProgressPoint>() : [previous],
+            seed ? state.At ?? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow, [.. previous == null ? Array.Empty<ProgressPoint>() : [previous, .. Included(item)],
                 .. seed || explicitEdit ? [] : ProgressPoint.Passed(Conflicts.Where(c => c.Item == item), media, state.Value)], seed);
         if (clear) point = point with { ClearedCategory = previous!.Category };
         Local[item] = point;
         Revision = point.Sequence;
         Applied.Remove(item);
+        Covered.Remove(item);
         // What this does not settle stays open. The server that has the other option may not answer for a while.
         Conflicts = [.. Conflicts.Select(c => c.Item != item ? c : c with { Local = null, Watched = state.Played,
             Options = ProgressPoint.Heads([.. c.Options.Where(o => o.Media.Compatible(media)), point]) })
@@ -428,9 +499,10 @@ internal sealed record SyncAccount
     }
 
     // The title now holds an event from another server.
-    internal void Accept(Guid item, ProgressPoint point)
+    internal void Accept(Guid item, ProgressPoint point, ProgressPoint[]? covered = null)
     {
         Applied[item] = point;
+        Cover(item, covered ?? []);
         Local.Remove(item);
         Imported.Remove(item);
         Baseline.Remove(item);
@@ -481,6 +553,7 @@ internal sealed record SyncAccount
         Rekey(Imported);
         Rekey(Restarted);
         Rekey(Titles);
+        Rekey(Covered);
         Conflicts = [.. Conflicts.Where(c => c.Item != to).Select(c => c.Item == from ? c with { Item = to } : c)];
         return true;
     }
@@ -508,6 +581,7 @@ internal sealed record SyncAccount
         if (Links.Count != 0 || Jellyfin.Count != 0) return;
         foreach (var (item, point) in Applied) (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
         Applied.Clear();
+        Covered.Clear();
         LastSync = null;
     }
 
@@ -542,15 +616,18 @@ internal sealed record SyncAccount
             clock[heir] = Math.Max(Math.Max(last, before), 1);
             return p with { Origin = heir, Sequence = clock[heir], Clock = clock, Adopted = before, Reread = reread };
         }
-        foreach (var (item, p) in Applied.ToArray()) Applied[item] = Heir(p);
+        var before = Applied.ToArray();
+        foreach (var (item, p) in before) Applied[item] = Heir(p);
         // Every copy has to say the same, or what comes later would only follow one of them. A question that is open stays so.
         foreach (var c in Jellyfin)
             foreach (var (item, state) in c.Seen.ToArray())
                 if (state.Point is { } p) c.Seen[item] = state with { Point = Heir(p) };
         Pending = [.. Pending.Select(Heir)];
         Conflicts = [.. Conflicts.Select(c => c with { Options = [.. c.Options.Select(Heir)] })];
-        var origins = Applied.Values.Concat(Jellyfin.SelectMany(c => c.Seen.Values).Select(s => s.Point).OfType<ProgressPoint>())
-            .Concat(Pending).Concat(Conflicts.SelectMany(c => c.Options)).Select(p => p.Origin).ToHashSet();
+        foreach (var (item, points) in Covered.ToArray()) Covered[item] = [.. points.Select(Heir)];
+        foreach (var (item, p) in before.Where(p => Applied[p.Key].Origin != p.Value.Origin)) Remember(item, p);
+        var origins = Events().Concat(Jellyfin.SelectMany(c => c.Seen.Values).Select(s => s.Point).OfType<ProgressPoint>())
+            .Select(p => p.Origin).ToHashSet();
         var kept = known.Where(k => open.ContainsKey(k.Key) || origins.Contains(k.Key)).ToDictionary();
         if (kept.Count == Plain.Count && kept.Keys.All(Plain.ContainsKey)) return changed;
         Plain = kept;
@@ -571,6 +648,7 @@ internal sealed record SyncAccount
             Revision = own.Sequence;
             Local[item] = own;
             Applied.Remove(item);
+            Remember(item, old);
             if (Restarted.TryGetValue(item, out var known) && known == old.Id) Restarted[item] = own.Id;
             // A mark removed on a plain Jellyfin must not come back because its event has another ID now.
             foreach (var c in Jellyfin)
@@ -593,6 +671,10 @@ internal sealed record SyncAccount
     // What the titles of those two are, since they have no event that says it.
     public Dictionary<Guid, MediaKey> Titles { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> Applied { get; set; } = [];
+    // What the known event of a title includes although its clock does not say so, because it goes on from a copy of it.
+    public Dictionary<Guid, ProgressPoint[]> Covered { get; set; } = [];
+    // One for each server that had the same position, with room for accounts that were linked again.
+    internal const int MaxCovered = 32;
     // Titles that playback stopped at the start left empty, with the point known at that moment.
     public Dictionary<Guid, Guid> Restarted { get; set; } = [];
     public List<SyncConflict> Conflicts { get; set; } = [];

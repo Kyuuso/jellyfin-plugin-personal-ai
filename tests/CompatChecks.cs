@@ -385,7 +385,6 @@ internal static class CompatChecks
         finally { root.Delete(true); }
     }
 
-    // What the user changes while a poll of a slow server runs.
     // A and C are linked, and both are connected to the same account of D.
     internal static void Shared(Action<bool,string> check)
     {
@@ -674,12 +673,48 @@ internal static class CompatChecks
                 sent = hub.Export(account, false, (_, f) => f);
                 check(!sent.Points.Any(p => p.Id == stale.Id) && sent.Offline.Length == 0, "its old event does not compete with what came later");
             }
+            // Another connection used D while this one was paused, or while this server was off.
+            foreach (var active in new[] { false, true })
+            {
+                var absent = Guid.NewGuid();
+                store.Update(absent, a =>
+                {
+                    a.Jellyfin.Add(Session(5, active));
+                    a.Jellyfin.Add(new() { Node = Id(6), Server = "E", Url = "https://e.test", User = Guid.NewGuid(), LastSync = DateTimeOffset.UtcNow });
+                    return true;
+                });
+                CompatAccount Mine() => store.Read(absent, a => a.Jellyfin[0]);
+                hub.Yield(absent, From(9));
+                check(!Mine().Rejoined, "a connection that has not read D has nothing to correct");
+                hub.Yield(absent, new([], [], []));
+                store.Update(absent, a => { a.Jellyfin[0].LastSync = DateTimeOffset.UtcNow; a.Jellyfin[0].Next = DateTimeOffset.MaxValue; return true; });
+                hub.Yield(absent, From(5));
+                check(!Mine().Rejoined, "nor one that was alone");
+                hub.Yield(absent, From(9));
+                check(Mine() is { Rejoined: true, Elsewhere: false } && Mine().Next == default, "what another connection wrote in D meanwhile is not new activity");
+                check(!store.Read(absent, a => a.Jellyfin[1].Rejoined), "which says nothing about another server");
+                store.Update(absent, a => a.Jellyfin[0].Rejoined = false);
+                hub.Yield(absent, From(9));
+                check(!Mine().Rejoined, "it is only read again once, although the other one takes a poll to stop");
+                hub.Yield(absent, new([], [], []));
+                check(!Mine().Rejoined, "nothing changes when the other one stops");
+                hub.Yield(absent, From(9));
+                check(Mine().Rejoined, "and again if the other one returns");
+            }
+            // D still holds what the later progress covers.
+            var covers = new SyncAccount();
+            covers.Applied[film] = ProgressPoint.New(Guid.NewGuid(), 1, movie, 9500000000, false, DateTimeOffset.UtcNow, []);
+            covers.Covered[film] = [there];
+            var reads = Session(5);
+            reads.Observe([item with { Position = there.Position, At = there.At }], false, null, CompatHub.Shared(covers));
+            check(reads.Seen[item.Id].Point!.Id == there.Id && !reads.Points().Any(), "a covered event is recognized there");
             var both = SyncFrame.Join([From(2), From(9), From(2)]);
             check(both.Plain!.Count == 2 && SyncFrame.Join([new([], [], [])]).Plain == null, "announcements are joined");
         }
         finally { root.Delete(true); }
     }
 
+    // What the user changes while a poll of a slow server runs.
     internal static async Task Closing(Action<bool,string> check)
     {
         async Task Run(Stock stock, Func<Stock, bool> ready, LinkRules? rules, Action<Stock, SyncAccount, int> verify)

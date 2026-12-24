@@ -219,6 +219,7 @@ try
     CompatChecks.Run(Check);
     CompatChecks.Shared(Check);
     SyncChecks.Retired(Check);
+    SyncChecks.Copies(Check);
     SyncChecks.Secret(Check);
     await CompatChecks.Lookups(Check);
     await CompatChecks.Writes(Check);
