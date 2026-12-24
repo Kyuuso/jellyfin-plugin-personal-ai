@@ -394,7 +394,7 @@ internal static class EdgeChecks
             check(net.Row(1) == "A=15 B=15 C=15", $"and what C plays next goes on as always: {net.Row(1)}");
         }
 
-        foreach (var how in new[] { "again", "new", "known" })
+        foreach (var how in new[] { "again", "new", "invented", "known" })
         {
             using var net = new Network(3, "A", "B", "C");
             var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
@@ -416,10 +416,15 @@ internal static class EdgeChecks
             ProgressPoint Lie() => ProgressPoint.New(b.Node, 500, First, 0, true, DateTimeOffset.UtcNow, []) with
                 { DecisionOrigin = c.Node, Chosen = new(Guid.NewGuid(), c.Node, 7, DateTimeOffset.UtcNow) };
             var same = Lie();
+            // As if B had it from C, which is not what C says.
+            ProgressPoint[] invented = how != "invented" ? [] : [ProgressPoint.New(c.Node, 7, First, 0, true, DateTimeOffset.UtcNow, []) with { Id = same.Chosen!.Id }];
             b.Lies = (action, reply) => action != "Read" || reply.Frame is not { } frame ? reply : reply with
             {
                 Digest = null, Frame = frame with
-                    { Points = [.. frame.Points, how == "again" ? same : Lie()], Revisions = new(frame.Revisions!) { [b.Node] = 1000 } }
+                {
+                    Points = [.. frame.Points, .. invented, how == "new" ? Lie() : same], Nodes = [.. frame.Nodes.Union([c.Node])],
+                    Revisions = new(frame.Revisions!) { [b.Node] = 1000, [c.Node] = 1000 }
+                }
             };
             await net.Poll(3);
             // Once it is known here, it proves nothing by itself.

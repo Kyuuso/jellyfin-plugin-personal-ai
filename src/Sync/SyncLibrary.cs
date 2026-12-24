@@ -187,6 +187,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var excluded = owners.SelectMany(owner => store.Read(owner, a => a.Excluded())).Distinct().ToArray();
         store.Libraries.Update(folders.Select(f => (Guid.Parse(f.ItemId), f.Locations)), excluded, follow =>
         {
+            store.Excluded.Follow(follow);
             foreach (var owner in owners)
                 if (store.Read(owner, a => a.Excluded()) is { Length: > 0 } ids && !follow(ids).SequenceEqual(ids))
                     store.UpdateExisting(owner, a => a.Exclude(follow));
@@ -233,13 +234,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
     {
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
-        // Nobody knows any more in which library a deleted title was.
-        var account = store.Read(user.Id, a => a);
-        var offered = frame.Points.Select(p => p.Id).ToHashSet();
-        // The services have the chosen event instead of the decision.
-        var deleted = Deleted(account, account.Local.Where(l => offered.Contains(l.Value.Id) || offered.Contains(l.Value.Delivery.Id)).Select(l => l.Key))
-            .SelectMany(p => new[] { p.Id, p.Delivery.Id }).ToHashSet();
-        if (deleted.Count > 0) frame = frame.Only(p => !deleted.Contains(p.Id));
+        if (!store.Excluded.Knows(user.Id, excluded)) Remember(user.Id, excluded);
         var ids = Known(frame.Points.Select(p => p.Media).ToArray());
         // What is played in any version of a title is recorded under the main one, which may be in another library.
         if (ids.Length > 0) using (var db = database.CreateDbContext())
@@ -251,49 +246,71 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 ItemIds = ids, IsVirtualItem = false, EnableTotalRecordCount = false, IncludeOwnedItems = true,
                 IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
             });
-        var blocked = items.Where(item => Excluded(item, excluded))
-            .SelectMany(item => item is Video { PrimaryVersionId: { } main } ? new[] { item, library.GetItemById(main) } : [item])
-            .OfType<BaseItem>().Select(Identify).OfType<MediaKey>().SelectMany(k => k.Each()).SelectMany(k => k.Keys()).ToHashSet();
-        // The same goes for what others did with a title that was here, unless it is here again with another file, and with one
-        // that has lost its identifiers, as during a refresh of its metadata.
-        var offers = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
-        var here = Index(items.Select(Identify).OfType<MediaKey>());
-        var absent = account.Titled().Where(r => r.Media.Keys().Any(offers.Contains) && !Has(here, r.Media)).ToArray();
-        var stored = Stored(absent.Select(r => r.Item).ToArray());
-        var changed = absent.Where(r => stored.Contains(r.Item)).Select(r => library.GetItemById(r.Item)).OfType<BaseItem>().ToArray();
-        Correct(user, account, [.. changed, .. items], excluded);
-        var unnamed = changed.Where(i => Identify(i) == null && Excluded(i, excluded)).Select(i => i.Id).ToHashSet();
-        var gone = Index(absent.Where(r => !stored.Contains(r.Item) || unnamed.Contains(r.Item)).Select(r => r.Media));
-        return frame.Only(p => !p.Media.Keys().Any(blocked.Contains) && !Has(gone, p.Media));
+        var closed = items.Where(item => Excluded(item, excluded)).Select(ImportCatalog.Group).ToHashSet();
+        var blocked = items.Where(i => closed.Contains(ImportCatalog.Group(i))).Concat(closed.Select(library.GetItemById).OfType<BaseItem>())
+            .Select(Identify).OfType<MediaKey>().SelectMany(k => k.AllKeys()).ToHashSet();
+        // The same goes for a title that has lost identifiers while it was there, and for one that was deleted, unless it is in
+        // another library now. Another server may have more identifiers of what is played in one of them, and what is played
+        // here has the ones of that moment.
+        var offered = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
+        var account = store.Read(user.Id, a => a);
+        var known = account.Local.Where(l => !account.Renamed.Contains(l.Value.Id)).Concat(account.Applied).Where(p => p.Value.Media.Keys().Any(offered.Contains)).ToDictionary(p => p.Key, p => p.Value.Media);
+        var kept = store.Excluded.Find(excluded, offered, known.Keys);
+        var stored = Stored(kept.Select(t => t.Item).ToArray());
+        var gone = new HashSet<string>();
+        foreach (var (item, media) in kept)
+        {
+            var here = stored.Contains(item);
+            // Its library may be another one now.
+            if (here && library.GetItemById(item) is { } moved && !Excluded(moved, excluded) && !closed.Contains(ImportCatalog.Group(moved))) continue;
+            var keys = here ? blocked : gone;
+            keys.UnionWith(media.AllKeys());
+            if (known.TryGetValue(item, out var played) && (account.Local.ContainsKey(item) || played.SameTitle(media))) keys.UnionWith(played.AllKeys());
+        }
+        var open = Index(items.Where(i => !closed.Contains(ImportCatalog.Group(i))).Select(Identify).OfType<MediaKey>());
+        return frame.Only(p => !p.Media.Keys().Any(blocked.Contains) && (!p.Media.Keys().Any(gone.Contains) || Has(open, p.Media)));
     }
 
-    // Remembers which of these titles are identified as another one now, since nobody can tell once they are deleted. Also all
-    // the identifiers of an excluded one, when its event came from a server that has fewer. Export does it for the own events.
-    private void Correct(User user, SyncAccount account, BaseItem[] items, Guid[] excluded)
+    // Keeps up to date what the excluded libraries have. See ExcludedTitles. The rules of an account may not be saved yet.
+    internal void Remember(Guid? user = null, Guid[]? rules = null)
     {
-        var wrong = new List<Guid>();
-        var named = new List<(Guid Item, MediaKey Now)>();
-        foreach (var item in items)
+        var owners = store.Owners();
+        var rows = owners.SelectMany(o => store.Read(o, a => a.Excluded()).Select(l => (Library: l, Owner: o))).ToList();
+        if (user is { } mine) rows.AddRange((rules ?? []).Select(l => (l, mine)));
+        // An account whose file could not be read may be restored later.
+        var absent = store.Excluded.Current.Libraries.SelectMany(l => l.Value.Except(owners).Select(o => (l.Key, o))).ToArray();
+        if (absent.Length > 0 && store.Stored() is var stored) rows.AddRange(absent.Where(r => stored.Contains(r.o)));
+        var excluded = rows.GroupBy(r => r.Library).ToDictionary(g => g.Key, g => g.Select(r => r.Owner).Distinct().ToArray());
+        store.Excluded.Update(excluded, (from, since) => Contents([.. excluded.Keys], from, since), owner =>
         {
-            var point = account.Known(item.Id);
-            var title = account.Titles.GetValueOrDefault(item.Id);
-            if ((point == null && title == null) || Identify(item) is not { } now) continue;
-            var same = point?.Media.SameTitle(now) == true;
-            if (same && (point!.Media.Covers(now) || !Excluded(item, excluded))) continue;
-            if (!same && account.Applied.ContainsKey(item.Id) && !account.Renamed.Contains(point!.Id)) wrong.Add(point.Id);
-            if (title?.Covers(now) != true) named.Add((item.Id, now));
-        }
-        // Those that have their right identification back.
-        var right = account.Renamed.Count == 0 ? [] : account.Applied.Where(p => account.Renamed.Contains(p.Value.Id)
-            && library.GetItemById(p.Key) is { } item && Identify(item)?.SameTitle(p.Value.Media) == true).Select(p => p.Value.Id).ToArray();
-        if (wrong.Count + named.Count + right.Length == 0) return;
-        store.UpdateExisting(user.Id, a =>
-        {
-            a.Renamed.UnionWith(wrong);
-            a.Renamed.ExceptWith(right);
-            foreach (var (item, now) in named) a.Titles[item] = now;
-            return true;
+            var titles = store.Read(owner, a => a.Titled().ToArray());
+            var present = Stored(titles.Select(t => t.Item).ToArray());
+            return titles.Where(t => !present.Contains(t.Item));
         });
+    }
+
+    // What there is in one of these libraries, or what was saved in any of them since a date.
+    private IEnumerable<(Guid Item, Guid[] Libraries, MediaKey Media)> Contents(Guid[] excluded, Guid? from, DateTime since)
+    {
+        IReadOnlyList<BaseItem> Read(Action<InternalItemsQuery> only)
+        {
+            var query = new InternalItemsQuery { Recursive = true, IsVirtualItem = false, EnableTotalRecordCount = false, IncludeOwnedItems = true, GroupByPresentationUniqueKey = false,
+                IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode] };
+            only(query);
+            return library.GetItemList(query);
+        }
+        // A library that does not exist any more only says where its folders are.
+        var items = Read(q => { if (from == null) q.MinDateLastSaved = since; else if (library.GetItemById(from.Value) != null) q.ParentId = from.Value; });
+        // Jellyfin does not save the episodes again when the identifiers of their series change.
+        if (from == null) items = [.. items, .. items.OfType<Series>().Where(s => Excluded(s, excluded)).SelectMany(s => Read(q => q.AncestorIds = [s.Id]))];
+        foreach (var item in items.DistinctBy(i => i.Id))
+        {
+            Guid[] libraries = [.. excluded.Where(l => Excluded(item, [l]))];
+            if (libraries.Length == 0) continue;
+            // What is played in a version is recorded under the main one.
+            var main = item is Video { PrimaryVersionId: { } id } && library.GetItemById(id) is { } first ? Identify(first) : null;
+            if ((Identify(item) is { } own ? main == null ? own : own.After(main) : main) is { } media) yield return (item.Id, libraries, media);
+        }
     }
 
     private static ILookup<string, MediaKey> Index(IEnumerable<MediaKey> titles) => titles.SelectMany(t => t.Keys().Select(k => (k, t))).ToLookup(e => e.k, e => e.t);
@@ -348,14 +365,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // One without identifiers now does not say which title it is.
         var renamed = account.Local.Where(l => titles.TryGetValue(l.Key, out var key) && key != null ? !key.SameTitle(l.Value.Media) : account.Renamed.Contains(l.Value.Id))
             .Select(l => l.Value.Id).ToHashSet();
-        if (account.Renamed.Count > 0) renamed.UnionWith(account.Applied.Values.Select(p => p.Id).Where(account.Renamed.Contains));
-        var named = account.Local.Where(l => renamed.Contains(l.Value.Id) && titles.GetValueOrDefault(l.Key) is { } now && account.Titles.GetValueOrDefault(l.Key)?.SameTitle(now) != true)
-            .Select(l => (Item: l.Key, Now: titles[l.Key]!)).ToArray();
-        if (named.Length > 0 || !renamed.SetEquals(account.Renamed))
+        if (!renamed.SetEquals(account.Renamed))
             store.UpdateExisting(user.Id, a =>
             {
-                a.Renamed = renamed;
-                foreach (var (item, now) in named) a.Titles[item] = now;
+                // Only what this copy of the account has seen.
+                a.Renamed.ExceptWith(account.Renamed.Concat(account.Local.Values.Select(p => p.Id)).Except(renamed));
+                a.Renamed.UnionWith(renamed);
                 return true;
             });
         var points = account.Local.Where(pair => !account.Imported.ContainsKey(pair.Key) && titles.TryGetValue(pair.Key, out var key)
@@ -383,10 +398,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal ProgressPoint[] Named(User user, ProgressPoint[] points)
     {
         var index = Index(Candidates(user, points).Values.Select(Describe).OfType<MediaKey>());
-        static Dictionary<string, string> Fill(Dictionary<string, string>? own, Dictionary<string, string>? more) =>
-            (own ?? []).Concat(more ?? []).DistinctBy(i => i.Key).ToDictionary();
-        return [.. points.Select(p => p.Media.Keys().SelectMany(k => index[k]).FirstOrDefault(p.Media.SameTitle) is not { } here ? p
-            : p with { Media = p.Media with { Ids = Fill(p.Media.Ids, here.Ids), Series = p.Media.Kind == "Episode" ? Fill(p.Media.Series, here.Series) : null } })];
+        return [.. points.Select(p => p.Media.Keys().SelectMany(k => index[k]).FirstOrDefault(p.Media.SameTitle) is { } here ? p with { Media = p.Media.After(here) } : p)];
     }
 
     // Everything on this server with one of the identifiers of these titles.
@@ -548,6 +560,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         {
             Commit(account, plan.Writes.Skip((plan.Writes.Count - 1) / WritesAtOnce * WritesAtOnce));
             foreach (var (item, covered) in plan.Covered) account.Cover(item, covered);
+            // A decision that arrived before what it is about.
+            var proven = frame.Points.Where(p => p.DecisionOrigin != null && !p.Unproven).Select(p => p.Id).ToHashSet();
+            foreach (var (item, p) in account.Applied.Where(p => p.Value.Unproven && proven.Contains(p.Value.Id)).ToArray()) account.Applied[item] = p with { Unproven = false };
             account.Pending = plan.Pending.ToArray();
             account.Conflicts = plan.Conflicts;
             account.Offline = frame.Offline;

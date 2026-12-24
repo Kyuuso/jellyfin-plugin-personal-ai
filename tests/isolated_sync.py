@@ -1878,8 +1878,25 @@ def deleted_lab():
     for site in "caca":
         sync(site, "Now")
     assert progress("a", items["a"]) == (0, True) and not disputed("a", items["a"]) and not disputed("c", items["c"])
-    reset()
     print("PASS - what was seen before deleting the file is shared", flush=True)
+    # C knows in which library it was when the exclusion came before.
+    for name, i in folders.items():
+        items = fresh("ac")
+        link = preview("a", "c", "Merge")["Id"]
+        sync("c", "Confirm", Id=link)
+        rules("c", Exclude=[i])
+        sync("a", "Now")
+        call("c", "/UserPlayedItems/" + items["c"], "POST", {})
+        file.rename(hidden)
+        try:
+            scan(lambda found: not found)
+            sync("a", "Now")
+            assert progress("a", items["a"]) == (0, name != "Local"), (name, progress("a", items["a"]))
+        finally:
+            hidden.rename(file)
+            scan(lambda found: found == [items["c"]])
+    reset()
+    print("PASS - what was deleted from an excluded library is not shared, and the rest is", flush=True)
 
 
 def relinked_lab():

@@ -453,7 +453,7 @@ async Task Watched()
     Check(b.Show(1) == "B=seen" && b.Show(3) == "B=seen", $"what was seen before deleting it is shared: {b.Show(1)} {b.Show(3)}");
     Check(a.Trakt.Count(t => t.Contains("/sync/history")) == 2, $"also with the services: {string.Join(" ", a.Trakt)}");
     Check(b.Show(2) == "B=0", "a title that is only hidden is not");
-    Check(c.Show(1) == "C=40" && c.Show(3) == "C=0", "nor one that may have been in an excluded library");
+    Check(c.Show(1) == "C=seen" && c.Show(3) == "C=seen", $"another library that is excluded has nothing to do with it: {c.Show(1)} {c.Show(3)}");
     b.Mark(1, false);
     b.Mark(3, false);
     b.Play(3, 20);

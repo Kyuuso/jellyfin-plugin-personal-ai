@@ -27,6 +27,7 @@ internal sealed class SyncStore
         _folder = Path.Combine(folder, "sync");
         Config = SyncConfig.Load(folder);
         Libraries = new(Path.Combine(folder, "libraries.json"));
+        Excluded = new(Path.Combine(folder, "excluded.json"));
         if (!(Config.Enabled || Config.Broken) || !Directory.Exists(_folder)) return;
         var run = RandomNumberGenerator.GetInt32(1, int.MaxValue);
         foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
@@ -45,7 +46,8 @@ internal sealed class SyncStore
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
                 if (account.Revision is < 0 or > ProgressPoint.MaxRevision || account.PastDeliveries == null ||
                     account.PastDeliveries.Any(p => p.Key is not (1 or 2 or 4) || p.Value?.Deliveries == null) ||
-                    account.Conflicts.Any(c => c?.Options == null) || account.Covered.Values.Contains(null!)) throw new InvalidDataException();
+                    account.Conflicts.Any(c => c?.Options == null) || account.Covered.Values.Contains(null!)
+                    || account.Titles.Values.Any(t => t?.Complete() != true)) throw new InvalidDataException();
                 account.ObserveClocks(account.Events());
                 account.Begin(run);
                 _accounts[id] = account;
@@ -62,6 +64,7 @@ internal sealed class SyncStore
 
     internal SyncConfig Config { get; }
     internal LibraryMap Libraries { get; }
+    internal ExcludedTitles Excluded { get; }
     internal static string Secret() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
     internal static bool Equal(string? a, string? b) => !string.IsNullOrEmpty(a) && b != null &&
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));

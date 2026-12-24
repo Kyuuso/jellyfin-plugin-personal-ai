@@ -91,6 +91,8 @@ internal sealed class Site
     internal bool Online = true;
     // Films that this server does not have.
     internal readonly HashSet<Guid> Gone = [], Deleted = [];
+    // The libraries of an administrator, once they change.
+    internal VirtualFolderInfo[]? Folders;
     // What the user is playing now.
     internal Guid? Watching;
     // Called before this server writes a title that comes from another one.
@@ -110,13 +112,32 @@ internal sealed class Site
         protected override QueryResult<BaseItem> GetItemsInternal(InternalItemsQuery query) => new(site.Find(query).ToArray());
     }
 
-    internal BaseItem? Item(Guid id) => Deleted.Contains(id) ? null : (BaseItem?)Films.Find(f => f.Id == id) ?? _shows.Find(s => s.Id == id);
+    internal BaseItem? Item(Guid id) => id == KidsLibrary || id == MainLibrary ? new Folder { Id = id } : Deleted.Contains(id) ? null : (BaseItem?)Films.Find(f => f.Id == id) ?? _shows.Find(s => s.Id == id);
     // What the user can see. Jellyfin only shows a version when its main one is in another library.
     internal IEnumerable<BaseItem> Find(InternalItemsQuery query) => Films.Where(f => !Gone.Contains(f.Id))
         .Where(f => query.ItemIds is not { Length: > 0 } ids || ids.Contains(f.Id))
         .Where(f => query.IncludeOwnedItems || f.PrimaryVersionId is not { } main || Item(main) == null || Kids.Contains(main) != Kids.Contains(f.Id))
         .Where(f => query.IsPlayed != true || Read(f.Id).Played)
         .Where(f => query.IsResumable != true || Read(f.Id).PlaybackPositionTicks > 0);
+    // A series is where its episodes are.
+    private bool Kid(Guid id) => Kids.Contains(id) || Films.Any(f => f is Episode e && e.SeriesId == id && Kids.Contains(f.Id));
+    // What a query without a user finds in the database, where a title that has changed has another date.
+    private readonly Dictionary<Guid, string> _dates = [];
+    private BaseItem[] Query(InternalItemsQuery query)
+    {
+        var first = _dates.Count == 0;
+        foreach (var item in Films.Concat<BaseItem>(_shows))
+        {
+            var now = $"{item.IndexNumber} {string.Join(" ", item.ProviderIds.OrderBy(i => i.Key))}";
+            if (_dates.TryGetValue(item.Id, out var last) && last == now) continue;
+            item.DateLastSaved = first ? DateTime.UnixEpoch : DateTime.UtcNow;
+            _dates[item.Id] = now;
+        }
+        return [.. Films.Concat<BaseItem>(_shows).Where(i => !Deleted.Contains(i.Id) && (query.ItemIds.Length == 0 || query.ItemIds.Contains(i.Id))
+            && (query.MinDateLastSaved is not { } since || i.DateLastSaved >= since)
+            && (query.ParentId == default || Kid(i.Id) == (query.ParentId == KidsLibrary))
+            && (query.AncestorIds.Length == 0 || (i is Episode e && query.AncestorIds.Contains(e.SeriesId))))];
+    }
     private static Guid Group(BaseItem item) => (item as Video)?.PrimaryVersionId ?? item.Id;
     // As Jellyfin does, the version played last speaks for the title.
     private VersionResumeData? Last(BaseItem item) => item is Video { PrimaryVersionId: null } && item.Id is var id && Films.Where(f => Group(f) == id).ToArray() is { Length: > 1 } all
@@ -164,8 +185,9 @@ internal sealed class Site
             }));
         var library = Double.Of<ILibraryManager>(("GetItemById", a => Item((Guid)a[0]!)),
             ("GetUserRootFolder", _ => new Library(this)),
-            ("GetCollectionFolders", a => new List<Folder> { new() { Id = Kids.Contains(((BaseItem)a[0]!).Id) ? KidsLibrary : MainLibrary } }),
-            ("GetItemList", a => Films.Where(f => !Deleted.Contains(f.Id) && ((InternalItemsQuery)a[0]!).ItemIds.Contains(f.Id)).ToArray<BaseItem>()),
+            ("GetVirtualFolders", _ => Folders!.ToList()),
+            ("GetCollectionFolders", a => new List<Folder> { new() { Id = Kid(((BaseItem)a[0]!).Id) ? KidsLibrary : MainLibrary } }),
+            ("GetItemList", a => Query((InternalItemsQuery)a[0]!)),
             ("ConfigureUserAccess", a => { ((InternalItemsQuery)a[0]!).TopParentIds = [Guid.NewGuid()]; return null; }));
         var catalog = new SyncLibrary(Double.Of<IUserManager>(("GetUserById", _ => User)), library, data, Double.Of<ISessionManager>(("get_Sessions", _ => Watching is not { } now ? []
             : new[] { new SessionInfo(Double.Of<ISessionManager>(), NullLogger.Instance) { UserId = User.Id, NowPlayingItem = new BaseItemDto { Id = now } } })), _database, Store);
@@ -218,6 +240,9 @@ internal sealed class Site
     internal Guid Node => Account.Node;
     internal async Task Poll()
     {
+        // As the timer does before the polls.
+        if (Folders != null) Engine.Catalog.FollowLibraries();
+        Engine.Catalog.Remember();
         await Engine.Refresh(User, default, manual: true);
         var account = Account;
         if (account.Local.Keys.Any(account.Applied.ContainsKey)) throw new Exception("a title has one known event, of this server or of another");
@@ -324,6 +349,28 @@ internal sealed class Site
         next.ProviderIds["Tmdb"] = old.ProviderIds["Tmdb"];
         Films[film - 1] = next;
         _database.Add([next]);
+    }
+    // The server starts again, with the list of excluded titles or without it.
+    internal void Again(bool damaged)
+    {
+        Store.Flush();
+        if (damaged) File.WriteAllText(Path.Combine(_folder, "excluded.json"), "{\"Until\":\"2020-01-01T00:00:00Z\",\"Libraries\":{\"" + KidsLibrary + "\":null},\"Titles\":{}}");
+        Start();
+    }
+    // The server starts with a file of the account that it cannot read.
+    internal string Damage()
+    {
+        Store.Flush();
+        var file = Directory.GetFiles(Path.Combine(_folder, "sync"), "*.json").Single();
+        File.WriteAllText(file, "{");
+        Start();
+        return file;
+    }
+    internal void Identify(Tv show, string? tvdb)
+    {
+        if (tvdb == null) show.ProviderIds.Remove("Tvdb");
+        else show.ProviderIds["Tvdb"] = tvdb;
+        _database.Identify(show.Id, "Tvdb", tvdb);
     }
     // Another service gives this film the number that the other one has in Tmdb.
     internal void SameNumber(int film, int other) => _database.Identify(Films[film - 1].Id, "Tvdb", Films[other - 1].ProviderIds["Tmdb"]);

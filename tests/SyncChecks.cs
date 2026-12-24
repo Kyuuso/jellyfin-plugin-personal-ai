@@ -391,7 +391,7 @@ internal static class SyncChecks
             File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, "A",
                 [new("B", "https://b.test/", Convert.ToBase64String(new byte[32]))])));
             var folder = root.CreateSubdirectory("sync").FullName;
-            var owners = Enumerable.Range(0, 7).Select(_ => Guid.NewGuid()).ToArray();
+            var owners = Enumerable.Range(0, 9).Select(_ => Guid.NewGuid()).ToArray();
             string Saved(Guid owner) => Path.Combine(folder, owner.ToString("N") + ".json");
             var text = JsonSerializer.Serialize(account);
             var node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
@@ -406,8 +406,14 @@ internal static class SyncChecks
                 node[name] = null;
                 File.WriteAllText(Saved(owner), node.ToJsonString());
             }
+            foreach (var (owner, bad) in new[] { (owners[7], "null"), (owners[8], "{\"Kind\":\"Movie\",\"Ids\":null,\"Duration\":1,\"Edition\":\"\"}") })
+            {
+                node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
+                node["Titles"] = System.Text.Json.Nodes.JsonNode.Parse($"{{\"{item}\":{bad}}}");
+                File.WriteAllText(Saved(owner), node.ToJsonString());
+            }
             var store = new SyncStore(root.FullName);
-            check(owners.Select(store.Unavailable).SequenceEqual([false, true, true, true, true, true, true]), "a damaged list only stops its own account");
+            check(owners.Select(store.Unavailable).SequenceEqual([false, true, true, true, true, true, true, true, true]), "a damaged list only stops its own account");
             var before = store.Read(owners[0], x => x);
             store.Progress(owners[0], x => x.Track(item, movie, new(false, 58 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), false));
             check(before.Covered.Count == 1 && store.Read(owners[0], x => x.Covered.Count) == 0, "playback does not change an account that is being read");

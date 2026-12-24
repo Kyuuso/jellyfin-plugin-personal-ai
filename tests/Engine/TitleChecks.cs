@@ -1,4 +1,5 @@
 using Jellyfin.Plugin.PersonalAI.Sync;
+using MediaBrowser.Model.Entities;
 
 // Titles with several files and episodes, on servers that do not have the same ones.
 internal static class TitleChecks
@@ -11,6 +12,10 @@ internal static class TitleChecks
         await Older(check);
         await Episodes(check);
         await Services(check);
+        await Excluded(check);
+        await Moved(check);
+        Remembered(check);
+        await Chosen(check);
     }
 
     private static string Files(Site site, params int[] files) => string.Join(" ", files.Select(site.Show).Select(s => s[(s.IndexOf('=') + 1)..]));
@@ -199,6 +204,7 @@ internal static class TitleChecks
             check(b.Show(there) == "B=20", "an episode can have the number zero");
         }
         // B has two episodes in one file of an excluded library, and the others have them apart.
+        foreach (var deleted in new[] { false, true })
         {
             using var net = new Network(1, "A", "B", "C");
             var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
@@ -210,9 +216,10 @@ internal static class TitleChecks
             await net.Link(b, c, new(Exclude: [Site.KidsLibrary]));
             b.Play(both, 10);
             await net.Poll();
+            if (deleted) b.Delete(both);
             foreach (var e in new[] { third, fourth, fifth }) a.Play(e, 20);
             await net.Poll();
-            check(Files(c, third, fourth, fifth) == "0 0 20", "every episode of an excluded file stays here: " + Files(c, third, fourth, fifth));
+            check(Files(c, third, fourth, fifth) == "0 0 20", $"every episode of an excluded file stays here, deleted {deleted}: {Files(c, third, fourth, fifth)}");
         }
     }
 
@@ -259,6 +266,254 @@ internal static class TitleChecks
             b.Play(there, -1);
             await net.Poll();
             check(Sent(a) == "seen" && a.Trakt[0].Contains("901"), "a service receives the identifiers of the server that has its account: " + Sent(a));
+        }
+    }
+
+    // A shares with B and D, and with C except for what is in one of its libraries.
+    private static async Task<(Network Net, Site A, Site B, Site C, Site D)> Four(int films)
+    {
+        var net = new Network(films, "A", "B", "C", "D");
+        var (a, b, c, d) = (net.Sites["A"], net.Sites["B"], net.Sites["C"], net.Sites["D"]);
+        await net.Link(a, b);
+        await net.Link(a, d);
+        await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
+        return (net, a, b, c, d);
+    }
+
+    // What others play of a title of an excluded library, whatever A knows of it.
+    private static async Task Excluded(Action<bool, string> check)
+    {
+        foreach (var (how, stays) in new[]
+        {
+            ("", true), ("delete", true), ("again", false), ("other", false), ("some", true), ("some delete", true), ("none", true), ("none delete", true), ("hide 999", false), ("hide 999 delete", false),
+            ("999 delete", false), ("999 101 delete", true), ("999 unseen", true), ("main", false), ("main delete", false), ("play some delete", true), ("restart delete", true), ("damaged", true)
+        })
+        {
+            var (net, a, b, c, d) = await Four(3);
+            using var _ = net;
+            foreach (var s in new[] { a, b }) s.Number(1, "Imdb", "tt0000101");
+            foreach (var s in new[] { b, c, d }) s.Number(3, "Tmdb", "999");
+            if (!how.StartsWith("main")) a.Kids.Add(a.Films[0].Id);
+            await net.Poll();
+            foreach (var step in how.Split(' '))
+            {
+                if (step == "delete") a.Delete(1);
+                else if (step == "again") { a.Delete(1); a.Again(1); }
+                else if (step == "other") { a.Delete(1); a.Kids.Remove(a.Films[a.Other(1, 100, "") - 1].Id); }
+                else if (step == "some") a.Number(1, "Tmdb", null);
+                else if (step == "none") foreach (var service in new[] { "Tmdb", "Imdb" }) a.Number(1, service, null);
+                else if (step == "hide") a.Delete(1, hide: true);
+                else if (step is "999" or "101") { a.Number(1, "Tmdb", step); a.Number(1, "Imdb", null); }
+                else if (step == "play") b.Play(1, 20);
+                else if (step == "unseen") { a.Number(1, "Tmdb", "101"); a.Play(1, 20); a.Number(1, "Tmdb", null); }
+                else if (step is "restart" or "damaged") a.Again(step == "damaged");
+                await net.Poll();
+            }
+            d.Play(1, 45);
+            if (how.Contains("999")) d.Play(3, 46);
+            await net.Poll(3);
+            check(c.Show(1) == (stays ? "C=0" : "C=45") && d.Show(1) == "D=45", $"a film of an excluded library that A has never played, after \"{how}\": {net.Row(1)}");
+            if (how.Contains("999")) check(c.Show(3) == (stays && !how.Contains("unseen") ? "C=46" : "C=0"), $"and the one that it was taken for, after \"{how}\": {net.Row(3)}");
+        }
+
+        // Only B knows both of its identifiers.
+        foreach (var deleted in new[] { false, true })
+        {
+            var (net, a, b, c, d) = await Four(1);
+            using var _ = net;
+            a.Kids.Add(a.Films[0].Id);
+            foreach (var s in new[] { a, b }) s.Number(1, "Imdb", "tt0000101");
+            a.Number(1, "Tmdb", null);
+            b.Play(1, 30);
+            await net.Poll();
+            if (deleted) a.Delete(1);
+            d.Play(1, 45);
+            await net.Poll(3);
+            check(c.Show(1) == "C=0" && d.Show(1) != "D=0", $"another server can tell that it is the excluded film, deleted {deleted}: {net.Row(1)}");
+        }
+
+        // The file has just been added, and C asks before A looks at the library.
+        {
+            var (net, a, b, c, d) = await Four(1);
+            using var _ = net;
+            var (fromC, fromD) = (c.Series(("Tvdb", "9")), d.Series(("Tvdb", "9")));
+            var (heard, played) = (c.Episode(fromC, 4), d.Episode(fromD, 4));
+            await net.Poll();
+            a.Episode(a.Series(("Tvdb", "9")), 3, 4, kids: true);
+            a.Number(a.Version(1, kids: true), "Tmdb", null);
+            d.Play(played, 20);
+            d.Play(1, 20);
+            await c.Poll();
+            check(Files(c, heard, 1) == "0 0", $"a file that has just been added is excluded too: {Files(c, heard, 1)}");
+        }
+
+        // The exclusion is not saved yet, or the account that has it cannot be read now.
+        {
+            var (net, a, b) = await Two(2);
+            using var _ = net;
+            foreach (var film in new[] { 1, 2 }) b.Play(film, 30);
+            await net.Poll();
+            a.Delete(1);
+            int Left(params Guid[] libraries) => a.Engine.Catalog.Restrict(a.User, new(Exclude: libraries), new([b.Node], [.. a.Account.Applied.Values], [])).Points.Length;
+            check(Left() == 2 && Left(Site.KidsLibrary) == 1, "rules that are not saved are tried with what was deleted");
+            a.Store.Update(a.User.Id, x => { x.Links = [x.Links[0] with { Rules = new(Exclude: [Site.KidsLibrary]) }]; return true; });
+            a.Engine.Catalog.Remember();
+            var file = a.Damage();
+            a.Engine.Catalog.Remember();
+            check(a.Store.Excluded.Current.Titles.Count == 1, "what an account excludes is kept while it cannot be read");
+            File.Delete(file);
+            a.Engine.Catalog.Remember();
+            check(a.Store.Excluded.Current.Titles.Count == 0, "but not once it does not exist");
+        }
+
+        // What A plays and deletes at once, before C has asked, or before the library is excluded.
+        foreach (var known in new[] { true, false })
+        {
+            using var net = new Network(2, "A", "C", "D");
+            var (a, c, d) = (net.Sites["A"], net.Sites["C"], net.Sites["D"]);
+            await net.Link(a, d, new(Exclude: [Site.MainLibrary]));
+            if (known) await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
+            a.Kids.Add(a.Films[0].Id);
+            await net.Poll();
+            foreach (var film in new[] { 1, 2 }) { a.Play(film, -1); a.Delete(film); }
+            if (!known) await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
+            await net.Poll();
+            check(c.Show(1) == "C=0" && c.Show(2) == (known ? "C=seen" : "C=0") && d.Show(1) == "D=seen" && d.Show(2) == "D=0",
+                $"a deleted film is shared when it is known that it was in another library, {known}: {net.Row(1)}, {net.Row(2)}");
+        }
+
+        // The version in the excluded library is not the main one.
+        foreach (var how in new[] { "", "none", "version", "version delete" })
+        {
+            var (net, a, b, c, d) = await Four(1);
+            using var _ = net;
+            var other = a.Version(1, kids: true);
+            if (how.Contains("version")) a.Number(other, "Tmdb", null);
+            await net.Poll();
+            if (how == "none") foreach (var file in new[] { 1, other }) a.Number(file, "Tmdb", null);
+            if (how.Contains("delete")) foreach (var file in new[] { 1, other }) a.Delete(file);
+            d.Play(1, 45);
+            await net.Poll(3);
+            check(c.Show(1) == "C=0" && b.Show(1) == "B=45" && d.Show(1) == "D=45", $"a film with a version in an excluded library, after \"{how}\": {net.Row(1)}");
+        }
+
+        // Its identifiers can be those of the series, and its number can be corrected.
+        foreach (var how in new[] { "", "series", "another delete", "number", "number delete" })
+        {
+            var (net, a, b, c, d) = await Four(1);
+            using var _ = net;
+            var show = a.Series(("Tvdb", "9"));
+            var file = a.Episode(show, 3, kids: true);
+            var (fromC, fromD) = (c.Series(("Tvdb", "9")), d.Series(("Tvdb", "9")));
+            var (third, fourth) = (c.Episode(fromC, 3), c.Episode(fromC, 4));
+            foreach (var n in new[] { 3, 4 }) d.Episode(fromD, n);
+            await net.Poll();
+            foreach (var step in how.Split(' '))
+            {
+                if (step is "series" or "another") a.Identify(show, step == "series" ? null : "10");
+                else if (step == "number") a.Films[file - 1].IndexNumber = 4;
+                else if (step == "delete") a.Delete(file);
+                await net.Poll();
+            }
+            foreach (var e in new[] { third, fourth }) d.Play(e, 45);
+            await net.Poll(3);
+            check(Files(c, third, fourth) == (how.Contains("another") ? "45 45" : how.Contains("number") ? "45 0" : "0 45"), $"an episode of an excluded library, after \"{how}\": {Files(c, third, fourth)}");
+        }
+    }
+
+    // An administrator gives the excluded library another name, and with it another ID, after a film was deleted.
+    private static async Task Moved(Action<bool, string> check)
+    {
+        var (net, a, b, c, d) = await Four(2);
+        using var _ = net;
+        VirtualFolderInfo Folder(Guid id, string path) => new() { ItemId = id.ToString("N"), Locations = [path] };
+        a.Folders = [Folder(Site.KidsLibrary, "/kids"), Folder(Site.MainLibrary, "/media")];
+        a.Kids.Add(a.Films[0].Id);
+        await net.Poll();
+        a.Delete(1);
+        await net.Poll();
+        var next = Guid.NewGuid();
+        a.Folders = [Folder(next, "/kids"), Folder(Site.MainLibrary, "/media")];
+        foreach (var film in new[] { 1, 2 }) d.Play(film, 45);
+        await net.Poll(3);
+        check(a.Account.Excluded() is [var now] && now == next && c.Show(1) == "C=0" && c.Show(2) == "C=45", $"a film deleted before its library had another name: {net.Row(1)}, {net.Row(2)}");
+        await a.Engine.Disconnect(a.User.Id, a.Account.Links.Single(l => l.Other == c.Node).Id, default);
+        await a.Poll();
+        check(a.Store.Excluded.Current is { Libraries.Count: 0, Titles.Count: 0 }, "nothing is remembered once nobody excludes the library");
+    }
+
+    // The list itself, and what is left of an identification.
+    private static void Remembered(Action<bool, string> check)
+    {
+        var (owner, old, next, first, second) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var film = new MediaKey("Movie", new() { ["Tmdb"] = "101", ["Imdb"] = "tt0000101" }, null, null, null, 0, "");
+        var folder = Directory.CreateTempSubdirectory("sync-excluded-").FullName;
+        try
+        {
+            var file = Path.Combine(folder, "excluded.json");
+            var list = new ExcludedTitles(file);
+            void Update(Guid? library, params Guid[] items) => list.Update(library is { } id ? new() { [id] = [owner] } : [],
+                (_, _) => items.Select(i => (i, new[] { library!.Value }, film)), _ => []);
+            bool Has(Guid library, params Guid[] items) => list.Find([library], film.Keys(), []).Select(t => t.Item).ToHashSet().SetEquals(items);
+            Update(old, first);
+            Update(old, second);
+            list = new(file);
+            check(Has(old, first, second) && list.Knows(owner, [old]) && !list.Knows(Guid.NewGuid(), [old]), "what is added later is written too");
+            list.Follow(ids => [.. ids.Select(id => id == old ? next : id)]);
+            Update(old);
+            check(Has(old, first, second), "a library that has another ID keeps its titles while the accounts have the old one");
+            list.Follow(ids => [.. ids.Select(id => id == old ? next : id)]);
+            Update(next);
+            check(Has(next, first, second) && Has(old) && !list.Knows(owner, [old]), "and then only with the new one");
+            var text = File.ReadAllText(file);
+            foreach (var bad in new[] { text.Replace("\"Ids\":{", "\"Ids\":null,\"No\":{"), text.Replace("\"Media\":{", "\"Media\":null,\"No\":{"), "null", "{" })
+            {
+                File.WriteAllText(file, bad);
+                list = new(file);
+                check(list.Current.Libraries.Count == 0, "a damaged list is made again");
+            }
+            Update(next, first);
+            Update(null);
+            check(!File.Exists(file), "nothing is left when nobody excludes a library");
+        }
+        finally { Directory.Delete(folder, true); }
+
+        MediaKey Film(params (string, string)[] ids) => film with { Ids = ids.ToDictionary(i => i.Item1, i => i.Item2) };
+        MediaKey Part(int number, string series, params (string, string)[] ids) => new("Episode", ids.ToDictionary(i => i.Item1, i => i.Item2), new() { ["Tvdb"] = series }, 1, number, 0, "");
+        bool Same(MediaKey now, MediaKey before, MediaKey expected) => now.After(before).AllKeys().ToHashSet().SetEquals(expected.AllKeys());
+        check(Same(Film(("Imdb", "tt0000101")), film, film) && Same(Film(), film, film), "a title that loses identifiers is still the same");
+        check(Same(Film(("Tmdb", "999")), film, Film(("Tmdb", "999"))), "but not with another one");
+        check(Same(Film(("Tmdb", "999"), ("Imdb", "1")), Film(("Tmdb", "101"), ("Imdb", "1"), ("Tvdb", "5")), Film(("Tmdb", "999"), ("Imdb", "1"), ("Tvdb", "5"))), "unless they have one in common, and then the new ones count");
+        check(Same(Part(3, "9"), Part(3, "9", ("Imdb", "tt1")), Part(3, "9", ("Imdb", "tt1"))), "an episode too");
+        check(Same(Part(4, "9"), Part(3, "9", ("Imdb", "tt1")), Part(4, "9")) && Same(Part(3, "10"), Part(3, "9", ("Imdb", "tt1")), Part(3, "10")), "but not with another number or series");
+    }
+
+    // B chooses what C did before A, which is between both, has asked them.
+    private static async Task Chosen(Action<bool, string> check)
+    {
+        foreach (var off in new[] { false, true })
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            await net.Link(a, b);
+            await net.Link(a, c, new(Relay: false));
+            await net.Poll();
+            await Task.Delay(20);
+            c.Play(1, 40);
+            b.Play(1, 30);
+            await b.Poll();
+            await b.Choose(1, p => p.Origin == c.Node);
+            if (off)
+            {
+                c.Online = false;
+                await a.Poll();
+                c.Online = true;
+            }
+            await net.Poll(3);
+            check(c.Account.Applied.Values.Any(p => p.Origin == b.Node), $"C knows that its event was chosen, off {off}");
+            c.Play(1, 50);
+            await net.Poll(3);
+            check(net.Row(1) == "A=50 B=50 C=50", $"a choice about what this server had not seen is no question, off {off}: {net.Row(1)}");
         }
     }
 }

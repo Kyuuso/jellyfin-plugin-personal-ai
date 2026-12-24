@@ -92,8 +92,24 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
     internal IEnumerable<MediaKey> Each() => Last is not { } last || Episode is not { } first ? [this]
         : [this, .. Enumerable.Range(first + 1, last - first).Select(n => this with { Episode = n, Last = null, Ids = [] })];
 
-    // Whether it has every identifier of the other one.
-    internal bool Covers(MediaKey other) => other.Keys().All(Keys().Contains);
+    internal IEnumerable<string> AllKeys() => Each().SelectMany(k => k.Keys());
+
+    // This identification and what is left of an older one. An identifier that a title has lost still says which one it is,
+    // unless the ones that it has now contradict the older ones.
+    internal MediaKey After(MediaKey old)
+    {
+        static bool Another(int? a, int? b) => a != null && b != null && a != b;
+        static bool Unlike(Dictionary<string, string>? a, Dictionary<string, string>? b) => a != null && b != null
+            && a.Keys.Where(b.ContainsKey).ToArray() is { Length: > 0 } shared && !shared.Any(k => a[k] == b[k]);
+        static Dictionary<string, string> Fill(Dictionary<string, string>? a, Dictionary<string, string>? b) => (a ?? []).Concat(b ?? []).DistinctBy(i => i.Key).ToDictionary();
+        return Kind != old.Kind || Another(Season, old.Season) || Another(Episode, old.Episode) || Unlike(Ids, old.Ids) || Unlike(Series, old.Series) ? this : this with { Ids = Fill(Ids, old.Ids),
+            Series = Kind == "Episode" ? Fill(Series, old.Series) : null, Season = Season ?? old.Season, Episode = Episode ?? old.Episode, Last = Episode == null ? old.Last : Last };
+    }
+
+    // Only which title it is.
+    internal MediaKey Bare() => this with { Duration = 0, Edition = "" };
+    // One read from a file may lack anything.
+    internal bool Complete() => Kind != null && Edition != null && Ids?.ContainsValue(null!) == false && Series?.ContainsValue(null!) != true;
 
     internal bool Compatible(MediaKey other) => SameTitle(other) && SameCut(Edition, Duration, other.Edition, other.Duration);
 
@@ -410,10 +426,11 @@ internal sealed record SyncAccount
             foreach (var there in c.Delivered.Where(d => d.Value == old.Id).Select(d => d.Key).ToArray()) c.Delivered[there] = own.Id;
     }
     // Whether a decision is about an event that exists, as it was. An unproven one is known here only because of itself.
-    internal Func<ProgressPoint, bool> Chosen()
+    // One that its own server offers exists too, although it was not known here yet.
+    internal Func<ProgressPoint, bool> Chosen(ILookup<Guid, ProgressPoint>? offered = null)
     {
         var known = new Lazy<ILookup<Guid, ProgressPoint>>(() => Events().Where(p => !p.Unproven).ToLookup(p => p.Delivery.Id));
-        return p => p.Chosen is { } c && known.Value[c.Id].Any(e => e.Delivery.Sequence == c.Sequence && e.Value == p.Value
+        return p => p.Chosen is { } c && known.Value[c.Id].Concat(offered?[c.Id].Where(e => e.Origin == c.Origin) ?? []).Any(e => e.Delivery.Sequence == c.Sequence && e.Value == p.Value
             && e.ClearedCategory == p.ClearedCategory && e.Media.Compatible(p.Media));
     }
     internal IEnumerable<ProgressPoint> Events() => Local.Values.Concat(Applied.Values).Concat(Pending)
@@ -563,9 +580,9 @@ internal sealed record SyncAccount
     internal (Guid Item, MediaKey Media)[] Identities() => [.. Local.Concat(Applied).OrderByDescending(p => p.Value.At).Select(p => (p.Key, p.Value.Media))
         .Concat(Titles.Where(t => Known(t.Key) == null && Has(t.Key)).Select(t => (t.Key, t.Value)))];
 
-    // Every title that was ever here, as far as this account knows. One whose identification was corrected is the new one.
+    // Every title that was ever here, as far as this account knows.
     internal IEnumerable<(Guid Item, MediaKey Media)> Titled() => Local.Concat(Applied).Where(p => !Renamed.Contains(p.Value.Id)).Select(p => (p.Key, p.Value.Media))
-        .Concat(Titles.Where(t => Known(t.Key) is not { } known || Renamed.Contains(known.Id) || known.Media.SameTitle(t.Value)).Select(t => (t.Key, t.Value)));
+        .Concat(Titles.Where(t => Known(t.Key) == null).Select(t => (t.Key, t.Value)));
 
     internal Guid[] Recorded() => [.. Local.Keys.Concat(Applied.Keys).Concat(Imported.Keys).Concat(Baseline.Keys).Distinct()];
 
@@ -668,12 +685,7 @@ internal sealed record SyncAccount
     internal void ForgetRemote()
     {
         if (Links.Count != 0 || Jellyfin.Count != 0) return;
-        foreach (var (item, point) in Applied)
-        {
-            Baseline[item] = IsRestarted(item) ? 0 : point.Value;
-            // Its identification here says more than the event, unless it is an old one.
-            if (!Titles.TryGetValue(item, out var title) || !(Renamed.Contains(point.Id) || title.SameTitle(point.Media))) Titles[item] = point.Media;
-        }
+        foreach (var (item, point) in Applied) (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
         Applied.Clear();
         Covered.Clear();
         LastSync = null;
@@ -756,8 +768,7 @@ internal sealed record SyncAccount
     public Dictionary<Guid, ProgressPoint> Local { get; set; } = [];
     public Dictionary<Guid, long> Baseline { get; set; } = [];
     public Dictionary<Guid, long> Imported { get; set; } = [];
-    // What the titles of those two are, since they have no event that says it. Also of those with an event that says something
-    // else, or less, than their identification here.
+    // What the titles of those two are, since they have no event that says it.
     public Dictionary<Guid, MediaKey> Titles { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> Applied { get; set; } = [];
     // What the known event of a title includes although its clock does not say so, because it goes on from a copy of it.
@@ -770,7 +781,7 @@ internal sealed record SyncAccount
     public Dictionary<int, long> Runs { get; set; } = [];
     // The accounts that have answered since then, while there are links that have not.
     public HashSet<Guid> Told { get; set; } = [];
-    // Events whose title had another identification the last time that it was here. Once its file is deleted, nobody could tell.
+    // Own events whose title had another identification the last time that it was here. Once its file is deleted, nobody could tell.
     public HashSet<Guid> Renamed { get; set; } = [];
     // Titles that playback stopped at the start left empty, with the point known at that moment.
     public Dictionary<Guid, Guid> Restarted { get; set; } = [];
@@ -832,7 +843,8 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
 
     // What a linked server answers, without what it cannot say or know. An event that is not valid does not stop the others,
     // but then the answer is not complete. "counters" are those of this account, of its sessions and of its direct neighbors.
-    internal (SyncFrame Frame, bool Rejected) Trusted(SyncAccount account, Guid from, IReadOnlyDictionary<Guid, long> counters)
+    // "offered" are the events that each of those neighbors says that it has, by their ID.
+    internal (SyncFrame Frame, bool Rejected) Trusted(SyncAccount account, Guid from, IReadOnlyDictionary<Guid, long> counters, ILookup<Guid, ProgressPoint>? offered = null)
     {
         // It never asks this server or its other neighbors, so it has nothing from them. See SyncWalk.
         var others = counters.Keys.Where(n => n != from).ToHashSet();
@@ -841,7 +853,7 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
         // difference is small. See ProgressPoint.Advance.
         bool Known(Guid node, long counter) => !(revisions.TryGetValue(node, out var last) || counters.TryGetValue(node, out last)) || counter - last <= ProgressPoint.MaxGap;
         // The user of another server can choose an event of this account. It has to be one that existed.
-        var chosen = account.Chosen();
+        var chosen = account.Chosen(offered);
         var formed = this with { Points = [.. Few(Points.Where(Declared))] };
         var allowed = formed.Points.Where(p => !others.Contains(p.Origin) && p.Clock.All(k => Known(k.Key, k.Value))).Select(p => p.Id).ToHashSet();
         // As a decision of the other server, it can neither pass for activity of this account nor reach its services. About

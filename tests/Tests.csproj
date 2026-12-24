@@ -8,6 +8,6 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Remove="Engine/**" />
-    <Compile Include="../src/Access.cs;../src/SafeFile.cs;../src/Secrets.cs;../src/Requests/Seerr*.cs;../src/Recommendations.cs;../src/Imports.cs;../src/Sync/SyncModel.cs;../src/Sync/SyncWalk.cs;../src/Sync/PeerChannel.cs;../src/Sync/Provider*.cs;../src/Sync/SyncStore.cs;../src/Sync/LibraryMap.cs;../src/Sync/Compat*.cs;../src/Wrapped/PlayStore.cs;../src/Wrapped/PlayTracker.cs;../src/Wrapped/PlayImport.cs;../src/Wrapped/PlayYears.cs;../src/Wrapped/PlayGuests.cs" Exclude="../src/Sync/CompatController.cs" />
+    <Compile Include="../src/Access.cs;../src/SafeFile.cs;../src/Secrets.cs;../src/Requests/Seerr*.cs;../src/Recommendations.cs;../src/Imports.cs;../src/Sync/SyncModel.cs;../src/Sync/SyncWalk.cs;../src/Sync/PeerChannel.cs;../src/Sync/Provider*.cs;../src/Sync/SyncStore.cs;../src/Sync/LibraryMap.cs;../src/Sync/ExcludedTitles.cs;../src/Sync/Compat*.cs;../src/Wrapped/PlayStore.cs;../src/Wrapped/PlayTracker.cs;../src/Wrapped/PlayImport.cs;../src/Wrapped/PlayYears.cs;../src/Wrapped/PlayGuests.cs" Exclude="../src/Sync/CompatController.cs" />
   </ItemGroup>
 </Project>

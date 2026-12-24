@@ -59,7 +59,11 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             {
                 store.Expire(stoppingToken, ex =>
                     logger.LogWarning("Personal Sync deferred account cleanup ({Kind})", ex.GetType().Name));
-                try { catalog.FollowLibraries(); }
+                try
+                {
+                    catalog.FollowLibraries();
+                    catalog.Remember();
+                }
                 catch (Exception ex) { logger.LogWarning("Personal Sync could not check the libraries ({Kind})", ex.GetType().Name); }
                 polls.Start(store.Active(), stoppingToken);
             }
@@ -226,10 +230,11 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         last[account.Node] = account.Revision;
         foreach (var link in account.Links) last[link.Other] = account.Highest(link.Other);
         foreach (var (link, remote, _) in answers) last[link.Other] = Math.Max(last[link.Other], remote.Revisions?.GetValueOrDefault(link.Other) ?? 0);
+        var offered = answers.SelectMany(x => x.Frame.Points.Where(p => p != null && p.Origin == x.Link.Other && p.Valid())).ToLookup(p => p.Delivery.Id);
         var heard = new HashSet<Guid>();
         foreach (var (link, remote, told) in answers)
         {
-            var (trusted, rejected) = remote.Trusted(account, link.Other, last);
+            var (trusted, rejected) = remote.Trusted(account, link.Other, last, offered);
             var shared = In(user, link.Policy, trusted.Filter(link));
             frames.Add(shared);
             if (rejected) frames.Add(new([], [], [SyncFrame.Rejected(link.Peer)]));
