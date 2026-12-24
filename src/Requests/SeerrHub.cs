@@ -38,7 +38,7 @@ public sealed class SeerrHub : IDisposable
         List<SeerrEntry>? items;
         try { items = JsonSerializer.Deserialize<List<SeerrEntry>>(File.ReadAllBytes(path)); }
         catch (JsonException) { items = null; }
-        if (items == null)
+        if (items == null || items.Any(e => e?.Item?.Media == null))
         {
             // Keep it for the administrator. The user could not do anything about it and must still be able to make requests.
             File.Move(path, path + ".damaged", overwrite: true);
