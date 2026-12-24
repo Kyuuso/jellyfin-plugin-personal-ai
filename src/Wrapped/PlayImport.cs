@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.PersonalAI.Wrapped;
 
@@ -67,6 +68,28 @@ internal sealed class PlayImport(PlayStore store, Func<IEnumerable<PlayTitle>> l
 {
     private const int Batch = 2000;
 
+    // The import does not need the cleaning: it leaves out by itself what was erased, and accounts that do not exist.
+    internal void Start(IEnumerable<Guid> users, ILogger logger)
+    {
+        try { store.Tidy(users); }
+        catch (Exception ex) { logger.LogWarning("Wrapped could not remove what was erased or belongs to deleted accounts ({Kind})", ex.GetType().Name); }
+        Run(null, logger);
+    }
+
+    // Only counts in the log, never titles or names.
+    internal void Run(Guid? only, ILogger logger)
+    {
+        try
+        {
+            var counts = Run(only);
+            if (counts is { Imported: 0, Bad: 0 }) return;
+            logger.LogInformation("Wrapped imported {Imported} playbacks: {Matched} found in the library, {Missing} not found, {Bad} lines skipped",
+                counts.Imported, counts.Matched, counts.Imported - counts.Matched, counts.Bad);
+        }
+        // It is tried again when Jellyfin starts.
+        catch (Exception ex) { logger.LogWarning("Wrapped could not finish the import ({Kind})", ex.GetType().Name); }
+    }
+
     // Of one user, or of everyone that turned it on. A file that was already read is not read again.
     internal PlayCounts Run(Guid? only = null)
     {
@@ -77,45 +100,64 @@ internal sealed class PlayImport(PlayStore store, Func<IEnumerable<PlayTitle>> l
             var wanted = new Dictionary<Guid, PlaySettings?>();
             var waiting = new Dictionary<Guid, List<PlayRow>>();
             var (count, imported, matched, bad) = (0, 0, 0, 0);
-            foreach (var line in store.ImportLines())
+            Exception? failed = null;
+            var enough = Enough(Rows());
+            bad = 0;
+            foreach (var (user, row) in Rows())
             {
-                if (PlayStore.Origin(line) is not { } origin)
-                {
-                    if (!string.IsNullOrWhiteSpace(line) && PlayStore.Person(line) == null) bad++;
-                    continue;
-                }
-                if (only != null && origin.User != only) continue;
-                if (!wanted.TryGetValue(origin.User, out var settings))
-                    wanted[origin.User] = settings = store.Settings(origin.User) is { Enabled: true } on && on.Imported != version ? on : null;
-                if (settings == null) continue;
-                if (Read(line) is not { } row)
-                {
-                    bad++;
-                    continue;
-                }
-                // What came later was recorded by the plugin itself.
-                if (row.Start >= settings.ActivatedAt || row.Start <= settings.ErasedAt) continue;
-                if (!waiting.TryGetValue(origin.User, out var rows)) waiting[origin.User] = rows = [];
+                if (!enough.Contains((user, row.Group))) continue;
+                if (!waiting.TryGetValue(user, out var rows)) waiting[user] = rows = [];
                 rows.Add(row);
                 if (++count >= Batch) Flush();
             }
             Flush();
             foreach (var (user, settings) in wanted) if (settings != null) store.MarkImported(user, version);
-            return new(imported, matched, bad);
+            return failed == null ? new(imported, matched, bad) : throw failed;
+
+            IEnumerable<(Guid User, PlayRow Row)> Rows()
+            {
+                foreach (var line in store.ImportLines())
+                {
+                    if (PlayStore.Origin(line) is not { } origin)
+                    {
+                        if (!string.IsNullOrWhiteSpace(line) && PlayStore.Person(line) == null) bad++;
+                        continue;
+                    }
+                    if (only != null && origin.User != only) continue;
+                    if (!wanted.TryGetValue(origin.User, out var settings))
+                        wanted[origin.User] = settings = store.Known(origin.User) is { Enabled: true } on && on.Imported != version ? on : null;
+                    if (settings == null) continue;
+                    if (Read(line) is not { } row) bad++;
+                    // What came later was recorded by the plugin itself.
+                    else if (!(row.Start >= settings.ActivatedAt || row.Start <= settings.ErasedAt)) yield return (origin.User, row);
+                }
+            }
 
             void Flush()
             {
                 foreach (var (user, rows) in waiting)
-                {
-                    var added = store.Import(user, rows, row => (matcher ??= new(library())).Match(row));
-                    imported += added.Length;
-                    matched += added.Count(r => r.Type == "Episode" ? r.SeriesItem != null : r.Item != null);
-                }
+                    try
+                    {
+                        var added = store.Import(user, rows, row => (matcher ??= new(library())).Match(row));
+                        imported += added.Length;
+                        matched += added.Count(r => r.Type == "Episode" ? r.SeriesItem != null : r.Item != null);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // The files of this user cannot be read or written now. The others go on, and this one is tried again another time.
+                        failed = ex;
+                        wanted[user] = null;
+                    }
                 waiting.Clear();
                 count = 0;
             }
         }
     }
+
+    // The playbacks that lasted long enough to count. One with pauses can come in several rows, and one row can come twice.
+    internal static HashSet<(T Owner, string Group)> Enough<T>(IEnumerable<(T Owner, PlayRow Row)> rows) =>
+        [.. rows.Select(r => (r.Owner, r.Row.Id, r.Row.Group, r.Row.Type, r.Row.Seconds)).DistinctBy(r => (r.Owner, r.Id))
+            .GroupBy(r => (r.Owner, r.Group)).Where(g => g.Sum(r => (long)r.Seconds) >= PlayRow.Least(g.First().Type)).Select(g => g.Key)];
 
     // Null when something in the line is not as expected.
     internal static PlayRow? Read(string line)

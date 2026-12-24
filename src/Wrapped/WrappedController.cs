@@ -33,7 +33,10 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     public IActionResult Status()
     {
         if (Caller is not { } id) return StatusCode(403);
-        return Ok(new { Enabled = Store.Enabled(id), Administrator = User.IsInRole("Administrator"), RecoveryRequired = Store.Settings(id) == null, Years = PlayYears.With(Store, id, TimeZoneInfo.Local) });
+        // What cannot be read now is an error, so that it does not look like an empty history or damaged settings.
+        var settings = Store.Settings(id);
+        if (PlayYears.With(Store, id, TimeZoneInfo.Local) is not { } years) return StatusCode(503);
+        return Ok(new { Enabled = settings?.Enabled == true, Administrator = User.IsInRole("Administrator"), RecoveryRequired = settings == null, Years = years });
     }
 
     [Authorize, HttpGet("{year:int:range(2000,2200)}")]
@@ -53,9 +56,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
             return NoContent();
         }
         Store.Enable(id, true, DateTime.UtcNow);
-        try { await Task.Run(() => PlayRecorder.Import(services.GetRequiredService<PlayImport>(), id, logger)); }
-        // It is tried again when Jellyfin starts.
-        catch (Exception ex) { logger.LogWarning("Wrapped could not read the import file ({Kind})", ex.GetType().Name); }
+        await Task.Run(() => services.GetRequiredService<PlayImport>().Run(id, logger));
         return NoContent();
     }
 
@@ -90,18 +91,18 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
         if (Array.Find(guests.List(TimeZoneInfo.Local), p => p.Id == person) is not { } known) return NotFound();
         var all = guests.Read(person);
         var rows = PlayYears.Rows(all, year);
-        return Answer(known.Name, year, rows, PlayYears.Later(all, year, rows), viewer, null);
+        return Answer(known.Name, year, rows, PlayYears.Finished(all, rows), viewer, null);
     }
 
     private IActionResult Wrapped(User user, int year)
     {
         if (!Store.Enabled(user.Id)) return NotFound();
         var rows = PlayYears.Rows(Store, user.Id, year);
-        return Answer(user.Username, year, rows, PlayYears.Later(Store, user.Id, year, rows), user,
+        return Answer(user.Username, year, rows, PlayYears.Finished(Store, user.Id, year, rows), user,
             PlayYears.Ranking(Store, user.Id, users.GetUsersIds(), year, TimeZoneInfo.Local));
     }
 
-    private OkObjectResult Answer(string name, int year, PlayRow[] rows, PlayRow[] later, User viewer, PlayRanking? ranking)
+    private OkObjectResult Answer(string name, int year, PlayRow[] rows, PlayRow[] finished, User viewer, PlayRanking? ranking)
     {
         var ids = rows.SelectMany(r => new[] { r.Item, r.SeriesItem }).Distinct().Select(i => Guid.TryParse(i, out var id) ? id : Guid.Empty)
             .Where(i => i != Guid.Empty).ToArray();
@@ -109,7 +110,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
         var visible = new ImportCatalog(library, userData, database, viewer).Visible(ids, [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio]);
         return Ok(new
         {
-            Name = name, Year = year, Rows = rows, Later = later, Visible = visible.Keys.Select(i => i.ToString("N")).ToArray(), Ranking = ranking
+            Name = name, Year = year, Rows = rows, Finished = finished, Visible = visible.Keys.Select(i => i.ToString("N")).ToArray(), Ranking = ranking
         });
     }
 }

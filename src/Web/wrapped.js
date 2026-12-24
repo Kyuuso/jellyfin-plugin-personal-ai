@@ -96,17 +96,17 @@
         const year = get(data, 'Year');
         const rows = (get(data, 'Rows') || []).map(read);
         const all = rows.filter(r => r.start.getFullYear() === year);
-        // The rows bring a day more, which here can be of the next year, and it also tells what was finished.
-        const later = [...rows.filter(r => r.start.getFullYear() > year && r.finished), ...(get(data, 'Later') || []).map(read)];
+        // The rows bring a day more on each side, which also tells what was finished.
+        const other = [...rows.filter(r => r.start.getFullYear() !== year && r.finished), ...(get(data, 'Finished') || []).map(read)];
         const visible = new Set(get(data, 'Visible') || []);
         const cover = title => title.items.find(id => visible.has(id)) || null;
         const most = (a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name);
         const often = (a, b) => b.times - a.times || most(a, b);
         const video = all.filter(r => r.type !== 'Audio');
-        // What was finished later only counts to know that it was finished.
-        const seen = type => titles([...all, ...later].filter(r => r.type === type)).map(title => {
+        // What was finished in another year only counts to know that it was finished.
+        const seen = type => titles([...all, ...other].filter(r => r.type === type)).map(title => {
             const inside = title.rows.filter(r => r.start.getFullYear() === year);
-            return { ...title, every: title.rows, rows: inside, seconds: sum(inside, r => r.seconds), times: new Set(inside.map(r => r.group)).size, cover: cover(title) };
+            return { ...title, every: title.rows, rows: inside, last: inside.at(-1)?.start, seconds: sum(inside, r => r.seconds), times: new Set(inside.map(r => r.group)).size, cover: cover(title) };
         }).filter(title => title.rows.length);
         const films = seen('Movie').sort(often);
         const shows = seen('Episode').map(s => ({ ...s, episodes: new Set(s.rows.map(r => r.part)).size })).sort(most);
@@ -126,7 +126,7 @@
             labelled++;
             for (const name of new Set(list)) genres.set(name, (genres.get(name) || 0) + title.seconds);
         }
-        const old = title => now - title.every.filter(r => !later.includes(r)).at(-1).start > 30 * DAY;
+        const old = title => now - title.rows.at(-1).start > 30 * DAY;
         const unfinished = [
             ...films.filter(f => old(f) && half(f.every)),
             ...shows.filter(s => old(s)).map(s => ({ ...s, left: [...by(s.every, r => r.part).values()].filter(half).length })).filter(s => s.left)

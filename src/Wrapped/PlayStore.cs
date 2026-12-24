@@ -21,13 +21,14 @@ internal sealed class PlayStore(string folder)
 {
     private sealed class Account
     {
-        // Null when the file cannot be read. Erasing is then the only way out, since the date of the last one is unknown.
+        internal bool Loaded;
+        // Null when the file is damaged. Erasing is then the only way out, since the date of the last one is unknown.
         internal PlaySettings? Settings;
         // The last row of each title, to know what a resumed playback continues.
         internal Dictionary<string, (string Group, bool Finished)>? Last;
     }
 
-    private readonly ConcurrentDictionary<Guid, Lazy<Account>> _accounts = new();
+    private readonly ConcurrentDictionary<Guid, Account> _accounts = new();
     // Held while the import file is read or rewritten. Never wait for it while holding an account.
     internal readonly Lock ImportGate = new();
 
@@ -36,38 +37,50 @@ internal sealed class PlayStore(string folder)
     private string SettingsFile(Guid owner) => Path.Combine(Folder(owner), "settings.json");
     private string RowsFile(Guid owner, int year) => Path.Combine(Folder(owner), year.ToString("0000") + ".jsonl");
 
-    private Account Get(Guid owner) => _accounts.GetOrAdd(owner, id => new(() =>
+    private Account Get(Guid owner) => _accounts.GetOrAdd(owner, static _ => new());
+
+    // Call it holding the account. A file that cannot be read now, for example while a backup has it, is not damaged:
+    // this throws, and the next call tries again. File.Exists would also say no to a folder without permission.
+    private PlaySettings? Load(Guid owner, Account account)
     {
-        try
-        {
-            return new() { Settings = File.Exists(SettingsFile(id))
-                ? JsonSerializer.Deserialize<PlaySettings>(File.ReadAllBytes(SettingsFile(id))) : new() };
-        }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return new(); }
-    })).Value;
+        if (account.Loaded) return account.Settings;
+        try { account.Settings = JsonSerializer.Deserialize<PlaySettings>(File.ReadAllBytes(SettingsFile(owner))); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { account.Settings = new(); }
+        catch (JsonException) { }
+        account.Loaded = true;
+        return account.Settings;
+    }
 
     private void Save(Guid owner, Account account, PlaySettings settings)
     {
         Directory.CreateDirectory(Folder(owner));
         SafeFile.Write(SettingsFile(owner), JsonSerializer.SerializeToUtf8Bytes(settings));
         account.Settings = settings;
+        account.Loaded = true;
     }
 
     internal PlaySettings? Settings(Guid owner)
     {
         var account = Get(owner);
-        lock (account) return account.Settings;
+        lock (account) return Load(owner, account);
+    }
+
+    // Null also when they cannot be read now, so that one user does not stop what is done for all of them.
+    internal PlaySettings? Known(Guid owner)
+    {
+        try { return Settings(owner); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     // Also for users that never opened it. It leaves nothing on disk for them.
-    internal bool Enabled(Guid owner) => Settings(owner)?.Enabled == true;
+    internal bool Enabled(Guid owner) => Known(owner)?.Enabled == true;
 
     internal void Enable(Guid owner, bool enabled, DateTime now)
     {
         var account = Get(owner);
         lock (account)
         {
-            var old = account.Settings ?? throw new InvalidOperationException("Damaged");
+            var old = Load(owner, account) ?? throw new InvalidOperationException("Damaged");
             if (old.Enabled != enabled) Save(owner, account, old with { Enabled = enabled, ActivatedAt = old.ActivatedAt ?? now });
         }
     }
@@ -78,7 +91,7 @@ internal sealed class PlayStore(string folder)
         var account = Get(owner);
         lock (account)
         {
-            if (account.Settings is not { Enabled: true } settings || row.Start < settings.ErasedAt) return false;
+            if (Load(owner, account) is not { Enabled: true } settings || row.Start < settings.ErasedAt) return false;
             var last = account.Last ??= Latest(owner);
             if (Key(row) is { } key)
             {
@@ -101,7 +114,7 @@ internal sealed class PlayStore(string folder)
         var account = Get(owner);
         lock (account)
         {
-            if (account.Settings is not { Enabled: true } settings) return [];
+            if (Load(owner, account) is not { Enabled: true } settings) return [];
             var known = Years(owner).SelectMany(y => Read(owner, y)).Select(r => r.Id).ToHashSet();
             var added = rows.Where(r => !(r.Start <= settings.ErasedAt) && known.Add(r.Id)).Select(complete).ToArray();
             account.Last = null;
@@ -114,7 +127,7 @@ internal sealed class PlayStore(string folder)
     {
         var account = Get(owner);
         lock (account)
-            if (account.Settings is { Enabled: true } settings) Save(owner, account, settings with { Imported = version });
+            if (Load(owner, account) is { Enabled: true } settings) Save(owner, account, settings with { Imported = version });
     }
 
     // Changes when the file does. Null without a file.
@@ -236,6 +249,7 @@ internal sealed class PlayStore(string folder)
             lock (account)
             {
                 account.Settings = new();
+                account.Loaded = true;
                 account.Last = null;
                 if (Directory.Exists(Folder(owner))) Directory.Delete(Folder(owner), true);
             }
@@ -245,13 +259,16 @@ internal sealed class PlayStore(string folder)
 
     private void Withdraw(Guid owner) => Prune((user, _) => user != owner);
 
-    // What a newer import file brought back: what was erased, and accounts that no longer exist.
+    // Accounts that were deleted while this was off, and what a newer import file brought back.
     internal void Tidy(IEnumerable<Guid> users)
     {
         var known = users.ToHashSet();
         // Jellyfin always has a user, so none means that the list could not be read.
         if (known.Count == 0) return;
-        Prune((user, start) => known.Contains(user) && !(Settings(user)?.ErasedAt is { } erased && !(start > erased)));
+        if (Directory.Exists(folder))
+            foreach (var path in Directory.GetDirectories(folder))
+                if (Guid.TryParseExact(Path.GetFileName(path), "N", out var user) && !known.Contains(user)) Directory.Delete(path, true);
+        Prune((user, start) => known.Contains(user) && !(Known(user)?.ErasedAt is { } erased && !(start > erased)));
     }
 
     // Rewrites the import file without the rows that do not pass. A line without a readable user stays, since it may be of anyone.

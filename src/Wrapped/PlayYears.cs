@@ -20,15 +20,15 @@ internal static class PlayYears
         return [.. all.Where(r => r.Start >= from && r.Start < to).OrderBy(r => r.Start)];
     }
 
-    // What was finished after that. Without it, a film finished in January would look abandoned.
-    internal static PlayRow[] Later(PlayStore store, Guid owner, int year, PlayRow[] rows) =>
-        Later(store.Years(owner).Where(y => y >= year).SelectMany(y => store.Read(owner, y)), year, rows);
+    // What was finished before or after that. Without it, a film finished in January would look abandoned.
+    internal static PlayRow[] Finished(PlayStore store, Guid owner, int year, PlayRow[] rows) =>
+        Finished(store.Years(owner).SelectMany(y => store.Read(owner, y)), rows);
 
-    internal static PlayRow[] Later(IEnumerable<PlayRow> all, int year, PlayRow[] rows)
+    internal static PlayRow[] Finished(IEnumerable<PlayRow> all, PlayRow[] rows)
     {
         var started = rows.Where(r => !r.Finished && r.Type != "Audio").SelectMany(Names).ToHashSet();
-        var to = new DateTime(year, 12, 31).AddDays(2);
-        return started.Count == 0 ? [] : [.. all.Where(r => r.Finished && r.Start >= to && r.Type != "Audio" && Names(r).Any(started.Contains))];
+        var known = rows.Select(r => r.Id).ToHashSet();
+        return started.Count == 0 ? [] : [.. all.Where(r => r.Finished && !known.Contains(r.Id) && r.Type != "Audio" && Names(r).Any(started.Contains))];
     }
 
     private static IEnumerable<string> Names(PlayRow row)
@@ -38,13 +38,23 @@ internal static class PlayYears
         foreach (var id in row.Type == "Episode" ? [] : row.ProviderIds) yield return id.Key + "/" + id.Value;
     }
 
-    internal static int[] With(PlayStore store, Guid owner, TimeZoneInfo zone) =>
-        [.. store.Years(owner).SelectMany(y => store.Read(owner, y)).Select(r => Local(r.Start, zone).Year).Distinct().Order()];
+    // Null when it cannot be read now.
+    internal static int[]? With(PlayStore store, Guid owner, TimeZoneInfo zone)
+    {
+        try { return [.. store.Years(owner).SelectMany(y => store.Read(owner, y)).Select(r => Local(r.Start, zone).Year).Distinct().Order()]; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
 
-    // With fewer than three people, each one would know who the others are.
+    // With fewer than three people, each one would know who the others are. If one of them cannot be read now, the place would be wrong.
     internal static PlayRanking? Ranking(PlayStore store, Guid owner, IEnumerable<Guid> users, int year, TimeZoneInfo zone)
     {
-        var all = users.Distinct().Where(store.Enabled).Select(user => (User: user, Seconds: Near(store, user, year)
+        try { return Places(store, owner, users, year, zone); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static PlayRanking? Places(PlayStore store, Guid owner, IEnumerable<Guid> users, int year, TimeZoneInfo zone)
+    {
+        var all = users.Distinct().Where(user => store.Settings(user)?.Enabled == true).Select(user => (User: user, Seconds: Near(store, user, year)
             .Where(r => r.Type != "Audio" && Local(r.Start, zone).Year == year).Sum(r => (long)r.Seconds)))
             // Who asks goes first in a tie. The order never depends on who the others are.
             .OrderByDescending(u => u.Seconds).ThenByDescending(u => u.User == owner).ToArray();

@@ -15,6 +15,12 @@ internal sealed class PlayGuests(PlayStore store, Func<IEnumerable<PlayTitle>> l
 
     private IEnumerable<(string Name, PlayRow Row)> Lines(Guid? only = null)
     {
+        var enough = PlayImport.Enough(All(only));
+        return All(only).Where(l => enough.Contains((l.Name, l.Row.Group)));
+    }
+
+    private IEnumerable<(string Name, PlayRow Row)> All(Guid? only)
+    {
         foreach (var line in store.ImportLines())
             if (PlayStore.Person(line) is { } name && (only == null || Id(name) == only) && PlayImport.Read(line) is { } row) yield return (name, row);
     }

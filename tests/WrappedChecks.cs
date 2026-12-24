@@ -48,6 +48,7 @@ internal static class WrappedChecks
             Lines(check);
             Importing(check, Path.Combine(root, "d"));
             Years(check, Path.Combine(root, "e"));
+            Blocked(check, Path.Combine(root, "f"));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -265,6 +266,85 @@ internal static class WrappedChecks
         store.Erase(user, day);
         store.Enable(user, true, day);
         check(store.Enabled(user), "wrapped: erasing repairs damaged settings");
+    }
+
+    // Something else has the files open for a moment: a backup, an antivirus.
+    private static void Blocked(Action<bool, string> check, string folder)
+    {
+        var day = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        var store = new PlayStore(folder);
+        var (user, busy, third, gone) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var library = new PlayTitle[] { Title("Movie", "Verity", 2026) };
+        string Of(Guid id, string file) => Path.Combine(folder, id.ToString("N"), file);
+        FileStream Lock(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        string Line(Guid id, string row, int seconds = 4561, string group = "g") => Good.Replace("\"User\":\"x\"", $"\"User\":\"{id:N}\"")
+            .Replace("\"Group\":\"tautulli:1\"", $"\"Group\":\"{group}\"").Replace("tautulli:1", row).Replace("4561", seconds.ToString());
+        bool Fails(Action action) { try { action(); } catch (IOException) { return true; } return false; }
+        store.Erase(busy, day.AddYears(-2));
+        foreach (var id in new[] { user, busy, third, gone })
+        {
+            store.Enable(id, true, day);
+            store.Add(id, Row("own", day), false);
+        }
+
+        var settings = File.ReadAllBytes(Of(busy, "settings.json"));
+        store = new(folder);
+        using (Lock(Of(busy, "settings.json")))
+        {
+            check(!store.Enabled(busy) && Fails(() => store.Settings(busy)) && Fails(() => store.Enable(busy, true, day)),
+                "wrapped: settings that cannot be read now are not damaged settings");
+            check(PlayYears.Ranking(store, user, [user, busy, third, gone], 2026, TimeZoneInfo.Utc) == null, "wrapped: no ranking when it is not known who takes part");
+            File.WriteAllLines(store.ImportFile, [Line(busy, "b1"), Line(user, "u1"), Line(gone, "g1")]);
+            store.Tidy([user, busy, third]);
+            check(File.ReadAllLines(store.ImportFile).Length == 2 && !Directory.Exists(Path.Combine(folder, gone.ToString("N"))),
+                "wrapped: the account that cannot be read does not stop the cleaning, and keeps its lines");
+            check(new PlayImport(store, () => library).Run().Imported == 1 && store.Read(user, 2025).Length == 1, "wrapped: nor the import of the others");
+        }
+        check(File.ReadAllBytes(Of(busy, "settings.json")).SequenceEqual(settings) && store.Settings(busy) is { Enabled: true } read && read.ErasedAt == day.AddYears(-2),
+            "wrapped: it works again as soon as the file can be read");
+        using (Lock(Of(busy, "2026.jsonl")))
+        {
+            check(PlayYears.With(store, busy, TimeZoneInfo.Utc) == null && PlayYears.With(store, user, TimeZoneInfo.Utc) is [2025, 2026], "wrapped: a history that cannot be read only affects its user");
+            check(PlayYears.Ranking(store, user, [user, busy, third], 2026, TimeZoneInfo.Utc) == null
+                && PlayYears.Ranking(store, user, [user, busy, third], 2024, TimeZoneInfo.Utc) != null, "wrapped: and there is no ranking of that year meanwhile");
+            store.Enable(third, false, day);
+            store.Enable(third, true, day);
+            File.WriteAllLines(store.ImportFile, [Line(busy, "b1"), Line(third, "t1")]);
+            File.SetLastWriteTimeUtc(store.ImportFile, day.AddYears(1));
+            check(Fails(() => new PlayImport(store, () => library).Run()) && store.Read(third, 2025).Length == 1 && store.Settings(busy)!.Imported == null
+                && store.Settings(third)!.Imported != null, "wrapped: the import goes on with the others, and is tried again for that one");
+        }
+        check(new PlayImport(store, () => library).Run().Imported == 1 && store.Read(busy, 2025).Length == 1, "wrapped: later it gets its rows");
+
+        // The temporary file of the cleaning cannot be written.
+        File.WriteAllLines(store.ImportFile, [Line(gone, "g1"), Line(user, "u2")]);
+        File.SetLastWriteTimeUtc(store.ImportFile, day.AddYears(2));
+        Directory.CreateDirectory(store.ImportFile + ".tmp");
+        new PlayImport(store, () => library).Start([user, busy, third], Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        check(store.Read(user, 2025).Length == 2, "wrapped: a cleaning that fails does not stop the import");
+        Directory.Delete(store.ImportFile + ".tmp");
+
+        // What belongs to nobody. The rest of the folder is not touched.
+        Directory.CreateDirectory(Path.Combine(folder, "notes"));
+        Directory.CreateDirectory(Path.Combine(folder, gone.ToString("N")));
+        File.WriteAllText(Of(gone, "2025.jsonl"), "");
+        store.Tidy([]);
+        check(Directory.Exists(Path.Combine(folder, gone.ToString("N"))), "wrapped: without a list of users no history is removed");
+        store.Tidy([user, busy, third]);
+        check(Directory.GetDirectories(folder).Select(Path.GetFileName).Order().SequenceEqual(new[] { user, busy, third }.Select(u => u.ToString("N")).Append("notes").Order()),
+            "wrapped: an account that was deleted while the plugin was off leaves nothing either");
+
+        // What was seen for less than the minimum does not count, as in what the plugin records.
+        File.WriteAllLines(store.ImportFile, [Line(third, "s1", 59, "s"), Line(third, "s1", 59, "s"), Line(third, "p1", 30, "p"), Line(third, "p2", 30, "p"), Line(user, "s2", 59, "s"),
+            .. new[] { Line(third, "s3", 59, "s"), Line(third, "l1", 60, "l") }.Select(l => l.Replace($"\"User\":\"{third:N}\"", "\"Person\":\"Ana\""))]);
+        File.SetLastWriteTimeUtc(store.ImportFile, day.AddYears(3));
+        check(new PlayImport(store, () => library).Run() is { Imported: 2, Bad: 0 } && store.Read(third, 2025).Select(r => r.Id).SequenceEqual(["t1", "p1", "p2"]),
+            "wrapped: the pieces of a playback count together, and a short one does not count");
+        var guests = new PlayGuests(store, () => library);
+        check(guests.List(TimeZoneInfo.Utc) is [var ana] && guests.Read(ana.Id) is [{ Id: "l1" }], "wrapped: nor of a person without an account");
+        File.WriteAllLines(store.ImportFile, [Line(third, "s3", 59, "s").Replace($"\"User\":\"{third:N}\"", "\"Person\":\"Ana\"")]);
+        File.SetLastWriteTimeUtc(store.ImportFile, day.AddYears(4));
+        check(guests.List(TimeZoneInfo.Utc).Length == 0, "wrapped: who has nothing else is not in the list");
     }
 
     private static void Erasing(Action<bool, string> check, string folder)
@@ -497,13 +577,19 @@ internal static class WrappedChecks
         Add(user, "2026-12-31T23:30:00Z", 36000);
         Add(user, "2027-01-02T00:00:00Z", 100);
         check(PlayYears.Rows(store, user, 2026).Select(r => r.Seconds).SequenceEqual([3600, 7200, 90000, 36000]), "wrapped: a year goes with a day more on each side");
-        check(PlayYears.With(store, user, madrid).SequenceEqual([2025, 2026, 2027]) && PlayYears.With(store, second, madrid).Length == 0, "wrapped: only the years with something");
+        check(PlayYears.With(store, user, madrid) is [2025, 2026, 2027] && PlayYears.With(store, second, madrid) is [], "wrapped: only the years with something");
 
         store.Add(user, Row("begun", At("2026-11-01T00:00:00Z")) with { Title = "Empezada", Item = "f1", Seconds = 0 }, false);
         foreach (var (id, title, item, done) in new[] { ("done", "Otra", "f1", true), ("again", "empezada", null, true), ("half", "Empezada", "f1", false), ("no", "Distinta", "f2", true) })
             store.Add(user, Row(id, At("2027-01-20T00:00:00Z")) with { Title = title, Item = item, Finished = done }, false);
-        check(PlayYears.Later(store, user, 2026, PlayYears.Rows(store, user, 2026)).Select(r => r.Id).SequenceEqual(["done", "again"]),
+        check(PlayYears.Finished(store, user, 2026, PlayYears.Rows(store, user, 2026)).Select(r => r.Id).SequenceEqual(["done", "again"]),
             "wrapped: what was finished after the year goes apart, only for what began in it");
+        foreach (var (id, item, done, time) in new[] { ("before", "f1", true, "2023-03-01T00:00:00Z"), ("not", "f1", false, "2023-04-01T00:00:00Z"), ("other", "f3", true, "2023-05-01T00:00:00Z") })
+            store.Add(user, Row(id, At(time)) with { Title = id, Item = item, Finished = done }, false);
+        check(PlayYears.Finished(store, user, 2026, PlayYears.Rows(store, user, 2026)).Select(r => r.Id).SequenceEqual(["before", "done", "again"]),
+            "wrapped: and what was finished in an earlier one");
+        store.Add(user, Row("same", At("2026-11-20T00:00:00Z")) with { Title = "Empezada", Item = "f1", Finished = true, Seconds = 0 }, false);
+        check(!PlayYears.Finished(store, user, 2026, PlayYears.Rows(store, user, 2026)).Any(r => r.Id == "same"), "wrapped: a row of the year does not go twice");
 
         Add(second, "2026-03-01T00:00:00Z", 20000);
         Add(off, "2026-03-01T00:00:00Z", 99999);

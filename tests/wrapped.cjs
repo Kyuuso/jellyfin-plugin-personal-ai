@@ -12,7 +12,7 @@ const film = (title, start, seconds, more) => row('Movie', title, start, seconds
 const episode = (series, number, start, seconds, more) => row('Episode', 'Capítulo ' + number, start, seconds,
     { Series: series, Season: 1, Episode: number, Year: null, Runtime: 3000, Finished: true, ...more });
 const song = (title, artist, start, more) => row('Audio', title, start, 180, { Artist: artist, Album: 'Disco', Year: null, Runtime: 200, ...more });
-const data = (rows, more = {}) => ({ Name: 'Demo', Year: 2026, Rows: rows, Later: [], Visible: [], ...more });
+const data = (rows, more = {}) => ({ Name: 'Demo', Year: 2026, Rows: rows, Finished: [], Visible: [], ...more });
 
 function page() {
     const dom = new JSDOM('<button id="opener">x</button>', { url: 'https://example.test/jellyfin/web/index.html', runScripts: 'outside-only', pretendToBeVisual: true });
@@ -74,8 +74,11 @@ function abandoned() {
     same(names([film('Mitad', '2026-03-01T20:00:00Z', 3000), film('Poco', '2026-03-01T20:00:00Z', 500), film('Casi', '2026-03-01T20:00:00Z', 5700),
         film('Sin duración', '2026-03-01T20:00:00Z', 3000, { Runtime: null })]), ['Mitad']);
     same(names([film('Trozos', '2026-03-01T20:00:00Z', 400, { Group: 'x' }), film('Trozos', '2026-03-02T20:00:00Z', 400, { Group: 'x' })]), ['Trozos'], 'the pieces of a playback add up');
-    same(names([film('Enero', '2026-12-20T20:00:00Z', 3000, { Item: 'aa' })], { Later: [film('Enero', '2027-01-20T20:00:00Z', 3000, { Item: 'aa', Finished: true })] }), [], 'finished the next year');
-    const s = stats([film('Enero', '2026-12-20T20:00:00Z', 3000)], { Later: [film('Ajena', '2027-01-20T20:00:00Z', 3000, { Finished: true })] });
+    same(names([film('Enero', '2026-12-20T20:00:00Z', 3000, { Item: 'aa' })], { Finished: [film('Enero', '2027-01-20T20:00:00Z', 3000, { Item: 'aa', Finished: true })] }), [], 'finished the next year');
+    same(names([film('Vista', '2026-03-20T20:00:00Z', 3000, { Item: 'aa' })], { Finished: [film('Vista', '2024-01-20T20:00:00Z', 6000, { Item: 'aa', Finished: true })] }), [], 'finished in an earlier year');
+    same(names([film('Vista', '2025-12-31T20:00:00Z', 6000, { Item: 'aa', Finished: true }), film('Vista', '2026-03-20T20:00:00Z', 3000, { Item: 'aa' })]), [], 'also in the last day of it');
+    same(names([film('Reciente', '2026-12-20T20:00:00Z', 3000, { Item: 'aa' })], { Finished: [film('Otra', '2024-01-20T20:00:00Z', 6000, { Item: 'bb', Finished: true })] }), ['Reciente'], 'another title');
+    const s = stats([film('Enero', '2026-12-20T20:00:00Z', 3000)], { Finished: [film('Ajena', '2027-01-20T20:00:00Z', 3000, { Finished: true })] });
     same([s.films.length, s.seconds, s.unfinished.length], [1, 3000, 1], 'what came later does not count as seen in the year');
     same(api.stats(data([film('Reciente', '2026-12-20T20:00:00Z', 3000)]), new Date('2027-01-05T12:00:00Z')).unfinished, [], 'not in the last thirty days');
     // The first day of the next year comes with the rows, because of the time zones, and not apart.
