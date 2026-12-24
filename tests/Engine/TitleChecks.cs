@@ -285,7 +285,7 @@ internal static class TitleChecks
     {
         foreach (var (how, stays) in new[]
         {
-            ("", true), ("delete", true), ("again", false), ("other", false), ("some", true), ("some delete", true), ("none", true), ("none delete", true), ("hide 999", false), ("hide 999 delete", false),
+            ("", true), ("delete", true), ("again", false), ("other", false), ("some", true), ("some delete", true), ("none", true), ("none delete", true), ("hide 999", false), ("own hide 999", false), ("own hide 999 delete", false), ("hide 999 delete", false),
             ("999 delete", false), ("999 101 delete", true), ("999 unseen", true), ("main", false), ("main delete", false), ("play some delete", true), ("restart delete", true), ("damaged", true)
         })
         {
@@ -305,6 +305,7 @@ internal static class TitleChecks
                 else if (step == "hide") a.Delete(1, hide: true);
                 else if (step is "999" or "101") { a.Number(1, "Tmdb", step); a.Number(1, "Imdb", null); }
                 else if (step == "play") b.Play(1, 20);
+                else if (step == "own") a.Play(1, 20);
                 else if (step == "unseen") { a.Number(1, "Tmdb", "101"); a.Play(1, 20); a.Number(1, "Tmdb", null); }
                 else if (step is "restart" or "damaged") a.Again(step == "damaged");
                 await net.Poll();
@@ -312,7 +313,7 @@ internal static class TitleChecks
             d.Play(1, 45);
             if (how.Contains("999")) d.Play(3, 46);
             await net.Poll(3);
-            check(c.Show(1) == (stays ? "C=0" : "C=45") && d.Show(1) == "D=45", $"a film of an excluded library that A has never played, after \"{how}\": {net.Row(1)}");
+            check(c.Show(1) == (stays ? "C=0" : "C=45") && d.Show(1) == "D=45", $"what others play of a film of an excluded library, after \"{how}\": {net.Row(1)}");
             if (how.Contains("999")) check(c.Show(3) == (stays && !how.Contains("unseen") ? "C=46" : "C=0"), $"and the one that it was taken for, after \"{how}\": {net.Row(3)}");
         }
 

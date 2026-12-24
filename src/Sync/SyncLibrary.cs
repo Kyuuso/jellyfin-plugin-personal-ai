@@ -260,10 +260,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var gone = new HashSet<string>();
         foreach (var (item, media) in kept)
         {
-            var here = stored.Contains(item);
+            var file = stored.Contains(item) ? library.GetItemById(item) : null;
             // Its library may be another one now.
-            if (here && library.GetItemById(item) is { } moved && !Excluded(moved, excluded) && !closed.Contains(ImportCatalog.Group(moved))) continue;
-            var keys = here ? blocked : gone;
+            if (file != null && !Excluded(file, excluded) && !closed.Contains(ImportCatalog.Group(file))) continue;
+            var keys = stored.Contains(item) ? blocked : gone;
             keys.UnionWith(media.AllKeys());
             if (known.TryGetValue(item, out var played) && (account.Local.ContainsKey(item) || played.SameTitle(media))) keys.UnionWith(played.AllKeys());
         }
@@ -362,8 +362,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (metadataOnly || account.Local.Count == 0) return new([account.Node], [], [], revisions);
         var visible = Catalog(user).Visible(account.Local.Keys.ToArray());
         var titles = visible.ToDictionary(v => v.Key, v => Describe(v.Value));
+        var hidden = account.Local.Keys.Where(id => !visible.ContainsKey(id)).ToArray();
+        var present = Stored(hidden);
         // One without identifiers now does not say which title it is.
-        var renamed = account.Local.Where(l => titles.TryGetValue(l.Key, out var key) && key != null ? !key.SameTitle(l.Value.Media) : account.Renamed.Contains(l.Value.Id))
+        var renamed = account.Local.Where(l => (titles.GetValueOrDefault(l.Key) ?? (present.Contains(l.Key) && library.GetItemById(l.Key) is { } item ? Describe(item) : null)) is { } key ? !key.SameTitle(l.Value.Media) : account.Renamed.Contains(l.Value.Id))
             .Select(l => l.Value.Id).ToHashSet();
         if (!renamed.SetEquals(account.Renamed))
             store.UpdateExisting(user.Id, a =>
@@ -375,18 +377,16 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             });
         var points = account.Local.Where(pair => !account.Imported.ContainsKey(pair.Key) && titles.TryGetValue(pair.Key, out var key)
             && key != null && key.Compatible(pair.Value.Media)).Select(pair => pair.Value)
-            .Concat(Deleted(account, account.Local.Keys.Where(id => !visible.ContainsKey(id)))).ToArray();
+            .Concat(Deleted(account, hidden.Where(id => !present.Contains(id)))).ToArray();
         return new([account.Node], points, [], revisions);
     }
 
     // What the user played here is still true after deleting the file, which many do as soon as they have seen it. The other
     // servers may not have asked yet. When its title came back with another ID, only the last event counts. One that was
     // identified as another title before is not about this one.
-    private ProgressPoint[] Deleted(SyncAccount account, IEnumerable<Guid> items)
+    private static ProgressPoint[] Deleted(SyncAccount account, IEnumerable<Guid> items)
     {
-        var missing = items.Where(id => !account.Imported.ContainsKey(id)).ToArray();
-        var present = Stored(missing);
-        var deleted = missing.Where(id => !present.Contains(id)).Select(id => account.Local[id]).Where(p => !account.Renamed.Contains(p.Id)).ToArray();
+        var deleted = items.Where(id => !account.Imported.ContainsKey(id)).Select(id => account.Local[id]).Where(p => !account.Renamed.Contains(p.Id)).ToArray();
         if (deleted.Length == 0) return [];
         var index = account.Local.Values.SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
         return deleted.Where(p => !p.Media.Keys().SelectMany(k => index[k]).Any(q => q.Sequence > p.Sequence && q.Media.SameTitle(p.Media))).ToArray();
