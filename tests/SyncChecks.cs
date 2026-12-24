@@ -1248,6 +1248,14 @@ internal static class SyncChecks
         check(!Moved().IsBehind(to, movie, State(0, null), to, id => id == from) && Moved().IsBehind(to, movie, State(0, null), to, id => id == to), "while the file that was played is one of the title, somebody has emptied it");
         check(Moved().IsBehind(to, movie, State(20 * minute, old), to, id => id == from) && !Moved().IsBehind(to, movie, State(20 * minute, old), from, id => id == from)
             && !Moved().IsBehind(to, movie, State(20 * minute, DateTimeOffset.UtcNow.AddMinutes(1)), to, id => id == from), "but older progress in another one is from before");
+        // The clock of the server where the user chose may be behind, or what was chosen is older than the choice.
+        foreach (var dates in new (int Choice, int Event)[] { (5, 0), (0, 5) })
+        {
+            var a = Moved();
+            var known = a.Known(to)!;
+            a.Accept(to, known with { At = old.AddMinutes(dates.Choice), DecisionOrigin = known.Origin, Chosen = new(Guid.NewGuid(), known.Origin, 1, old.AddMinutes(dates.Event)) });
+            check(a.IsBehind(to, movie, State(20 * minute, old.AddMinutes(4)), from) && !a.IsBehind(to, movie, State(20 * minute, old.AddMinutes(6)), from), $"progress from before a choice, or from before what was chosen, {dates}");
+        }
         check(Moved(30 * minute).Observe(to, movie with { Ids = new() { ["Imdb"] = "tt7654321" } }, State(30 * minute, now.AddHours(-1)), LocalChange.Edit), "so what is set in it counts");
         // The user chooses what the others have, which is written in the file that there is.
         var chosen = Moved(30 * minute);

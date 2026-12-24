@@ -527,6 +527,26 @@ internal static class TitleChecks
             await net.Poll();
             check(net.Row(1) == "A=60 B=60 C=60", $"and nobody asks about it again, here {here}: {net.Row(1)}");
         }
+        // The clock of the server that had played it is behind, so the older progress of another version looks newer.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var version = a.Version(1);
+            a.Play(version, 20);
+            await net.Poll();
+            b.Play(1, 50);
+            await net.Poll();
+            a.Quiet(version, false, 20, DateTime.UtcNow.AddMinutes(3));
+            a.Begin(1);
+            a.Play(1, 0);
+            a.Delete(version);
+            a.Rate(1, 8);
+            await net.Poll();
+            check(b.Show(1) == "B=50", $"starting it again removes nothing, whatever the clocks say: {b.Show(1)}");
+            b.Play(1, 60);
+            await net.Poll();
+            check(Files(a, 1) == "60", $"nor does it ask later: {Files(a, 1)}");
+        }
         // A program, or another plugin, empties every file of the title.
         foreach (var plugin in new[] { false, true })
             foreach (var played in new[] { -1, 50 })
