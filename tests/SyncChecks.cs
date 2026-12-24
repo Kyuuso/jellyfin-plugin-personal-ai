@@ -874,6 +874,12 @@ internal static class SyncChecks
         check(middle.Accept("Plan", session, received with { Nonce = [] }) == null, "invalid nonce");
         check(middle.Accept("Plan", session, received with { Data = null! }) == null, "missing ciphertext");
         check(middle.Accept("Plan", session, received with { Data = [1, 2, 3] }) == null, "modified ciphertext");
+        Guid[] Ids(int count) => Enumerable.Range(0, count).Select(_ => Guid.NewGuid()).ToArray();
+        var started = new Random(5);
+        var longest = new SyncWire(Guid.NewGuid(), SyncStore.Secret(), Guid.NewGuid(), Ids(7), Services: 7, Known: new string('A', 64), Sessions: Ids(16),
+            Claims: Ids(8).ToDictionary(id => id, _ => new SyncClaim(started.Next(100000), Enumerable.Range(0, SyncClaim.MaxRuns)
+                .ToDictionary(_ => started.Next(1, int.MaxValue), _ => started.NextInt64(ProgressPoint.MaxRevision)))));
+        check(JsonSerializer.SerializeToUtf8Bytes(sender.Request("Read", session, longest)).Length < PeerChannel.MaxSmall, "the largest question fits in a small message");
         var wrong = new PeerChannel("A", ab with { Secret = bc.Secret });
         var proof = sender.Proof("Plan", session);
         check(middle.Proven("Plan", session, proof) && !middle.Proven("Compare", session, proof) &&

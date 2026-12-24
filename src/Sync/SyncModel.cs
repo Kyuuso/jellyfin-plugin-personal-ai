@@ -872,7 +872,8 @@ internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = nul
 // each run of its server since then.
 internal sealed record SyncClaim(long Known, Dictionary<int, long> Runs)
 {
-    internal const int MaxRuns = 64;
+    // The claims of eight accounts, with all their runs, have to fit in one small message. See SyncController.Bridge.
+    internal const int MaxRuns = 32;
     internal bool Knows(ProgressPoint point) => point.Sequence <= Known || (Runs.TryGetValue(point.Run, out var last) && point.Sequence <= last);
     internal static bool Valid(Dictionary<Guid, SyncClaim>? claims) => claims == null
         || (claims.Count <= 8 && claims.Values.All(c => c is { Known: >= 0, Runs.Count: <= MaxRuns }));

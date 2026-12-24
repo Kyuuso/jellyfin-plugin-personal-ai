@@ -11,6 +11,8 @@ internal sealed record PeerPacket(byte[] Nonce, byte[] Data, byte[] Tag);
 internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clock = null)
 {
     internal const int MaxBody = 8 * 1024 * 1024;
+    // For the questions that carry no history.
+    internal const int MaxSmall = 8192;
     internal const int MaxEnvelope = 4 * ((MaxBody + 2) / 3) + 1024;
     private readonly byte[] _key = peer.Key();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
