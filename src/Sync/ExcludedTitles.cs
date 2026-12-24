@@ -21,6 +21,7 @@ internal sealed class ExcludedTitles
     private readonly Lock _lock = new();
     private volatile Saved? _saved;
     private DateTime _written;
+    private bool _late;
 
     // Without a file, it only lasts as long as this object.
     internal ExcludedTitles(string? file = null) => _file = file;
@@ -60,7 +61,7 @@ internal sealed class ExcludedTitles
         lock (_lock)
         {
             var saved = Current;
-            if (excluded.Count == 0 && saved.Libraries.Count == 0) return;
+            if (excluded.Count == 0 && saved.Libraries.Count == 0 && !_late) return;
             var start = DateTime.UtcNow;
             var titles = saved.Titles.Select(t => (t.Key, Value: t.Value with { Libraries = [.. t.Value.Libraries.Where(excluded.ContainsKey)],
                     Doubts = Some(t.Value.Doubts?.Where(d => excluded.GetValueOrDefault(d.Library)?.Contains(d.Owner) == true)) }))
@@ -81,7 +82,9 @@ internal sealed class ExcludedTitles
             }
             foreach (var (library, owners) in excluded)
                 foreach (var owner in owners.Except(saved.Libraries.GetValueOrDefault(library) ?? []))
-                    foreach (var (item, media) in before(owner)) Add(item, [], media, new Doubt(owner, library));
+                    // What the account knows of it can be older than its last identification in one of these libraries.
+                    foreach (var (item, media) in before(owner))
+                        Add(item, [], titles.TryGetValue(item, out var there) ? there.Media.After(media.Bare()) : media, new Doubt(owner, library));
             foreach (var library in excluded.Keys.Where(l => !saved.Libraries.ContainsKey(l)))
                 foreach (var (item, libraries, media) in read(library, default)) Add(item, libraries, media);
             // Some minutes more, in case the clock was moved.
@@ -112,15 +115,15 @@ internal sealed class ExcludedTitles
 
     private static Doubt[]? Some(IEnumerable<Doubt>? doubts) => doubts?.ToArray() is { Length: > 0 } some ? some : null;
 
+    // What has just been read counts from now on, although the file cannot be written yet. The next time writes it.
     private void Save(Saved next, bool write)
     {
-        if (write && _file != null)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-            if (next.Libraries.Count == 0) File.Delete(_file); else SafeFile.Write(_file, JsonSerializer.SerializeToUtf8Bytes(next));
-            _written = DateTime.UtcNow;
-        }
         _saved = next;
+        _late |= write;
+        if (!_late || _file == null) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
+        if (next.Libraries.Count == 0) File.Delete(_file); else SafeFile.Write(_file, JsonSerializer.SerializeToUtf8Bytes(next));
+        (_written, _late) = (DateTime.UtcNow, false);
     }
 
     // The titles of these libraries, which this account excludes, that share an identifier with any of these, and those of these items.

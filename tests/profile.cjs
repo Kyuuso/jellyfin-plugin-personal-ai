@@ -737,6 +737,16 @@ async function run() {
     delete refused['GET Sync'];
     assert.ok(keys.length === 0 && doc.activeElement === panel.querySelector('.ai-saved'));
     assert.match(panel.querySelector('[role=alert]').textContent, /^Clave revocada\. ./, 'and it says both things');
+    for (const part of ['Keys', 'Imports', 'Requests']) {
+        delete refused['GET Keys'];
+        keys = [{ Id: 'k9', Name: 'Otra', Created: '2025-01-01T00:00:00Z', Permissions: {} }];
+        panel.open = false; panel.ontoggle(); panel.open = true; panel.ontoggle(); await tick();
+        refused['GET ' + part] = 500;
+        find('Revocar').click();
+        await tick(); await tick();
+        delete refused['GET ' + part];
+        assert.match(panel.querySelector('[role=alert]').textContent, /^Clave revocada\. ./, 'also when it is this part that fails: ' + part);
+    }
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

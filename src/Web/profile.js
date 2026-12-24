@@ -1029,14 +1029,15 @@
         get('.ai-reload').onclick = () => { status.textContent = ''; return refreshImports().catch(report); };
         async function refresh() {
             // Seerr or another server can take long, and none of these depends on the others.
-            const parts = await Promise.allSettled([refreshKeys(), refreshImports().catch(report), refreshRequests().catch(report),
+            const parts = await Promise.allSettled([refreshKeys(), refreshImports(), refreshRequests(),
                 refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; }), refreshSync()]);
             const failed = parts.find(part => part.status === 'rejected');
             if (failed) throw failed.reason;
         }
         async function refreshKeys() {
             const fresh = turn('Keys');
-            const entries = await request('GET').catch(error => { report(error); return null; });
+            let problem;
+            const entries = await request('GET').catch(error => { problem = error; });
             if (!fresh()) return;
             list.replaceChildren();
             const heading = document.createElement('strong');
@@ -1063,6 +1064,7 @@
                     await refresh().catch(error => { status.textContent = 'Clave revocada. ' + error.message; });
                 }, status);
             }
+            if (problem) throw problem;
         }
         node.ontoggle = () => {
             clear();

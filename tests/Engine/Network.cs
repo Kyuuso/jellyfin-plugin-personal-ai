@@ -123,8 +123,11 @@ internal sealed class Site
     private bool Kid(Guid id) => Kids.Contains(id) || Films.Any(f => f is Episode e && e.SeriesId == id && Kids.Contains(f.Id));
     // What a query without a user finds in the database, where a title that has changed has another date.
     private readonly Dictionary<Guid, string> _dates = [];
+    // How many times the episodes of some series were read.
+    internal int Chapters;
     private BaseItem[] Query(InternalItemsQuery query)
     {
+        if (query.AncestorIds.Length > 0) Chapters++;
         var first = _dates.Count == 0;
         foreach (var item in Films.Concat<BaseItem>(_shows))
         {
@@ -159,7 +162,7 @@ internal sealed class Site
     }
     private static Guid Group(BaseItem item) => (item as Video)?.PrimaryVersionId ?? item.Id;
     // As Jellyfin does, the version played last speaks for the title.
-    private VersionResumeData? Last(BaseItem item) => item is Video { PrimaryVersionId: null } && item.Id is var id && Films.Where(f => Group(f) == id).ToArray() is { Length: > 1 } all
+    private VersionResumeData? Last(BaseItem item) => item is Video { PrimaryVersionId: null } && item.Id is var id && Films.Where(f => Group(f) == id && !Deleted.Contains(f.Id)).ToArray() is { Length: > 1 } all
         && all.Where(f => Read(f.Id) is { } s && (s.Played || s.PlaybackPositionTicks > 0)).MaxBy(f => Read(f.Id).LastPlayedDate ?? DateTime.MinValue) is { } last ? new(last.Id, Read(last.Id)) : null;
 
     private sealed class Wire(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
@@ -308,8 +311,8 @@ internal sealed class Site
     }
 
     // What another plugin saves with the date of its service.
-    internal void Bring(int film, DateTime at) =>
-        Save(Films[film - 1].Id, new() { Key = "import", Played = true, LastPlayedDate = at }, UserDataSaveReason.Import);
+    internal void Bring(int film, DateTime at, int minutes = 0) => Save(Films[film - 1].Id,
+        new() { Key = "import", Played = minutes == 0, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, LastPlayedDate = at }, UserDataSaveReason.Import);
 
     // The state that Jellyfin kept from the file that this one replaces.
     internal void Keep(int film, int minutes)

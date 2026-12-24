@@ -417,6 +417,8 @@ internal static class SyncChecks
             var before = store.Read(owners[0], x => x);
             store.Progress(owners[0], x => x.Track(item, movie, new(false, 58 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), false));
             check(before.Covered.Count == 1 && store.Read(owners[0], x => x.Covered.Count) == 0, "playback does not change an account that is being read");
+            store.Progress(owners[0], x => x.Observe(item, movie, new(false, 59 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), LocalChange.Playback, Guid.NewGuid()));
+            check(before.Files.Count == 0 && store.Read(owners[0], x => x.Files.Count) == 1, "nor the file where it was");
         }
         finally { root.Delete(true); }
     }
@@ -1210,6 +1212,56 @@ internal static class SyncChecks
         check(lost == "", "an excluded library stays whole when it is renamed: " + lost);
     }
 
+    // The known event was in another file than the one that stands for the title now.
+    private static void Behind(Action<bool, string> check, MediaKey movie)
+    {
+        var (from, to, file, now) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow);
+        LocalPlayback State(long position, DateTimeOffset? at, bool played = false) => new(played, position, at);
+        var (minute, old) = (TimeSpan.TicksPerMinute, now.AddDays(-9));
+        SyncAccount Moved(long shown = 0, Action<SyncAccount>? first = null)
+        {
+            var a = new SyncAccount();
+            a.Accept(from, ProgressPoint.New(Guid.NewGuid(), 1, movie, 40 * minute, false, now, []));
+            first?.Invoke(a);
+            check(a.Move(from, to, shown) && a.Known(to)?.Position == 40 * minute, "what is known passes to the new file, whatever it has");
+            return a;
+        }
+        bool Edit(SyncAccount a, LocalPlayback state) => a.Observe(to, movie, state, LocalChange.Edit) && a.Known(to)!.Value == state.Value;
+        check(!Edit(Moved(), State(0, null)) && !Edit(Moved(30 * minute), State(30 * minute, old)) && !Edit(Moved(30 * minute), State(30 * minute, null)), "rating the new file changes nothing");
+        check(Edit(Moved(30 * minute), State(35 * minute, now.AddMinutes(1))) && Edit(Moved(), State(0, old, played: true)), "but what is set in it counts");
+        // Another event is known now, so this file is not behind.
+        var decided = Moved(30 * minute);
+        decided.KeepLocal(new(to, "Film", [decided.Known(to)!], State(30 * minute, now)), movie);
+        check(Edit(decided, State(20 * minute, old)), "a decision is about the file that there is");
+        // It becomes an event of this account, because its server has lost it.
+        var taken = Moved(30 * minute);
+        var origin = taken.Known(to)!.Origin;
+        check(taken.Reclaim(new Dictionary<Guid, SyncClaim> { [origin] = new(0, []) }) && taken.Local.ContainsKey(to) && !Edit(taken, State(30 * minute, old)), "also after taking over the event");
+        // It was played in another version, which is the one that stands for the title later.
+        var version = new SyncAccount();
+        version.Observe(from, movie, State(40 * minute, now), LocalChange.Playback, file);
+        check(!version.Observe(from, movie, State(30 * minute, old), LocalChange.Edit, from) && version.Move(from, file, 40 * minute)
+            && version.Observe(file, movie, State(35 * minute, old), LocalChange.Edit, file), "the file that was played is not behind");
+        // What was only about the file that is gone.
+        foreach (var how in new[] { "restarted", "imported", "baseline" })
+        {
+            var a = Moved(30 * minute, a =>
+            {
+                if (how == "restarted") a.Observe(from, movie, State(0, now), LocalChange.Playback);
+                else if (how == "imported") a.Observe(from, movie, State(0, now, played: true), LocalChange.Import);
+                else a.Baseline[from] = -1;
+            });
+            check(a.Expected(to) == 40 * minute && Edit(a, State(0, now, played: true)), "nothing else is left of the file that is gone: " + how);
+        }
+        foreach (var import in new[] { false, true })
+        {
+            var a = new SyncAccount();
+            a.Observe(from, movie, State(40 * minute, old), import ? LocalChange.Import : LocalChange.Start);
+            check(a.Move(from, to, 30 * minute) && !a.Observe(to, movie, State(30 * minute, old), LocalChange.Edit) && a.Local.Count == 0 && a.Expected(to) == 30 * minute,
+                "what the new file had is no activity either, import " + import);
+        }
+    }
+
     // Jellyfin changes the ID of a library when it is renamed, and of a title when its file has another name.
     private static void Renamed(Action<bool, string> check, MediaKey movie)
     {
@@ -1293,6 +1345,7 @@ internal static class SyncChecks
         upgraded.Local[old] = there;
         check(!upgraded.Move(old, item, upgraded.Expected(old)) && upgraded.Local[item] == cleared && !upgraded.Move(Guid.NewGuid(), Guid.NewGuid(), 0),
             "a title that already has its own events keeps them");
+        Behind(check, movie);
         // Jellyfin groups two files that this account knew as separate titles.
         var watched = ProgressPoint.New(upgraded.Node, 8, movie, 0, true, now, []);
         foreach (var main in new[] { "baseline", "import", "earlier event" })

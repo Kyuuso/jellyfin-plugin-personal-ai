@@ -647,9 +647,9 @@ internal sealed record SyncAccount
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
-    // The known event was in a file that does not stand for the title any more, and this one has not got as far since.
+    // The known event was in a file that does not stand for the title any more, and this one is empty or from before.
     internal bool IsBehind(Guid item, LocalPlayback state, Guid? file = null) => Files.TryGetValue(item, out var played) && played.File != (file ?? item)
-        && Known(item) is { } known && known.Id == played.Event && !state.Played && !(state.At >= known.PlayedAt);
+        && Known(item) is { } known && known.Id == played.Event && (state.Value == 0 || (!state.Played && !(state.At >= known.PlayedAt)));
     // The state that Jellyfin had when this account last saw the title.
     internal long Expected(Guid item) => IsRestarted(item) ? 0
         : Imported.TryGetValue(item, out var value) || Baseline.TryGetValue(item, out value) ? value : Known(item)?.Value ?? 0;
@@ -687,7 +687,6 @@ internal sealed record SyncAccount
             Baseline.Remove(to);
             Imported.Remove(to);
             Files[to] = new(known.Id, from);
-            if (shown == 0 && Local.ContainsKey(to)) Restart(to);
         }
         else if (Baseline.ContainsKey(to)) Baseline[to] = shown;
         else Imported[to] = shown;

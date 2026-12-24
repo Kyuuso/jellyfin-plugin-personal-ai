@@ -20,6 +20,9 @@ internal static class TitleChecks
         await Moved(check);
         await Early(check);
         await Grouped(check);
+        await Nameless(check);
+        await Corrected(check);
+        await Chapters(check);
         Remembered(check);
         await Chosen(check);
     }
@@ -37,27 +40,34 @@ internal static class TitleChecks
     // The file that had the last event of a title is not the one that stands for it now.
     private static async Task Replaced(Action<bool, string> check)
     {
-        foreach (var how in new[] { "replaced", "deleted", "hidden" })
-            foreach (var by in new[] { "A", "B" })
+        foreach (var how in new[] { "replaced", "deleted", "hidden", "played in the version that is deleted" })
+            foreach (var by in how.StartsWith("played") ? ["A"] : new[] { "A", "B" })
                 foreach (var left in new[] { 0, 30 })
                 {
                     var what = $"{how}, {by} played 70, {left} in the file that is left";
                     var (net, a, b) = await Two();
                     using var _ = net;
-                    var other = how == "replaced" ? 1 : a.Version(1, kids: how == "hidden");
-                    net.Sites[by].Play(1, 70);
+                    b.Play(1, 20);
+                    await net.Poll();
+                    var played = how.StartsWith("played") ? a.Version(1) : 1;
+                    var other = how == "replaced" || played != 1 ? 1 : a.Version(1, kids: how == "hidden");
+                    net.Sites[by].Play(played, 70);
                     await net.Poll();
                     b.Online = false;
-                    if (how == "deleted") a.Lose(1);
+                    if (how == "deleted" || played != 1) a.Lose(played);
                     else a.Delete(1, hide: how == "hidden");
                     if (how == "replaced") a.Again(1);
-                    if (left > 0) a.Quiet(other, false, left, DateTime.UtcNow.AddDays(-9));
+                    a.Quiet(other, false, left, left > 0 ? DateTime.UtcNow.AddDays(-9) : null);
                     await net.Poll();
                     a.Rate(other, 8);
                     b.Online = true;
                     await net.Poll();
+                    check(a.Account.Local.Count == (by == "A" ? 1 : 0), $"it is still an event of {by}, {what}");
                     check(b.Show(1) == "B=70", $"rating it takes nothing from the others, {what}: {b.Show(1)}");
                     check(Files(a, other) == (by == "B" ? "70" : $"{left}"), $"what others played is written there again, {what}: {Files(a, other)}");
+                    b.Play(1, 75);
+                    await net.Poll();
+                    check(Files(a, other) == "75", $"B goes on, {what}: {Files(a, other)}");
                     b.Online = false;
                     a.Play(other, 80);
                     await net.Poll();
@@ -97,6 +107,51 @@ internal static class TitleChecks
             b.Online = true;
             await net.Poll();
             check(net.Row(1) == "A=0 B=40", "a title that was started again is left as it is: " + net.Row(1));
+        }
+        // The new file was opened, and the server stopped before there was any progress.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 40);
+            await net.Poll();
+            b.Online = false;
+            a.Delete(1);
+            a.Again(1);
+            await net.Poll();
+            a.Quiet(1, false, 0, DateTime.UtcNow);
+            b.Online = true;
+            await net.Poll();
+            check(net.Row(1) == "A=40 B=40", "an empty file gets what others played, whatever its date: " + net.Row(1));
+        }
+        // B still offers what it played before, since it has not read what A played.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 20);
+            await net.Poll();
+            a.Play(1, 70);
+            a.Delete(1);
+            a.Again(1);
+            await a.Poll();
+            await a.Poll();
+            check(a.Account.Local.Count == 1, "what was played here stays an event of this server");
+            await net.Poll();
+            check(b.Show(1) == "B=70", "and it reaches the others: " + net.Row(1));
+        }
+        // Another plugin brings its own progress to the new file.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 40);
+            await net.Poll();
+            b.Online = false;
+            a.Delete(1);
+            a.Again(1);
+            await net.Poll();
+            a.Bring(1, DateTime.UtcNow.AddDays(-9), 50);
+            b.Online = true;
+            await net.Poll();
+            check(net.Row(1) == "A=50 B=40", "what an import has brought is not replaced by the known event: " + net.Row(1));
         }
         // The user had kept what there was here.
         {
@@ -177,6 +232,7 @@ internal static class TitleChecks
             a.Gone.Clear();
             a.Play(other, 30);
             await net.Poll();
+            check(a.Account.Expected(a.Films[0].Id) == -1, $"it is known as watched since before, {mode}");
             check(b.Show(1) == "B=0" && a.Trakt.Count == 0, $"watching it again in another version is not a new view, {mode}: {b.Show(1)} {string.Join(" ", a.Trakt)}");
             b.Play(1, 50);
             await b.Poll();
@@ -907,6 +963,107 @@ internal static class TitleChecks
         }
     }
 
+    // The open file loses the identifiers that others play it by, and the one in the excluded library never had them.
+    private static async Task Nameless(Action<bool, string> check)
+    {
+        foreach (var all in new[] { false, true })
+            foreach (var main in new[] { false, true })
+            {
+                var other = 0;
+                var (net, a, b, c, d) = await Four(1, s =>
+                {
+                    other = s.Version(1);
+                    var (kid, open) = main ? (1, other) : (other, 1);
+                    s.Kids.Add(s.Films[kid - 1].Id);
+                    s.Number(kid, "Tmdb", null);
+                    s.Number(open, "Tmdb", "101");
+                    s.Number(open, "Imdb", "tt0000101");
+                });
+                using var _ = net;
+                a.Number(main ? other : 1, "Tmdb", null);
+                if (all) a.Number(main ? other : 1, "Imdb", null);
+                await net.Poll();
+                d.Play(1, 45);
+                await net.Poll(3);
+                check(c.Show(1) == "C=0" && b.Show(1) == "B=45", $"the open file loses all its identifiers {all}, the main one is excluded {main}: {net.Row(1)}");
+            }
+        // Two copies of an episode, each with its own series.
+        foreach (var wrong in new[] { false, true })
+        foreach (var kid in new[] { false, true })
+        {
+            Site.Tv open = null!;
+            int main = 0, copy = 0;
+            var (net, a, b, c, d) = await Four(1, s =>
+            {
+                open = wrong ? s.Series(("Tvdb", "8")) : s.Series();
+                (main, copy) = (s.Episode(open, 3), s.Episode(s.Series(), 3, kids: true));
+                if (kid) s.Join(main, copy); else s.Join(copy, main);
+            });
+            using var _ = net;
+            var there = new[] { b, c, d }.ToDictionary(s => s, s => s.Episode(s.Series(("Tvdb", "9")), 3));
+            a.Age();
+            await net.Poll();
+            a.Identify(open, "9");
+            await net.Poll();
+            a.Delete(main);
+            a.Delete(copy);
+            await net.Poll();
+            d.Play(there[d], 45);
+            await net.Poll(3);
+            check(c.Show(there[c]) == "C=0" && b.Show(there[b]) == "B=45", $"the open series gets its identifiers later, wrong before {wrong}, the excluded one is the main {kid}: {b.Show(there[b])} {c.Show(there[c])}");
+        }
+    }
+
+    // An account knew a title by a number that was corrected in the excluded library afterwards.
+    private static async Task Corrected(Action<bool, string> check)
+    {
+        foreach (var another in new[] { false, true })
+        {
+            var (net, a, _, c, d) = await Four(2, s => { s.Kids.Add(s.Films[0].Id); s.Delete(2); });
+            using var done = net;
+            d.Play(1, 20);
+            await net.Poll();
+            a.Number(1, "Tmdb", "102");
+            await net.Poll();
+            a.Delete(1);
+            await net.Poll();
+            var link = a.Account.Links.Single(l => l.Other == c.Node);
+            if (!another) a.Engine.Configure(a.User, link.Id, link.Policy with { Exclude = [Site.KidsLibrary, Guid.NewGuid()] });
+            else a.Store.Update(Guid.NewGuid(), x =>
+            {
+                x.Applied[a.Films[0].Id] = a.Account.Applied[a.Films[0].Id];
+                x.Links.Add(link with { Id = Guid.NewGuid(), Other = Guid.NewGuid() });
+                return true;
+            });
+            await net.Poll();
+            d.Play(2, 45);
+            await net.Poll(3);
+            check(c.Show(2) == "C=0", $"the last number is kept when {(another ? "another account excludes the library" : "the account excludes another library")}: {net.Row(2)}");
+        }
+    }
+
+    // The episodes of a series that has been saved are read once, and those of all of them together.
+    private static async Task Chapters(Action<bool, string> check)
+    {
+        var parts = new List<int>();
+        var (net, a, _, c, d) = await Four(1, s =>
+        {
+            for (var i = 0; i < 4; i++) parts.Add(s.Episode(s.Series(), 3, kids: true));
+        });
+        using var done = net;
+        a.Age();
+        await net.Poll();
+        a.Chapters = 0;
+        for (var i = 0; i < 4; i++) a.Identify((Site.Tv)((MediaBrowser.Controller.Entities.TV.Episode)a.Films[parts[i] - 1]).Series, $"{i + 1}");
+        for (var i = 0; i < 5; i++) a.Engine.Catalog.Remember();
+        check(a.Chapters == 1, $"the episodes of four series are read at once, and only once: {a.Chapters}");
+        var saved = a.Store.Excluded.Current.Titles;
+        check(parts.All(p => saved[a.Films[p - 1].Id].Media.Series?.ContainsKey("Tvdb") == true), "and they have the new identifiers");
+        a.Identify((Site.Tv)((MediaBrowser.Controller.Entities.TV.Episode)a.Films[parts[0] - 1]).Series, "9");
+        a.Engine.Catalog.Remember();
+        check(a.Chapters == 2 && a.Store.Excluded.Current.Titles[a.Films[parts[0] - 1].Id].Media.Series!["Tvdb"] == "9", "a later change is read too");
+    }
+
     // The list itself, and what is left of an identification.
     private static void Remembered(Action<bool, string> check)
     {
@@ -954,6 +1111,19 @@ internal static class TitleChecks
             }
             Update(next);
             check(Has(next, first, second), "and it is read later");
+            // What it learns while the file cannot be written is not lost.
+            var late = Guid.NewGuid();
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var refused = 0;
+                foreach (var items in new[] { new[] { late }, [] })
+                    try { Update(next, items); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { refused++; }
+                check(refused == 2 && Has(next, first, second, late), "what is learned while the list cannot be written still counts");
+            }
+            Update(next);
+            list = new(file);
+            check(Has(next, first, second, late), "and it is written as soon as it can be");
             var text = File.ReadAllText(file);
             foreach (var bad in new[] { text.Replace("\"Ids\":{", "\"Ids\":null,\"No\":{"), text.Replace("\"Media\":{", "\"Media\":null,\"No\":{"), text.Replace("\"Doubts\":null", "\"Doubts\":[null]"), "null", "{" })
             {
@@ -961,7 +1131,13 @@ internal static class TitleChecks
                 list = new(file);
                 check(list.Current.Libraries.Count == 0, "a damaged list is made again");
             }
+            // Another account knows more about a title than the list, but its number is an older one.
             Update(next, first);
+            list.Update(new() { [next] = [owner, someone] }, (_, _) => [], o => o == someone ? [(first, film with { Ids = new() { ["Imdb"] = "tt0000101", ["Tmdb"] = "100", ["Tvdb"] = "7" } })] : [], _ => []);
+            check(list.Current.Titles[first].Media.Ids is var ids && ids["Tmdb"] == "101" && ids["Tvdb"] == "7", "the list keeps the last number, and gets those that it lacked");
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                try { Update(null); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             Update(null);
             check(!File.Exists(file), "nothing is left when nobody excludes a library");
         }

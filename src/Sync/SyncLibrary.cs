@@ -256,7 +256,13 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     {
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
         Learn(user, excluded);
-        var ids = Known(frame.Points.Select(p => p.Media).ToArray());
+        // A title may have lost identifiers while it was in an excluded library, or it was deleted. Another server may have more
+        // identifiers of what is played in one of them, and what is played here has the ones of that moment.
+        var offered = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
+        var account = store.Read(user.Id, a => a);
+        var known = account.Local.Where(l => !account.Renamed.Contains(l.Value.Id)).Concat(account.Applied).Where(p => p.Value.Media.Keys().Any(offered.Contains)).ToDictionary(p => p.Key, p => p.Value.Media);
+        var kept = store.Excluded.Find(user.Id, excluded, offered, known.Keys);
+        Guid[] ids = [.. Known(frame.Points.Select(p => p.Media).ToArray()).Union(kept.Select(t => t.Item))];
         // What is played in any version of a title is recorded under the main one, and each file may be in another library and
         // have other identifiers.
         if (ids.Length > 0) using (var db = database.CreateDbContext())
@@ -274,13 +280,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var closed = items.Where(item => Excluded(item, excluded)).Select(ImportCatalog.Group).ToHashSet();
         var found = items.ToDictionary(i => i.Id);
         var blocked = items.Where(i => closed.Contains(ImportCatalog.Group(i))).Select(Identify).OfType<MediaKey>().SelectMany(k => k.AllKeys()).ToHashSet();
-        // The same goes for a title that has lost identifiers while it was there, and for one that was deleted, unless it is in
-        // another library now. Another server may have more identifiers of what is played in one of them, and what is played
-        // here has the ones of that moment.
-        var offered = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
-        var account = store.Read(user.Id, a => a);
-        var known = account.Local.Where(l => !account.Renamed.Contains(l.Value.Id)).Concat(account.Applied).Where(p => p.Value.Media.Keys().Any(offered.Contains)).ToDictionary(p => p.Key, p => p.Value.Media);
-        var kept = store.Excluded.Find(user.Id, excluded, offered, known.Keys);
+        // The same goes for what was there, unless it is in another library now.
         var stored = Stored(kept.Select(t => t.Item).ToArray());
         var gone = new HashSet<string>();
         foreach (var (item, media) in kept)
@@ -321,6 +321,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         }, id => store.Libraries.Current.Folders.GetValueOrDefault(id) ?? []);
     }
 
+    // The series whose episodes have been read since they were saved. Only used while the list is updated.
+    private Dictionary<Guid, DateTime> _series = [];
+
     // What there is in one of these libraries, or in all of them, or what was saved in any of them since a date.
     private IEnumerable<(Guid Item, Guid[] Libraries, MediaKey Media)> Contents(Guid[] excluded, Guid? from, DateTime since)
     {
@@ -333,16 +336,26 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         }
         // A library that does not exist any more only says where its folders are.
         var items = Read(q => { if (from == null) q.MinDateLastSaved = since == default ? null : since; else if (library.GetItemById(from.Value) != null) q.ParentId = from.Value; });
-        // Jellyfin does not save the episodes again when the identifiers of their series change.
-        if (since != default) items = [.. items, .. items.OfType<Series>().Where(s => Excluded(s, excluded)).SelectMany(s => Read(q => q.AncestorIds = [s.Id]))];
         if (items.Count == 0) yield break;
+        // Jellyfin does not save the episodes again when the identifiers of their series change.
+        var saved = since == default ? [] : items.OfType<Series>().DistinctBy(s => s.Id).ToDictionary(s => s.Id);
+        var changed = saved.Values.Where(s => !_series.TryGetValue(s.Id, out var last) || last != s.DateLastSaved).Select(s => s.Id).ToHashSet();
+        // After a refresh of the whole library, reading all of it takes less than asking for so many.
+        if (changed.Where(id => Excluded(saved[id], excluded)).ToArray() is { Length: > 0 } inside) items = [.. items, .. Read(q => q.AncestorIds = inside.Length > 100 ? [] : inside)];
         ILookup<Guid, Guid> versions;
+        // Those of an open series may be grouped with others.
+        Guid[] grouped;
         using (var db = database.CreateDbContext())
-            versions = db.Set<BaseItemEntity>().AsNoTracking().Where(e => e.PrimaryVersionId != null).Select(e => new { e.Id, Main = e.PrimaryVersionId!.Value })
-                .AsEnumerable().ToLookup(e => e.Main, e => e.Id);
+        {
+            var stored = db.Set<BaseItemEntity>().AsNoTracking();
+            var rows = stored.Where(e => e.PrimaryVersionId != null).Select(e => new { e.Id, Main = e.PrimaryVersionId!.Value, e.SeriesId,
+                MainSeries = stored.Where(m => m.Id == e.PrimaryVersionId).Select(m => m.SeriesId).FirstOrDefault() }).ToArray();
+            versions = rows.ToLookup(e => e.Main, e => e.Id);
+            grouped = [.. rows.Where(e => changed.Contains(e.SeriesId ?? default) || changed.Contains(e.MainSeries ?? default)).Select(e => e.Main)];
+        }
         var read = items.DistinctBy(i => i.Id).ToDictionary(i => i.Id);
         // One version in an excluded library is enough for all of them, and Jellyfin only saves the one that changes.
-        foreach (var main in read.Values.Select(ImportCatalog.Group).Distinct())
+        foreach (var main in read.Values.Select(ImportCatalog.Group).Union(grouped))
         {
             var files = versions[main].Prepend(main).Select(id => read.GetValueOrDefault(id) ?? library.GetItemById(id)).OfType<BaseItem>().ToArray();
             Guid[] libraries = [.. excluded.Where(l => files.Any(f => Excluded(f, [l])))];
@@ -350,6 +363,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             foreach (var file in files)
                 if (Identify(file) is { } media) yield return (file.Id, libraries, media);
         }
+        _series = saved.ToDictionary(s => s.Key, s => s.Value.DateLastSaved);
     }
 
     private static ILookup<string, MediaKey> Index(IEnumerable<MediaKey> titles) => titles.SelectMany(t => t.Keys().Select(k => (k, t))).ToLookup(e => e.k, e => e.t);
