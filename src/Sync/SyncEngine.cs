@@ -26,6 +26,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     private readonly FrameCache _frames = new();
     private readonly PreviewParts _parts = new();
     private readonly LinkPace _pace = new();
+    private const int MaxTold = 2 * SyncFrame.MaxNodes;
 
     private void OnSave(object? sender, UserDataSaveEventArgs args)
     {
@@ -144,8 +145,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         });
     }
 
-    private SyncFrame Out(User user, LinkRules rules, Guid node, SyncFrame frame, int wanted = 15, int services = 0, bool clears = false, Guid? to = null,
-        Func<ProgressPoint, bool>? chosen = null) => catalog.Restrict(user, rules, rules.Outbound(frame, node, wanted, services, clears, to, chosen));
+    private SyncFrame Out(User user, LinkRules rules, Guid node, SyncFrame frame, int wanted = 15, int services = 0, bool clears = false, Guid? to = null) =>
+        catalog.Restrict(user, rules, rules.Outbound(frame, node, wanted, services, clears, to));
 
     private SyncFrame In(User user, LinkRules rules, SyncFrame frame) =>
         catalog.Restrict(user, rules, rules.Inbound(frame));
@@ -246,6 +247,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             {
                 foreach (var (link, _, _) in answers.Where(x => x.Told != null && x.Frame.Complete)) a.Untold.Remove(link.Id);
                 if (a.Untold.Count == 0) a.Told.Clear();
+                // Far more than the accounts of a real network, so somebody makes them up.
+                else if (a.Told.Count + heard.Count > MaxTold) a.Told = heard;
                 else a.Told.UnionWith(heard);
                 return true;
             });
@@ -683,7 +686,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var source = store.Read(target.Value, a => a);
         if (source.Claim(edge.Id) is { } claim) claims[source.Node] = claim;
         if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
-        var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears, active.Other, source.Chosen()),
+        var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears, active.Other),
             (r, f) => catalog.Restrict(local, r, f), providers.Ready);
         if (result.Points.Length > SyncFrame.Limit) return new(Error: "TooLarge");
         var digest = wire.MetadataOnly ? null : FrameCache.Digest(result);

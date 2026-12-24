@@ -85,7 +85,7 @@ internal sealed class Site
     internal SyncEngine Engine = null!;
     internal bool Online = true;
     // Films that this server does not have.
-    internal readonly HashSet<Guid> Gone = [];
+    internal readonly HashSet<Guid> Gone = [], Deleted = [];
     // Called before this server writes a title that comes from another one.
     internal Action? Writing;
     // Requests that left for Trakt, and the servers that this one asked.
@@ -134,7 +134,7 @@ internal sealed class Site
             ("GetUserDataBatch", a => ((IReadOnlyList<BaseItem>)a[0]!).DistinctBy(i => i.Id).ToDictionary(i => i.Id, i => Read(i.Id))),
             ("GetUserData", a => Read(((BaseItem)a[1]!).Id)),
             ("SaveUserData", a => { if (a[3] is UserDataSaveReason.Import) Writing?.Invoke(); Save(((BaseItem)a[1]!).Id, (UserItemData)a[2]!, (UserDataSaveReason)a[3]!); return null; }));
-        var library = Double.Of<ILibraryManager>(("GetItemById", a => Films.FirstOrDefault(f => f.Id == (Guid)a[0]!)),
+        var library = Double.Of<ILibraryManager>(("GetItemById", a => Films.FirstOrDefault(f => f.Id == (Guid)a[0]! && !Deleted.Contains(f.Id))),
             ("GetUserRootFolder", _ => new Library(this)),
             ("GetCollectionFolders", a => new List<Folder> { new() { Id = Kids.Contains(((BaseItem)a[0]!).Id) ? KidsLibrary : MainLibrary } }),
             ("GetItemList", a => Films.Where(f => !Gone.Contains(f.Id) && ((InternalItemsQuery)a[0]!).ItemIds.Contains(f.Id)).ToArray<BaseItem>()),
@@ -219,7 +219,9 @@ internal sealed class Site
     internal void Delete(int film, bool hide = false)
     {
         Gone.Add(Films[film - 1].Id);
-        if (!hide) _database.Delete(Films[film - 1].Id);
+        if (hide) return;
+        Deleted.Add(Films[film - 1].Id);
+        _database.Delete(Films[film - 1].Id);
     }
 
     // Its file comes back with another name, in the main library and without its state.
@@ -233,6 +235,12 @@ internal sealed class Site
     }
     // Another service gives this film the number that the other one has in Tmdb.
     internal void SameNumber(int film, int other) => _database.Identify(Films[film - 1].Id, "Tvdb", Films[other - 1].ProviderIds["Tmdb"]);
+    internal void Number(int film, string provider, string? value)
+    {
+        if (value == null) Films[film - 1].ProviderIds.Remove(provider);
+        else Films[film - 1].ProviderIds[provider] = value;
+        _database.Identify(Films[film - 1].Id, provider, value);
+    }
 
     internal bool Asks(int film) => Store.Read(User.Id, a => a.Conflicts.Any(c => c.Item == Films[film - 1].Id));
     internal string Show(int film)
@@ -302,15 +310,17 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
         foreach (var title in titles) Identify(title.Id, "Tmdb", title.ProviderIds["Tmdb"]);
     }
 
-    internal void Identify(Guid title, string provider, string value)
+    // Without a value, the service does not know it any more.
+    internal void Identify(Guid title, string provider, string? value)
     {
         using var open = new SqliteConnection(_connection);
         open.Open();
         using var insert = open.CreateCommand();
-        insert.CommandText = "PRAGMA foreign_keys=OFF; INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ($item,$provider,$value)";
+        insert.CommandText = "PRAGMA foreign_keys=OFF; DELETE FROM BaseItemProviders WHERE ItemId=$item AND ProviderId=$provider;"
+            + (value == null ? "" : "INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ($item,$provider,$value)");
         insert.Parameters.AddWithValue("$item", title.ToString().ToUpperInvariant());
         insert.Parameters.AddWithValue("$provider", provider);
-        insert.Parameters.AddWithValue("$value", value);
+        insert.Parameters.AddWithValue("$value", (object?)value ?? DBNull.Value);
         insert.ExecuteNonQuery();
     }
 

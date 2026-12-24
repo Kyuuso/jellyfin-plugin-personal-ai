@@ -391,7 +391,7 @@ internal static class SyncChecks
             File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, "A",
                 [new("B", "https://b.test/", Convert.ToBase64String(new byte[32]))])));
             var folder = root.CreateSubdirectory("sync").FullName;
-            var owners = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+            var owners = Enumerable.Range(0, 7).Select(_ => Guid.NewGuid()).ToArray();
             string Saved(Guid owner) => Path.Combine(folder, owner.ToString("N") + ".json");
             var text = JsonSerializer.Serialize(account);
             var node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
@@ -400,14 +400,14 @@ internal static class SyncChecks
             File.WriteAllText(Saved(owners[1]), node.ToJsonString());
             node["Covered"] = null;
             File.WriteAllText(Saved(owners[2]), node.ToJsonString());
-            foreach (var (owner, name) in new[] { (owners[3], "Untold"), (owners[4], "Runs") })
+            foreach (var (owner, name) in new[] { (owners[3], "Untold"), (owners[4], "Runs"), (owners[5], "Told"), (owners[6], "Renamed") })
             {
                 node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
                 node[name] = null;
                 File.WriteAllText(Saved(owner), node.ToJsonString());
             }
             var store = new SyncStore(root.FullName);
-            check(owners.Select(store.Unavailable).SequenceEqual([false, true, true, true, true]), "a damaged list only stops its own account");
+            check(owners.Select(store.Unavailable).SequenceEqual([false, true, true, true, true, true, true]), "a damaged list only stops its own account");
             var before = store.Read(owners[0], x => x);
             store.Progress(owners[0], x => x.Track(item, movie, new(false, 58 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), false));
             check(before.Covered.Count == 1 && store.Read(owners[0], x => x.Covered.Count) == 0, "playback does not change an account that is being read");
@@ -1661,7 +1661,8 @@ internal static class SyncChecks
             "playback during a slow poll does not discard the poll and is part of the comparison");
         // Something is played during each part of a very long merge.
         var parts = 0;
-        SyncAccount Part(SyncAccount current) => store.Update(healthy, a => { a.Applied[Guid.NewGuid()] = a.Local.Values.Concat(a.Applied.Values).FirstOrDefault()!; return a; }, current);
+        SyncAccount Part(SyncAccount current) => store.Update(healthy, a => { a.Applied[Guid.NewGuid()] = ProgressPoint.New(Guid.NewGuid(), 1,
+            new("Movie", new() { ["Tmdb"] = "1" }, null, null, null, TimeSpan.TicksPerHour, ""), 0, true, DateTimeOffset.UtcNow, []); return a; }, current);
         void Meanwhile() => store.Update(healthy, a => a.LastSync = DateTimeOffset.UtcNow);
         store.Reconcile(healthy, basis, current =>
         {

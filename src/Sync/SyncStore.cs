@@ -39,7 +39,7 @@ internal sealed class SyncStore
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
                     Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
-                    Covered: not null, Untold: not null, Runs: not null, Imported: not null, Baseline: not null, Restarted: not null, Titles: not null, Plain: not null, Pending: not null, Offline: not null }
+                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Titles: not null, Plain: not null, Pending: not null, Offline: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
@@ -185,13 +185,14 @@ internal sealed class SyncStore
     // has many commits, and something can be played during any of them. Titles that were written are progress, not an attempt.
     internal T Reconcile<T>(Guid owner, SyncAccount source, Func<SyncAccount, T> apply)
     {
-        for (var (attempt, written) = (0, -1); ; attempt++)
+        var written = new HashSet<Guid>();
+        for (var attempt = 0; ; attempt++)
         {
             if (!_accounts.TryGetValue(owner, out var current) || current.Node != source.Node ||
                 current.PolicyRevision != source.PolicyRevision ||
                 !current.Links.Select(l => l.Id).SequenceEqual(source.Links.Select(l => l.Id)))
                 throw new InvalidOperationException("Changed");
-            if (current.Applied.Count > written) (attempt, written) = (0, current.Applied.Count);
+            if (current.Applied.Values.Count(p => written.Add(p.Id)) > 0) attempt = 0;
             try { return apply(current); }
             catch (StaleSnapshot) when (attempt < 10) { }
         }

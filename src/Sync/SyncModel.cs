@@ -82,6 +82,9 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
             && Episode == other.Episode && Agree(Series, other.Series);
     }
 
+    // Whether it has every identifier of the other one.
+    internal bool Covers(MediaKey other) => other.Keys().All(Keys().Contains);
+
     internal bool Compatible(MediaKey other) => SameTitle(other) && SameCut(Edition, Duration, other.Edition, other.Duration);
 
     internal static bool SameCut(string edition, long duration, string otherEdition, long otherDuration) =>
@@ -106,7 +109,9 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
     // The new origin has read the same state on its own, as the event that this counter names. See Inherit.
     bool Reread = false,
     // The run of the server that made it. After restoring a backup, two events can have the same counter. See SyncClaim.
-    int Run = 0)
+    int Run = 0,
+    // A decision about an event of a direct neighbor that this server had not seen. See Trusted.
+    bool Unproven = false)
 {
     // Services receive the event the user chose, not the decision. Its own identity keeps its receipts valid.
     internal ProgressPoint Delivery => Chosen is not { } c ? this :
@@ -127,7 +132,7 @@ internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaK
         return New(node, revision, selected.Media, selected.Position, selected.Played, DateTimeOffset.UtcNow, choices,
             selected.Historical && !kept) with { DecisionOrigin = selected.DecisionOrigin ?? selected.Origin,
                 MayForward = selected.MayForward || kept, ClearedCategory = selected.ClearedCategory,
-                Services = selected.Services, Handled = selected.Handled, Confirmed = selected.Confirmed,
+                Services = selected.Services, Handled = selected.Handled, Confirmed = selected.Confirmed, Unproven = selected.Unproven,
                 Chosen = selected.DecisionOrigin != null && !kept ? selected.Chosen
                     : new(selected.Id, selected.Origin, selected.Sequence, selected.At) };
     }
@@ -244,8 +249,8 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
     // Far more than the libraries of a server, since one that changes its folders can add to the list by itself.
     internal const int MaxExcluded = 1024;
 
-    internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0, bool clears = false, Guid? to = null,
-        Func<ProgressPoint, bool>? chosen = null) => Limit(frame, Send & wanted, Services & services, node, clears && Clears, to, chosen);
+    internal SyncFrame Outbound(SyncFrame frame, Guid node, int wanted = 15, int services = 0, bool clears = false, Guid? to = null) =>
+        Limit(frame, Send & wanted, Services & services, node, clears && Clears, to);
 
     internal SyncFrame Inbound(SyncFrame frame) => Limit(frame, Receive, Services, null, Clears);
 
@@ -254,12 +259,11 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
             ? Outbound(frame, node, permission.Wanted.Value, clears: permission.Clears)
             : throw new InvalidOperationException("Preview permission unavailable");
 
-    private SyncFrame Limit(SyncFrame frame, int mask, int services, Guid? local, bool clears, Guid? to = null,
-        Func<ProgressPoint, bool>? chosen = null)
+    private SyncFrame Limit(SyncFrame frame, int mask, int services, Guid? local, bool clears, Guid? to = null)
     {
         // A decision about an event of the other side goes back to it. That is no relay, unless a third server only says so.
         bool Pass(ProgressPoint p) => local == null || (p.DecisionOrigin ?? p.Origin) is var origin && origin == local
-            || (origin == to && (p.Origin == local || chosen?.Invoke(p) != false)) || (Relay && p.MayForward);
+            || (origin == to && !p.Unproven) || (Relay && p.MayForward);
         // What must not be relayed does not count at all, not even to replace another event.
         frame = frame with { Points = frame.Points.Where(Pass).ToArray() };
         // The other side rejects the whole message if one event is not valid. Leave that one out, so that the others arrive.
@@ -395,16 +399,16 @@ internal sealed record SyncAccount
         foreach (var c in Jellyfin)
             foreach (var there in c.Delivered.Where(d => d.Value == old.Id).Select(d => d.Key).ToArray()) c.Delivered[there] = own.Id;
     }
-    // Whether a decision is about an event that exists, as it was.
+    // Whether a decision is about an event that exists, as it was. An unproven one is known here only because of itself.
     internal Func<ProgressPoint, bool> Chosen()
     {
-        var known = new Lazy<ILookup<Guid, ProgressPoint>>(() => Events().ToLookup(p => p.Delivery.Id));
+        var known = new Lazy<ILookup<Guid, ProgressPoint>>(() => Events().Where(p => !p.Unproven).ToLookup(p => p.Delivery.Id));
         return p => p.Chosen is { } c && known.Value[c.Id].Any(e => e.Delivery.Sequence == c.Sequence && e.Value == p.Value
             && e.ClearedCategory == p.ClearedCategory && e.Media.Compatible(p.Media));
     }
     internal IEnumerable<ProgressPoint> Events() => Local.Values.Concat(Applied.Values).Concat(Pending)
         .Concat(Conflicts.SelectMany(c => c.Options)).Concat(Covered.Values.SelectMany(p => p));
-    private ProgressPoint? Known(Guid item) => Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item);
+    internal ProgressPoint? Known(Guid item) => Applied.GetValueOrDefault(item) ?? Local.GetValueOrDefault(item);
     // After its identification is corrected, or its file replaced by another cut, the known event is about something else.
     internal ProgressPoint? Known(Guid item, MediaKey? media) =>
         Known(item) is { } point && (media == null || point.Media.Compatible(media)) ? point : null;
@@ -549,6 +553,10 @@ internal sealed record SyncAccount
     internal (Guid Item, MediaKey Media)[] Identities() => [.. Local.Concat(Applied).OrderByDescending(p => p.Value.At).Select(p => (p.Key, p.Value.Media))
         .Concat(Titles.Where(t => Known(t.Key) == null && Has(t.Key)).Select(t => (t.Key, t.Value)))];
 
+    // Every title that was ever here, as far as this account knows. One whose identification was corrected is the new one.
+    internal IEnumerable<(Guid Item, MediaKey Media)> Titled() => Local.Concat(Applied).Where(p => !Renamed.Contains(p.Value.Id)).Select(p => (p.Key, p.Value.Media))
+        .Concat(Titles.Where(t => Known(t.Key) is not { } known || Renamed.Contains(known.Id) || known.Media.SameTitle(t.Value)).Select(t => (t.Key, t.Value)));
+
     internal Guid[] Recorded() => [.. Local.Keys.Concat(Applied.Keys).Concat(Imported.Keys).Concat(Baseline.Keys).Distinct()];
 
     // Brings the account up to date with these titles, read from Jellyfin after this copy of the account. What changed
@@ -650,7 +658,12 @@ internal sealed record SyncAccount
     internal void ForgetRemote()
     {
         if (Links.Count != 0 || Jellyfin.Count != 0) return;
-        foreach (var (item, point) in Applied) (Baseline[item], Titles[item]) = (IsRestarted(item) ? 0 : point.Value, point.Media);
+        foreach (var (item, point) in Applied)
+        {
+            Baseline[item] = IsRestarted(item) ? 0 : point.Value;
+            // Its identification here says more than the event, unless it is an old one.
+            if (!Titles.TryGetValue(item, out var title) || !(Renamed.Contains(point.Id) || title.SameTitle(point.Media))) Titles[item] = point.Media;
+        }
         Applied.Clear();
         Covered.Clear();
         LastSync = null;
@@ -733,7 +746,8 @@ internal sealed record SyncAccount
     public Dictionary<Guid, ProgressPoint> Local { get; set; } = [];
     public Dictionary<Guid, long> Baseline { get; set; } = [];
     public Dictionary<Guid, long> Imported { get; set; } = [];
-    // What the titles of those two are, since they have no event that says it.
+    // What the titles of those two are, since they have no event that says it. Also of those with an event that says something
+    // else, or less, than their identification here.
     public Dictionary<Guid, MediaKey> Titles { get; set; } = [];
     public Dictionary<Guid, ProgressPoint> Applied { get; set; } = [];
     // What the known event of a title includes although its clock does not say so, because it goes on from a copy of it.
@@ -786,8 +800,9 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
 
     private bool Declared(ProgressPoint? p) => p != null && p.Valid() && p.Sequence <= Revisions?.GetValueOrDefault(p.Origin);
     internal static bool Valid(SyncFrame? frame) => frame == null || (Shaped(frame) && frame.Points.All(frame.Declared)
-        && frame.Points.SelectMany(Titles).CountBy(t => t).All(t => t.Value <= MaxCopies));
-    // Under all its identifiers, since one of them is enough to be the same title.
+        && frame.Points.SelectMany(Titles).CountBy(t => t).ToDictionary() is var copies && frame.Points.All(p => Titles(p).Min(t => copies[t]) <= MaxCopies));
+    // By the identifier that it shares with fewer events, since different titles can have a wrong one in common, such as the one
+    // of their series. Inspect has the limit for those that are the same title here.
     private static IEnumerable<(Guid Origin, string Key)> Titles(ProgressPoint p) => p.Media.Keys().Select(k => (p.Origin, k));
 
     // What a linked server answers, without what it cannot say or know. An event that is not valid does not stop the others,
@@ -805,13 +820,15 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
         var formed = this with { Points = [.. Points.Where(Declared)] };
         var copies = new Dictionary<(Guid, string), int>();
         var allowed = formed.Points.Where(p => !others.Contains(p.Origin) && p.Clock.All(k => Known(k.Key, k.Value)))
-            .OrderByDescending(p => p.Sequence).Where(p => Titles(p).Select(t => copies[t] = copies.GetValueOrDefault(t) + 1).Max() <= MaxCopies)
+            .OrderByDescending(p => p.Sequence).Where(p => Titles(p).Select(t => copies[t] = copies.GetValueOrDefault(t) + 1).Min() <= MaxCopies)
             .Select(p => p.Id).ToHashSet();
+        // As a decision of the other server, it can neither pass for activity of this account nor reach its services. About
+        // another neighbor it can be true, if this server was off, but it does not go to that one as something of its own.
+        ProgressPoint Proven(ProgressPoint p) => p.DecisionOrigin is not { } by || (by != account.Node && !others.Contains(by)) || chosen(p) ? p with { Unproven = false }
+            : by != account.Node ? p with { Unproven = true } : p with { DecisionOrigin = p.Origin, Chosen = null, At = p.PlayedAt, Unproven = false };
         return (this with
         {
-            // As a decision of the other server, it can neither pass for activity of this account nor reach its services.
-            Points = [.. formed.Only(p => allowed.Contains(p.Id)).Points.Select(p => p.DecisionOrigin != account.Node || chosen(p) ? p
-                : p with { DecisionOrigin = p.Origin, Chosen = null, At = p.PlayedAt })],
+            Points = [.. formed.Only(p => allowed.Contains(p.Id)).Points.Select(Proven)],
             Nodes = [.. Nodes.Where(n => !others.Contains(n))],
             Revisions = revisions,
             Plain = Plain?.Where(p => !others.Contains(p.Key)).ToDictionary() is { Count: > 0 } plain ? plain : null,

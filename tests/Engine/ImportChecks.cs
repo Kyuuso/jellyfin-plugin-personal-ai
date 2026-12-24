@@ -154,6 +154,23 @@ internal static class ImportChecks
         states[other.Id].LastPlayedDate = DateTime.UtcNow;
         check(Status(Open().Confirm(id)) == 204 && Marks(main, other) == "new new", "and done");
         check(Status(Open().Undo(id)) == 204 && Marks(main, other) == "new seen" && sync.Read(user.Id, a => a.Imported[main.Id]) == -1, "and undone, which is no activity");
+        // The other version is played in the meantime, which is activity and must not become part of the import.
+        var film40 = TimeSpan.FromMinutes(40).Ticks;
+        void Pause(long position)
+        {
+            states[main.Id] = new() { Key = "m", PlaybackPositionTicks = position, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+            sync.Update(user.Id, a => a.Track(main.Id, new("Movie", new() { ["Tmdb"] = "87001" }, null, null, null, TimeSpan.FromHours(2).Ticks, ""), new(false, position, DateTimeOffset.UtcNow), false));
+        }
+        bool Kept() => states[main.Id].PlaybackPositionTicks == film40 && sync.Read(user.Id, a => a.Local[main.Id].Value == film40 && !a.Imported.ContainsKey(main.Id));
+        id = Propose(By(main, false)).GetProperty("Id").GetGuid();
+        Pause(film40);
+        check(Status(Open().Confirm(id)) == 409 && Marks(main, other) == "new seen" && Kept(), "a title played since the proposal is newer than it");
+        check(Status(Open().Discard(id)) == 204, "which can be rejected");
+        states[main.Id] = new() { Key = "m" };
+        id = Propose(By(main, false)).GetProperty("Id").GetGuid();
+        check(Status(Open().Confirm(id)) == 204 && Marks(main, other) == "new new", "another one is applied");
+        Pause(film40);
+        check(Shown(id) == "0 kept 1 hidden 0" && Status(Open().Undo(id)) == 409 && Marks(main, other) == "new new" && Kept(), $"what is played after it stays: {Shown(id)}");
 
         // An agent can never confirm.
         id = Propose(By(plain[1], rating: 2)).GetProperty("Id").GetGuid();

@@ -226,14 +226,46 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var blocked = items.Where(item => Excluded(item, excluded))
             .SelectMany(item => item is Video { PrimaryVersionId: { } main } ? new[] { item, library.GetItemById(main) } : [item])
             .OfType<BaseItem>().Select(Identify).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
-        // The same goes for what others did with a title that was here, unless it is here again with another file.
+        // The same goes for what others did with a title that was here, unless it is here again with another file, and with one
+        // that has lost its identifiers, as during a refresh of its metadata.
         var offers = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
         var here = Index(items.Select(Identify).OfType<MediaKey>());
-        var absent = account.Local.Where(l => !account.Renamed.Contains(l.Value.Id)).Concat(account.Applied)
-            .Where(r => r.Value.Media.Keys().Any(offers.Contains) && !Has(here, r.Value.Media)).ToArray();
-        var stored = Stored(absent.Select(r => r.Key).ToArray());
-        var gone = Index(absent.Where(r => !stored.Contains(r.Key)).Select(r => r.Value.Media));
+        var absent = account.Titled().Where(r => r.Media.Keys().Any(offers.Contains) && !Has(here, r.Media)).ToArray();
+        var stored = Stored(absent.Select(r => r.Item).ToArray());
+        var changed = absent.Where(r => stored.Contains(r.Item)).Select(r => library.GetItemById(r.Item)).OfType<BaseItem>().ToArray();
+        Correct(user, account, [.. changed, .. items], excluded);
+        var unnamed = changed.Where(i => Identify(i) == null && Excluded(i, excluded)).Select(i => i.Id).ToHashSet();
+        var gone = Index(absent.Where(r => !stored.Contains(r.Item) || unnamed.Contains(r.Item)).Select(r => r.Media));
         return frame.Only(p => !p.Media.Keys().Any(blocked.Contains) && !Has(gone, p.Media));
+    }
+
+    // Remembers which of these titles are identified as another one now, since nobody can tell once they are deleted. Also all
+    // the identifiers of an excluded one, when its event came from a server that has fewer. Export does it for the own events.
+    private void Correct(User user, SyncAccount account, BaseItem[] items, Guid[] excluded)
+    {
+        var wrong = new List<Guid>();
+        var named = new List<(Guid Item, MediaKey Now)>();
+        foreach (var item in items)
+        {
+            var point = account.Known(item.Id);
+            var title = account.Titles.GetValueOrDefault(item.Id);
+            if ((point == null && title == null) || Identify(item) is not { } now) continue;
+            var same = point?.Media.SameTitle(now) == true;
+            if (same && (point!.Media.Covers(now) || !Excluded(item, excluded))) continue;
+            if (!same && account.Applied.ContainsKey(item.Id) && !account.Renamed.Contains(point!.Id)) wrong.Add(point.Id);
+            if (title?.Covers(now) != true) named.Add((item.Id, now));
+        }
+        // Those that have their right identification back.
+        var right = account.Renamed.Count == 0 ? [] : account.Applied.Where(p => account.Renamed.Contains(p.Value.Id)
+            && library.GetItemById(p.Key) is { } item && Identify(item)?.SameTitle(p.Value.Media) == true).Select(p => p.Value.Id).ToArray();
+        if (wrong.Count + named.Count + right.Length == 0) return;
+        store.UpdateExisting(user.Id, a =>
+        {
+            a.Renamed.UnionWith(wrong);
+            a.Renamed.ExceptWith(right);
+            foreach (var (item, now) in named) a.Titles[item] = now;
+            return true;
+        });
     }
 
     private static ILookup<string, MediaKey> Index(IEnumerable<MediaKey> titles) => titles.SelectMany(t => t.Keys().Select(k => (k, t))).ToLookup(e => e.k, e => e.t);
@@ -285,9 +317,19 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (metadataOnly || account.Local.Count == 0) return new([account.Node], [], [], revisions);
         var visible = Catalog(user).Visible(account.Local.Keys.ToArray());
         var titles = visible.ToDictionary(v => v.Key, v => Describe(v.Value));
-        var renamed = account.Local.Where(l => titles.TryGetValue(l.Key, out var key) ? key?.SameTitle(l.Value.Media) == false : account.Renamed.Contains(l.Value.Id))
+        // One without identifiers now does not say which title it is.
+        var renamed = account.Local.Where(l => titles.TryGetValue(l.Key, out var key) && key != null ? !key.SameTitle(l.Value.Media) : account.Renamed.Contains(l.Value.Id))
             .Select(l => l.Value.Id).ToHashSet();
-        if (!renamed.SetEquals(account.Renamed)) store.UpdateExisting(user.Id, a => { a.Renamed = renamed; return true; });
+        if (account.Renamed.Count > 0) renamed.UnionWith(account.Applied.Values.Select(p => p.Id).Where(account.Renamed.Contains));
+        var named = account.Local.Where(l => renamed.Contains(l.Value.Id) && titles.GetValueOrDefault(l.Key) is { } now && account.Titles.GetValueOrDefault(l.Key)?.SameTitle(now) != true)
+            .Select(l => (Item: l.Key, Now: titles[l.Key]!)).ToArray();
+        if (named.Length > 0 || !renamed.SetEquals(account.Renamed))
+            store.UpdateExisting(user.Id, a =>
+            {
+                a.Renamed = renamed;
+                foreach (var (item, now) in named) a.Titles[item] = now;
+                return true;
+            });
         var points = account.Local.Where(pair => !account.Imported.ContainsKey(pair.Key) && titles.TryGetValue(pair.Key, out var key)
             && key != null && key.Compatible(pair.Value.Media)).Select(pair => pair.Value)
             .Concat(Deleted(account, account.Local.Keys.Where(id => !visible.ContainsKey(id)))).ToArray();
@@ -390,6 +432,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             if (!groups.TryGetValue(id, out var list)) groups[id] = list = [];
             list.Add(point);
         }
+        // An account cannot have many events of one title. Any more only cost time, and the last ones are those that count.
+        foreach (var (id, list) in groups.Where(g => g.Value.Count > SyncFrame.MaxCopies).ToArray())
+            groups[id] = [.. list.GroupBy(p => p.Origin).SelectMany(g => g.OrderByDescending(p => p.Sequence).Take(SyncFrame.MaxCopies))];
         var titles = groups.Keys.Select(id => items[id]).ToArray();
         var own = data.GetUserDataBatch(titles, user);
         var states = Shown(user, account, titles, own);

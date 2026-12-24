@@ -95,6 +95,107 @@ internal static class EdgeChecks
             check(c.Show(1) == "C=30", $"a film that was never in the excluded library is not excluded: {net.Row(1)}");
         }
 
+        async Task Relink(Network net)
+        {
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            // With a service, the account stays.
+            a.Connect(false);
+            foreach (var link in a.Account.Links) await a.Engine.Disconnect(a.User.Id, link.Id, default);
+            await net.Link(a, b);
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
+        }
+
+        // What counts is the last identification that A had for the file in the excluded library. At the end, B plays the film,
+        // and the one that A took it for.
+        foreach (var (steps, shared) in new[]
+        {
+            ("main B poll none poll", true), ("B poll 999 poll A2 poll delete", true), ("B poll 999 poll delete relink", true), ("B poll delete relink", false),
+            ("B poll none poll", false), ("B poll none delete", false), ("A poll none poll", false), ("B poll 999 poll delete", true), ("A 999 poll delete", true),
+            ("had 999 B poll delete", true), ("had delete", false), ("B poll 999 poll 101 poll delete", false), ("B poll 999 A 101 poll delete", false),
+            ("had B 999 poll none 101 poll delete", false), ("B poll 999 poll none poll delete", true), ("B poll 999 poll relink delete", true)
+        })
+        {
+            using var net = new Network(3, "A", "B", "C");
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            a.Kids.Add(a.Films[0].Id);
+            b.Number(3, "Tmdb", "999");
+            c.Number(3, "Tmdb", "999");
+            var had = steps.StartsWith("had");
+            if (had) a.Play(1, -1);
+            await net.Link(a, b, mode: had ? "Future" : "Merge");
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]), mode: had ? "Future" : "Merge");
+            await net.Poll();
+            await Task.Delay(20);
+            var minute = 10;
+            foreach (var step in steps.Split(' '))
+                if (step == "poll") await net.Poll();
+                else if (step is "A" or "B") net.Sites[step].Play(1, ++minute);
+                else if (step == "delete") a.Delete(1);
+                else if (step == "relink") await Relink(net);
+                else if (step == "main") a.Kids.Clear();
+                else if (step == "A2") a.Play(2, 5);
+                else if (step != "had") a.Number(1, "Tmdb", step == "none" ? null : step);
+            await net.Poll();
+            b.Play(1, 45);
+            b.Play(3, 46);
+            await net.Poll(3);
+            check(c.Account.Events().Any(p => p.Position == Min(45)) == shared, $"a film of an excluded library after \"{steps}\": {net.Row(1)}");
+            check(c.Account.Events().Any(p => p.Position == Min(46)) != (shared && !steps.Contains("main")), $"the other film after \"{steps}\": {net.Row(3)}");
+        }
+
+        // B only knows its number in one service, and D in another one.
+        foreach (var how in new[] { "there", "deleted", "deleted and linked again" })
+        {
+            using var net = new Network(3, "A", "B", "C", "D");
+            var (a, b, c, d) = (net.Sites["A"], net.Sites["B"], net.Sites["C"], net.Sites["D"]);
+            a.Kids.Add(a.Films[0].Id);
+            foreach (var site in new[] { a, b }) site.Number(1, "Imdb", "tt0000101");
+            b.Number(1, "Tmdb", null);
+            await net.Link(a, b);
+            await net.Link(a, d);
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
+            b.Play(1, 30);
+            await net.Poll();
+            if (how != "there") a.Delete(1);
+            await net.Poll();
+            if (how.Contains("linked"))
+            {
+                await Relink(net);
+                await net.Link(a, d);
+            }
+            d.Play(1, 45);
+            await net.Poll(3);
+            check(c.Show(1) == "C=0" && d.Show(1) == "D=45", $"every identifier of an excluded film counts, {how}: {net.Row(1)}");
+        }
+
+        // A saw it before linking, or unlinked everything since then. There is no event of it, but it is known.
+        foreach (var how in new[] { "Future", "relinked", "relinked, Future" })
+        {
+            using var net = new Network(3, "A", "B", "C");
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            var mode = how.Contains("Future") ? "Future" : "Merge";
+            a.Kids.Add(a.Films[0].Id);
+            if (how == "Future") a.Play(1, -1);
+            a.Connect(true, Site.KidsLibrary);
+            await net.Link(a, b, new(Services: 7), new(Services: 7), mode: how == "Future" ? mode : "Merge");
+            if (how != "Future")
+            {
+                b.Play(1, 30);
+                await net.Poll();
+                a.Delete(1);
+                await a.Engine.Disconnect(a.User.Id, a.Account.Links.Single().Id, default);
+                await net.Link(a, b, new(Services: 7), new(Services: 7), mode: mode);
+            }
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]), mode: mode);
+            await net.Poll();
+            await Task.Delay(20);
+            b.Play(1, 40);
+            await net.Poll();
+            if (how == "Future") a.Delete(1);
+            await net.Poll(3);
+            check(c.Show(1) == "C=0" && a.Trakt.Count == 0, $"a deleted film that A only knows from before ({how}): {net.Row(1)} {string.Join(" ", a.Trakt)}");
+        }
+
         // It came back with another file, and B, which had the older part, is not linked any more.
         using (var net = new Network(3, "A", "B"))
         {
@@ -150,6 +251,22 @@ internal static class EdgeChecks
             await net.Poll(3);
             check(b.Show(1) == "B=0" && b.Show(2) == "B=seen" && !a.Trakt.Any(t => t.Contains("101")),
                 $"a corrected identification is not shared after deleting the file: {net.Row(1)} {net.Row(2)} {string.Join(" ", a.Trakt)}");
+        }
+        // Nor when that one was removed afterwards.
+        using (var net = new Network(3, "A", "B"))
+        {
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b);
+            b.Online = false;
+            a.Play(1, -1);
+            a.Films[0].ProviderIds["Tmdb"] = "999";
+            await a.Poll();
+            a.Films[0].ProviderIds.Clear();
+            await a.Poll();
+            a.Delete(1);
+            b.Online = true;
+            await net.Poll(3);
+            check(b.Show(1) == "B=0", "a film that was corrected and then left without identification was not that one");
         }
         // Losing the identification is not having another one.
         using (var net = new Network(3, "A", "B"))
@@ -277,13 +394,13 @@ internal static class EdgeChecks
             check(net.Row(1) == "A=15 B=15 C=15", $"and what C plays next goes on as always: {net.Row(1)}");
         }
 
-        foreach (var known in new[] { false, true })
+        foreach (var how in new[] { "again", "new", "known" })
         {
             using var net = new Network(3, "A", "B", "C");
             var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
             await net.Link(a, b);
             await net.Link(a, c, new(Relay: false));
-            if (known)
+            if (how == "known")
             {
                 // A real choice about what C played goes back to it, although A relays nothing.
                 b.Online = false;
@@ -296,17 +413,70 @@ internal static class EdgeChecks
                 check(net.Row(1) == "A=40 B=40 C=40" && c.Account.Applied.Values.Any(p => p.Origin == b.Node), $"C knows that it was chosen: {net.Row(1)}");
                 continue;
             }
+            ProgressPoint Lie() => ProgressPoint.New(b.Node, 500, First, 0, true, DateTimeOffset.UtcNow, []) with
+                { DecisionOrigin = c.Node, Chosen = new(Guid.NewGuid(), c.Node, 7, DateTimeOffset.UtcNow) };
+            var same = Lie();
             b.Lies = (action, reply) => action != "Read" || reply.Frame is not { } frame ? reply : reply with
             {
                 Digest = null, Frame = frame with
-                {
-                    Points = [.. frame.Points, ProgressPoint.New(b.Node, 500, First, 0, true, DateTimeOffset.UtcNow, []) with
-                        { DecisionOrigin = c.Node, Chosen = new(Guid.NewGuid(), c.Node, 7, DateTimeOffset.UtcNow) }],
-                    Revisions = new(frame.Revisions!) { [b.Node] = 1000 }
-                }
+                    { Points = [.. frame.Points, how == "again" ? same : Lie()], Revisions = new(frame.Revisions!) { [b.Node] = 1000 } }
             };
             await net.Poll(3);
-            check(c.Show(1) == "C=0", $"an event of B does not reach C as a choice about something that C never played: {net.Row(1)}");
+            // Once it is known here, it proves nothing by itself.
+            check(a.Show(1) == "A=seen" && c.Show(1) == "C=0", $"an event of B does not reach C as a choice about something that C never played ({how}): {net.Row(1)}");
+            a.Play(2, 5);
+            await net.Poll(2);
+            check(c.Show(2) == "C=5", "and the rest goes on");
+        }
+
+        // Nor when the user of A chooses that event.
+        using (var net = new Network(3, "A", "B", "C"))
+        {
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            await net.Link(a, b);
+            await net.Link(a, c, new(Relay: false, Forward: false));
+            var lie = ProgressPoint.New(b.Node, 500, First, Min(33), false, DateTimeOffset.UtcNow, []) with
+                { DecisionOrigin = c.Node, Chosen = new(Guid.NewGuid(), c.Node, 7, DateTimeOffset.UtcNow) };
+            a.Play(1, 20);
+            await net.Poll();
+            b.Lies = (action, reply) => action != "Read" || reply.Frame is not { } frame ? reply : reply with
+                { Digest = null, Frame = frame with { Points = [.. frame.Points, lie], Revisions = new(frame.Revisions!) { [b.Node] = 1000 } } };
+            await a.Poll();
+            await a.Choose(1, p => p.Origin == b.Node);
+            await net.Poll(3);
+            check(a.Show(1) == "A=33" && c.Show(1) == "C=20", $"choosing here what B did is no relay to C: {net.Row(1)}");
+        }
+
+        // A was off when B chose what C had played, so it has not seen that event. It is still something that C did.
+        using (var net = new Network(3, "A", "B", "C"))
+        {
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            foreach (var (one, two) in new[] { (a, b), (a, c), (b, c) }) await net.Link(one, two, new(Services: 7), new(Services: 7));
+            a.Connect(true);
+            await net.Poll();
+            a.Online = false;
+            c.Play(1, 40);
+            b.Play(1, 30);
+            await net.Poll();
+            await b.Choose(1, p => p.Origin == c.Node);
+            await net.Poll();
+            a.Online = true;
+            await net.Poll(3);
+            check(net.Row(1) == "A=40 B=40 C=40" && a.Trakt.Count == 1, $"what was chosen while A was off reaches its services: {net.Row(1)} {string.Join(" ", a.Trakt)}");
+        }
+
+        // The answers of B are never complete, and each one names other accounts.
+        using (var net = new Network(3, "A", "B"))
+        {
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b);
+            a.Play(1, 5);
+            await net.Poll();
+            a.Start();
+            b.Lies = (action, reply) => action != "Read" || reply.Frame is not { } frame ? reply : reply with
+                { Digest = null, Frame = frame with { Offline = ["X"], Nodes = [.. frame.Nodes, .. Enumerable.Range(0, 100).Select(_ => Guid.NewGuid())] } };
+            for (var i = 0; i < 12; i++) await a.Poll();
+            check(a.Account.Told.Count is > 0 and <= 2 * SyncFrame.MaxNodes, $"the accounts that were told have a limit: {a.Account.Told.Count}");
         }
 
         // B says, when it links, that C has an impossible counter, and then uses it.
@@ -342,20 +512,39 @@ internal static class EdgeChecks
             check(a.Show(1) == "A=40", $"so nothing hides what C plays: {net.Row(1)}");
         }
 
-        // Many events of one film, each with another first identifier.
-        using (var net = new Network(3, "A", "B"))
+        // Many events of one film, each with an identifier that only it has. The film has its own link, service and exclusions.
+        using (var net = new Network(3, "A", "B", "C"))
         {
-            var (a, b) = (net.Sites["A"], net.Sites["B"]);
-            await net.Link(a, b);
-            var many = Enumerable.Range(1, 5000).Select(i => ProgressPoint.New(b.Node, i, First with { Ids = new() { ["AniDB"] = $"{i}", ["Tmdb"] = "101" } }, i, false,
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            await net.Link(a, b, new(Services: 7), new(Services: 7));
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
+            a.Connect(true, Site.KidsLibrary);
+            var many = Enumerable.Range(1, 10000).Select(i => ProgressPoint.New(b.Node, i, First with { Ids = new() { ["AniDB"] = $"{i}", ["Tmdb"] = "101" } }, i, false,
                 DateTimeOffset.UtcNow, []) with { Clock = new() { [b.Node] = i } }).ToArray();
             b.Lies = (action, reply) => action != "Read" || reply.Frame is not { } frame ? reply : reply with
                 { Digest = null, Frame = frame with { Points = many, Revisions = new(frame.Revisions!) { [b.Node] = many.Length } } };
             var time = Stopwatch.StartNew();
             await a.Poll();
-            check(time.Elapsed < TimeSpan.FromSeconds(2) && a.Account.Offline.Length == 1, $"the copies of a title are counted under all its identifiers: {time.ElapsedMilliseconds} ms");
-            check(!SyncFrame.Valid(new([b.Node], many[..17], [], new() { [b.Node] = many.Length })) && SyncFrame.Valid(new([b.Node], many[..16], [], new() { [b.Node] = many.Length })),
-                "also in a message of the first merge");
+            check(time.Elapsed < TimeSpan.FromSeconds(4) && a.Account.Applied.Values.Single().Position == many.Length, $"only the last events of a title are compared: {time.ElapsedMilliseconds} ms");
+            time.Restart();
+            await c.Poll();
+            check(time.Elapsed < TimeSpan.FromSeconds(4), $"also in the answer to another server: {time.ElapsedMilliseconds} ms");
+        }
+
+        // Different films that carry one identifier by mistake, as the one of their collection.
+        foreach (var late in new[] { false, true })
+        {
+            const int films = 40;
+            using var net = new Network(films, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            foreach (var site in net.Sites.Values)
+                for (var i = 1; i <= films; i++) site.Number(i, "Imdb", "tt0000500");
+            for (var i = 1; i <= films && !late; i++) a.Play(i, -1);
+            await net.Link(a, b);
+            for (var i = 1; i <= films && late; i++) a.Play(i, -1);
+            await net.Poll(3);
+            var seen = Enumerable.Range(1, films).Count(i => b.Show(i) == "B=seen");
+            check(seen == films && b.Account.Offline.Length == 0, $"films that share a wrong identifier, played after linking {late}: {seen} {string.Join(" ", b.Account.Offline)}");
         }
     }
 
@@ -379,20 +568,25 @@ internal static class EdgeChecks
             check(one.Asked.Count(x => x == "B/Read") == (what == "read now" ? 2 : 1), $"questions with a plain Jellyfin that is {what}: {string.Join(" ", one.Asked)}");
         }
 
-        const int parts = 13, all = parts * SyncLibrary.WritesAtOnce + 1;
-        using var net = new Network(all, "A", "B");
-        var (a, b) = (net.Sites["A"], net.Sites["B"]);
-        await net.Link(a, b);
-        for (var film = 2; film <= all; film++) a.Play(film, -1);
-        var written = 0;
-        b.Writing = () =>
+        foreach (var known in new[] { false, true })
         {
-            if (++written % SyncLibrary.WritesAtOnce != SyncLibrary.WritesAtOnce / 2) return;
-            var minute = written / SyncLibrary.WritesAtOnce + 1;
-            Task.Run(() => b.Play(1, minute));
-            Thread.Sleep(30);
-        };
-        await b.Poll();
-        check(written == all - 1 && b.Account.Applied.Count == all - 1 && b.Account.Pending.Length == 0, $"a long merge ends although somebody is playing: {written}");
+            const int parts = 25, all = parts * SyncLibrary.WritesAtOnce + 1;
+            using var net = new Network(all, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b);
+            for (var film = 2; film <= all && known; film++) a.Play(film, 10);
+            if (known) await net.Poll();
+            for (var film = 2; film <= all; film++) a.Play(film, -1);
+            var written = 0;
+            b.Writing = () =>
+            {
+                if (++written % SyncLibrary.WritesAtOnce != SyncLibrary.WritesAtOnce / 2) return;
+                var minute = written / SyncLibrary.WritesAtOnce + 1;
+                Task.Run(() => b.Play(1, minute));
+                Thread.Sleep(30);
+            };
+            await b.Poll();
+            check(written == all - 1 && b.Account.Applied.Count == all - 1 && b.Account.Pending.Length == 0, $"a long merge ends although somebody is playing, known titles {known}: {written}");
+        }
     }
 }

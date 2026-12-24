@@ -157,6 +157,9 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
         var from = undo ? row.After : row.Before;
         var to = undo ? row.Before : row.After;
         var snapshot = Snapshot(current);
+        // Only another version changes, so the marks of this one stay the same. It must not have been played since then.
+        if (row.Shown() != row.Before && (snapshot.Played, snapshot.Position, snapshot.LastPlayed) != (row.Before.Played, row.Before.Position, row.Before.LastPlayed))
+            return false;
         var next = snapshot.Transition(from, to);
         // After a restart a write-ahead entry may not have reached Jellyfin, or may already be undone.
         if (next == null) return recovering && snapshot.Transition(to, from) != null;
