@@ -84,21 +84,24 @@ internal sealed class SyncStore
             .Select(e => e.Key).ToArray();
     }
 
-    internal void RecordImport(Guid owner, Guid item, Taste state)
+    // Writes an import in Jellyfin. Its events are ignored, see "Applying", and then the account learns the result.
+    internal bool Import(Guid owner, Func<bool> write, Action<SyncAccount>? record)
     {
         lock (Gate(owner))
         {
-            if (!_accounts.ContainsKey(owner)) return;
+            if (!write()) return false;
+            if (record == null || !_accounts.ContainsKey(owner)) return true;
             try
             {
                 Record(owner, a =>
                 {
-                    a.Import(item, state.Played ? -1 : state.Position);
+                    record(a);
                     return true;
                 });
             }
             // The title already changed in Jellyfin. If this file is in use, the next flush saves it.
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return true;
         }
     }
 

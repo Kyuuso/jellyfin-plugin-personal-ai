@@ -1847,7 +1847,7 @@ internal static class SyncChecks
         store.Update(importer, a => ++a.Revision);
         var reopened = new SyncStore(Directory.GetParent(folder)!.FullName);
         var busy = Directory.CreateDirectory(Path.Combine(folder, importer.ToString("N") + ".json.tmp"));
-        reopened.RecordImport(importer, title, new(null, false, true, 1, 0, null));
+        reopened.Import(importer, () => true, a => a.Import(title, -1));
         busy.Delete();
         reopened.Flush();
         check(new SyncStore(Directory.GetParent(folder)!.FullName).Read(importer, a => a.Imported.GetValueOrDefault(title)) == -1,

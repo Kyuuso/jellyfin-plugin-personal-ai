@@ -510,7 +510,8 @@ internal sealed record SyncAccount
     {
         // The state is from before the known event, so this edit changed something else, such as its rating. An import that
         // leaves the file empty, or starting it and stopping at once, says nothing about what was played in the other one.
-        if ((change == LocalChange.Edit || (state.Value == 0 && change != LocalChange.Mark)) && IsBehind(item, media, state, file ?? item)) return false;
+        if ((change == LocalChange.Edit || (state.Value == 0 && change != LocalChange.Mark)) && IsBehind(item, media, state, file ?? item))
+            return state.Value == 0 && Clean(item);
         var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
         var known = settled || Known(item) != null;
         // Nothing is known about a title played long ago, so this edit changed something else, such as its rating.
@@ -546,7 +547,7 @@ internal sealed record SyncAccount
         // the connection is not activity. Merging history does include it, but as history it never reaches external services.
         var settled = Imported.TryGetValue(item, out var value) || Baseline.TryGetValue(item, out value);
         if (!seed && settled && value == state.Value) return false;
-        var changed = Imported.Remove(item) | Baseline.Remove(item);
+        var changed = Clean(item);
         // Playing a watched title again keeps its mark, unless it had already lost it that way.
         var replay = previous?.Played == true && !state.Played && !clear && !(settled && value != -1);
         // The title had left the known state without this account, so coming back to it is new.
@@ -565,6 +566,17 @@ internal sealed record SyncAccount
             Options = ProgressPoint.Heads([.. c.Options.Where(o => o.Media.Compatible(media)), Local[item]]) })
             .Where(c => c.Item != item || ProgressPoint.Agreed(c.Options) == null)];
         return true;
+    }
+
+    // What an import had left in the title is not there any more.
+    private bool Clean(Guid item) => Imported.Remove(item) | Baseline.Remove(item);
+
+    // The same for an import of this plugin, or for undoing one, which can leave this file behind the known event again.
+    internal void Import(Guid item, MediaKey? media, LocalPlayback state, Guid? undone)
+    {
+        if (undone is { } file && IsBehind(item, media, state, file)) Clean(item);
+        else Import(item, state.Value);
+        if (media != null && Known(item) == null && Has(item)) Titles[item] = media;
     }
 
     // An import changes the title without being activity of this account.
@@ -634,7 +646,7 @@ internal sealed record SyncAccount
 
     // An empty title without known events has left behind its state from before the link or from an import.
     internal bool Forget(Guid item) => !Applied.ContainsKey(item) && !Local.ContainsKey(item)
-        && (Baseline.Remove(item) | Imported.Remove(item));
+        && Clean(item);
     // Playback stopped at the start empties a title without clearing its known progress.
     internal bool Restart(Guid item)
     {

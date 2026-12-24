@@ -461,7 +461,7 @@ async Task Watched()
     Check(b.Show(1) == "B=0" && b.Show(3) == "B=20", $"and it does not bring back a mark that the other has removed: {b.Show(1)} {b.Show(3)}");
     Check(a.Account.Conflicts.Count == 0 && b.Account.Conflicts.Count == 0, "and nobody has to choose");
     a.Play(4, 40);
-    a.Store.RecordImport(a.User.Id, a.Films[3].Id, new(null, false, true, 1, 0, null));
+    a.Store.Import(a.User.Id, () => true, x => x.Import(a.Films[3].Id, -1));
     a.Delete(4);
     await net.Poll();
     Check(b.Show(4) == "B=0", "nor is it shared when an import changed the title afterwards");

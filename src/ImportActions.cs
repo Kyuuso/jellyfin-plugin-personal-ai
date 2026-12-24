@@ -91,6 +91,7 @@ public sealed partial class PersonalAIController
             var undo = action == "Undo";
             var recovering = batch.Status is "Applying" or "Undoing";
             var sync = HttpContext.RequestServices.GetRequiredService<Sync.SyncStore>();
+            var libraries = HttpContext.RequestServices.GetRequiredService<Sync.SyncLibrary>();
             if (action == "Confirm" && (batch.Status != "Pending" ||
                 (batch.ServiceAccount == null && !(batch.OwnerFile && batch.KeyId == Guid.Empty)
                     && !store.List(owner.Id).Any(k => k.Id == batch.KeyId)))) return Conflict();
@@ -119,7 +120,6 @@ public sealed partial class PersonalAIController
             if (action == "Confirm" && batch.ServiceAccount is { } account)
             {
                 var provider = sync.Read(owner.Id, a => a.Providers.SingleOrDefault(p => p.Owner == account));
-                var libraries = HttpContext.RequestServices.GetRequiredService<Sync.SyncLibrary>();
                 if (provider == null || items.Values.Any(i => libraries.Excluded(i, provider.Exclude))) return Conflict();
             }
             if (action == "Preview")
@@ -146,14 +146,17 @@ public sealed partial class PersonalAIController
                     batch = batch with { Status = "Applying", Attempted = index + 1, Rows = rows };
                     imports.Save(owner.Id, batch);
                 }
-                if (!catalog.Transition(row, items[row.Id], undo, true, recovering))
+                bool Write()
+                {
+                    if (!catalog.Transition(row, items[row.Id], undo, true, recovering)) return false;
+                    catalog.WriteVersions(row, undo);
+                    return true;
+                }
+                if (!libraries.Import(owner, items[row.Id], row.Shown().Played != row.After.Played, undo, Write))
                 {
                     if (!undo) imports.Save(owner.Id, batch.FailedAt(index));
                     return Conflict("Data changed during import.");
                 }
-                if (row.Shown().Played != row.After.Played)
-                    sync.RecordImport(owner.Id, row.Id, undo ? row.Shown() : row.After);
-                catalog.WriteVersions(row, undo);
             }
             sync.Flush();
             // What could not be reached stays as an applied import, which can be undone or deleted.

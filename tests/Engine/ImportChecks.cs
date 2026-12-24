@@ -43,7 +43,7 @@ internal static class ImportChecks
         user.AddDefaultPreferences();
         Movie New(string name, string tmdb, Guid? main = null)
         {
-            var film = new Movie { Id = Guid.NewGuid(), Name = name, ProductionYear = 2020, PrimaryVersionId = main };
+            var film = new Movie { Id = Guid.NewGuid(), Name = name, ProductionYear = 2020, PrimaryVersionId = main, RunTimeTicks = TimeSpan.TicksPerHour };
             film.ProviderIds["Tmdb"] = tmdb;
             return film;
         }
@@ -53,14 +53,19 @@ internal static class ImportChecks
         var plain = Enumerable.Range(1, 4).Select(i => New("Film " + i, (100 + i).ToString())).ToArray();
         List<Movie> films = [main, other, .. plain];
         var states = films.ToDictionary(f => f.Id, f => new UserItemData { Key = f.Id.ToString() });
+        Action? saved = null;
         var data = Double.Of<IUserDataManager>(
             ("GetUserDataBatch", a => ((IReadOnlyList<BaseItem>)a[0]!).ToDictionary(i => i.Id, i => states[i.Id])),
             ("GetUserData", a => states[((BaseItem)a[1]!).Id]),
+            // The version that was played last speaks for the title.
+            ("GetResumeUserDataBatch", a => ((IReadOnlyList<BaseItem>)a[0]!).Where(i => i.Id == main.Id && (states[main.Id].Played || states[other.Id].Played)).ToDictionary(i => i.Id,
+                _ => new[] { main, other }.Where(f => states[f.Id].Played).MaxBy(f => states[f.Id].LastPlayedDate) is { } last ? new VersionResumeData(last.Id, states[last.Id]) : null!)),
             ("SaveUserData", a =>
             {
                 var id = ((BaseItem)a[1]!).Id;
                 if (a[2] is UserItemData whole) states[id] = whole;
                 else (states[id].Played, states[id].PlaybackPositionTicks) = (((UpdateUserItemDataDto)a[2]!).Played!.Value, ((UpdateUserItemDataDto)a[2]!).PlaybackPositionTicks!.Value);
+                saved?.Invoke();
                 return null;
             }));
         var library = Double.Of<ILibraryManager>(("GetItemById", a => films.Find(f => f.Id == (Guid)a[0]!)),
@@ -132,6 +137,14 @@ internal static class ImportChecks
         check(Status(Open().Undo(id)) == 204 && Ratings() == "9 - 5 5" && imports.Get(user.Id, id) is { Status: "Applied", Rows.Length: 1 }, "a title that cannot be opened now is left for later");
         plain[0].Hidden = false;
         check(Status(Open().Undo(id)) == 204 && Ratings() == "- - 5 5" && imports.Get(user.Id, id)!.Status == "Undone", "and is undone then");
+
+        // The user plays the second title while the first one is written.
+        id = Propose(By(plain[0], true), By(plain[1], true), By(plain[2], true)).GetProperty("Id").GetGuid();
+        saved = () => states[plain[1].Id].PlaybackPositionTicks = 5;
+        check(Status(Open().Confirm(id)) == 409 && Marks(plain) == "seen new new new", $"an import stops at a title that has just changed: {Marks(plain)}");
+        saved = null;
+        check(Status(Open().Undo(id)) == 204 && Marks(plain) == "new new new new" && states[plain[1].Id].PlaybackPositionTicks == 5, "and what it had written can be undone");
+        states[plain[1].Id].PlaybackPositionTicks = 0;
 
         // The two versions of a film are in different libraries, so the agent sees both.
         var both = Propose(By(other, true), By(main, true), By(plain[0], true));

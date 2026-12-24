@@ -114,9 +114,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (!store.Read(args.UserId, a => a.Recording)) return;
         // An account that cannot exchange now, for example without remote access, shares this when it can again.
         if (LocalOwner(args.UserId) is not { } user || Main(args.Item, user) is not { } item || !item.IsVisibleStandalone(user)) return;
-        // Another file may stand for the title since the last poll.
-        if (args.SaveReason == UserDataSaveReason.PlaybackStart && !store.Read(user.Id, a => a.Has(item.Id))) FollowFiles(user);
         var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
+        // Another file may stand for the title since the last poll, with an old state that would look like all that is known.
+        if ((args.SaveReason == UserDataSaveReason.PlaybackStart || (args.SaveReason == UserDataSaveReason.UpdateUserData && !empty))
+            && !store.Read(user.Id, a => a.Has(item.Id))) FollowFiles(user);
         // A mark on the main version counts, whatever was played later.
         var main = args.Item.Id == item.Id;
         var playback = Playback(args.UserData);
@@ -139,6 +140,15 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             _ => LocalChange.Playback
         }, args.Item.Id);
     }
+
+    // Writes what the user has confirmed or undone in a title, which is not activity. The account learns what the title shows
+    // then, whichever of its versions that was. Without a change in its marks, such as with a rating, there is nothing to learn.
+    internal bool Import(User user, BaseItem file, bool marks, bool undo, Func<bool> write) => store.Import(user.Id, write, !marks ? null : account =>
+    {
+        if (Main(file, user) is not { } item) return;
+        var shown = Shown(user, account, [item], data.GetUserDataBatch([item], user))[item.Id];
+        account.Import(item.Id, Describe(item), Playback(shown.UserData), undo ? shown.VersionId : null);
+    });
 
     private ImportCatalog Catalog(User user) => new(library, data, database, user);
 

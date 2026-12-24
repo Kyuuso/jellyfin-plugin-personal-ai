@@ -10,6 +10,7 @@ internal static class TitleChecks
         await Hidden(check);
         await Standing(check);
         await Replaced(check);
+        await Imported(check);
         await Shown(check);
         await Watched(check);
         await Cuts(check);
@@ -103,6 +104,20 @@ internal static class TitleChecks
                 await net.Poll();
                 check(net.Row(1) == (next < 0 ? "A=seen B=seen" : "A=60 B=60"), $"a replaced file goes on from what B played, online {online}: {net.Row(1)}");
             }
+        // The user rates the new file, or starts it, before the first poll.
+        foreach (var start in new[] { false, true })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 40);
+            await net.Poll();
+            a.Delete(1);
+            a.Again(1);
+            a.Quiet(1, false, 7, DateTime.UtcNow.AddDays(-9));
+            if (start) a.Begin(1); else a.Rate(1, 8);
+            await net.Poll();
+            check(net.Row(1) == "A=40 B=40", $"an old position in the new file is not taken for a new title, start {start}: {net.Row(1)}");
+        }
         // It starts and stops at once in the new file, or in the one that has what others played.
         foreach (var old in new[] { false, true })
         {
@@ -277,6 +292,7 @@ internal static class TitleChecks
             a.Again(1);
             await net.Poll();
             a.Bring(1, DateTime.UtcNow.AddDays(-9), 50);
+            a.Rate(1, 8);
             b.Online = true;
             await net.Poll();
             check(net.Row(1) == "A=50 B=40", "what an import has brought is not replaced by the known event: " + net.Row(1));
@@ -340,6 +356,131 @@ internal static class TitleChecks
             b.Play(1, 50);
             await net.Poll();
             check(a.Asks(1), "what was not recorded is not replaced without asking: " + net.Row(1));
+        }
+    }
+
+    // An import, or its undo, in a title with several files. It is not activity, and what is known is still shared.
+    private static async Task Imported(Action<bool, string> check)
+    {
+        // A server that is linked later gets what is known.
+        async Task Later(Network net, Site a, string expected, string what)
+        {
+            var c = net.Sites["C"];
+            await net.Link(a, c, new(Clears: true), new(Clears: true));
+            await net.Poll();
+            check(c.Show(1) == "C=" + expected, $"a server that is linked later gets what was played, {what}: {c.Show(1)}");
+        }
+        foreach (var how in new[] { "replaced", "deleted", "improved" })
+            foreach (var by in new[] { "A", "B" })
+                foreach (var left in new[] { 0, 7 })
+                    foreach (var import in new[] { "watched", "undone", "rating", "rating undone" })
+                    {
+                        var what = $"{how}, {by} played 70, {left} in the file that is left, {import}";
+                        using var net = new Network(1, "A", "B", "C");
+                        var (a, b) = (net.Sites["A"], net.Sites["B"]);
+                        await net.Link(a, b, new(Clears: true), new(Clears: true));
+                        net.Sites[by].Play(1, 70);
+                        await net.Poll();
+                        var file = how == "replaced" ? 1 : a.Version(1);
+                        if (how == "improved") { a.Join(file, null); a.Join(1, file); await net.Poll(); a.Join(1, null); }
+                        b.Online = false;
+                        if (how == "deleted") a.Lose(1); else a.Delete(1);
+                        if (how == "replaced") a.Again(1);
+                        a.Quiet(file, false, left, left > 0 ? DateTime.UtcNow.AddDays(-9) : null);
+                        await net.Poll();
+                        var undo = import.StartsWith("rating") ? a.Import(file, rating: 8) : a.Import(file, played: true);
+                        if (import.EndsWith("undone")) undo();
+                        check(a.Account.Imported.Count == (import == "watched" ? 1 : 0) && a.Account.Local.Count == (by == "A" ? 1 : 0), "it is no activity, and nothing is left of it, " + what);
+                        b.Online = true;
+                        await net.Poll();
+                        check(b.Show(1) == "B=70" && Files(a, file) == (import == "watched" ? "seen" : by == "B" ? "70" : $"{left}"), $"what others played is written there again, {what}: {Files(a, file)} {b.Show(1)}");
+                        if (import == "watched") continue;
+                        await Later(net, a, "70", what);
+                        b.Play(1, 80);
+                        await net.Poll();
+                        check(Files(a, file) == "80", $"and what they play next too, {what}: {Files(a, file)}");
+                    }
+        // Nobody has played it yet, and its file is replaced after the import.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Import(1, played: true);
+            a.Delete(1);
+            a.Again(1);
+            a.Quiet(1, true, 0, DateTime.UtcNow);
+            await net.Poll();
+            a.Mark(1, false);
+            a.Mark(1, true);
+            await net.Poll();
+            check(a.Account.Imported.Count == 0 && a.Account.Titles.Count == 1 && b.Show(1) == "B=seen", $"what an import had marked is known in the new file: {b.Show(1)}");
+        }
+        // An agent sees the versions of two libraries apart, and marks one of them.
+        foreach (var file in new[] { 1, 2 })
+            foreach (var played in new[] { 1, 2 })
+            {
+                var what = $"import of {file}, played in {played}";
+                using var net = new Network(1, "A", "B", "C");
+                var (a, b) = (net.Sites["A"], net.Sites["B"]);
+                await net.Link(a, b, new(Clears: true), new(Clears: true));
+                a.Version(1, kids: true);
+                a.Play(played, 70);
+                await net.Poll();
+                var undo = a.Import(file, played: true);
+                check(a.Account.Imported.Single() is var (item, state) && item == a.Films[0].Id && state == -1, "an import is about the title, " + what);
+                undo();
+                check(a.Account.Imported.Count == 0, "nothing is left of it, " + what);
+                await Later(net, a, "70", what);
+            }
+        // An import that removes the mark is not undone by what others had watched before.
+        foreach (var by in new[] { "A", "B" })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            net.Sites[by].Play(1, -1);
+            await net.Poll();
+            var next = a.Version(1);
+            a.Join(next, null);
+            a.Join(1, next);
+            await net.Poll();
+            a.Import(next, played: false);
+            await net.Poll();
+            check(Files(a, next) == "0" && b.Show(1) == "B=seen", $"an import that removes the mark counts only here, {by} had watched it: {Files(a, next)} {b.Show(1)}");
+        }
+        // Another plugin marks the file that has taken the place of the one that was played, and then takes it back.
+        foreach (var by in new[] { "A", "B" })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            net.Sites[by].Play(1, 40);
+            await net.Poll();
+            b.Online = false;
+            a.Delete(1);
+            a.Again(1);
+            await net.Poll();
+            a.Bring(1, DateTime.UtcNow);
+            a.Clear(1);
+            a.Mark(1, true);
+            b.Online = true;
+            await net.Poll();
+            check(net.Row(1) == "A=seen B=seen", $"the user marks what another plugin had marked before, {by} had played it: {net.Row(1)}");
+        }
+        // It brings a position, and the user starts the title again and stops at once.
+        foreach (var by in new[] { "A", "B" })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            net.Sites[by].Play(1, 40);
+            await net.Poll();
+            b.Online = false;
+            a.Delete(1);
+            a.Again(1);
+            await net.Poll();
+            a.Bring(1, DateTime.UtcNow, 50);
+            a.Play(1, 0);
+            b.Play(1, 80);
+            b.Online = true;
+            await net.Poll();
+            check(net.Row(1) == "A=80 B=80", $"what an import had brought is not there any more, {by} had played it: {net.Row(1)}");
         }
     }
 

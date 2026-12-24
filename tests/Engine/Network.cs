@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -7,17 +8,23 @@ using Jellyfin.Data;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Locking;
+using Jellyfin.Plugin.PersonalAI;
 using Jellyfin.Plugin.PersonalAI.Sync;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Controller.TV;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 // Servers with the real engine, store, library code and encrypted channel, over a Jellyfin that only exists in memory.
@@ -88,6 +95,8 @@ internal sealed class Site
     private readonly List<Tv> _shows = [];
     internal SyncStore Store = null!;
     internal SyncEngine Engine = null!;
+    private IUserDataManager _data = null!;
+    private ILibraryManager _library = null!;
     internal bool Online = true;
     // Films that this server does not have.
     internal readonly HashSet<Guid> Gone = [], Deleted = [];
@@ -103,7 +112,7 @@ internal sealed class Site
     // What this server changes in its answers.
     internal Func<string, SyncReply, SyncReply>? Lies;
 
-    internal sealed class Film(Site site) : Movie { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
+    internal sealed class Movie(Site site) : MediaBrowser.Controller.Entities.Movies.Movie { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
     internal sealed class Chapter(Site site) : Episode { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
     internal sealed class Tv(Site site) : Series { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
 
@@ -180,7 +189,7 @@ internal sealed class Site
         User.AddDefaultPreferences();
         Films = Enumerable.Range(1, films).Select(n =>
         {
-            var film = new Film(this) { Id = Guid.NewGuid(), Name = "Film " + n, RunTimeTicks = Length, Path = $"/media/{n}.mkv" };
+            var film = new Movie(this) { Id = Guid.NewGuid(), Name = "Film " + n, RunTimeTicks = Length, Path = $"/media/{n}.mkv" };
             film.ProviderIds["Tmdb"] = (100 + n).ToString();
             return film;
         }).ToList<Video>();
@@ -211,6 +220,7 @@ internal sealed class Site
             ("GetCollectionFolders", a => new List<Folder> { new() { Id = Kid(((BaseItem)a[0]!).Id) ? KidsLibrary : MainLibrary } }),
             ("GetItemList", a => Query((InternalItemsQuery)a[0]!)),
             ("ConfigureUserAccess", a => { ((InternalItemsQuery)a[0]!).TopParentIds = [Guid.NewGuid()]; return null; }));
+        (_data, _library) = (data, library);
         var catalog = new SyncLibrary(Double.Of<IUserManager>(("GetUserById", _ => User)), library, data, Double.Of<ISessionManager>(("get_Sessions", _ => Watching is not { } now ? []
             : new[] { new SessionInfo(Double.Of<ISessionManager>(), NullLogger.Instance) { UserId = User.Id, NowPlayingItem = new BaseItemDto { Id = now } } })), _database, Store);
         var services = new HttpClient(new Wire(async request =>
@@ -310,6 +320,35 @@ internal sealed class Site
         lock (_states) _states[Films[film - 1].Id] = new() { Key = "quiet", Played = played, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, LastPlayedDate = at };
     }
 
+    // What an agent proposes and the user confirms, through the real controller. Returns how to undo it.
+    internal Action Import(int film, bool? played = null, double? rating = null)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "imports", Guid.NewGuid().ToString("N"))).FullName;
+        var (keys, imports) = (new AccessStore(Path.Combine(folder, "keys.json")), new ImportStore(Path.Combine(folder, "batches")));
+        if (!keys.TryIssue(User.Id, "Agent", new(Library: true, WritePlayed: true, WriteRatings: true), out var key)) throw new InvalidOperationException("No key");
+        IActionResult Call(Func<PersonalAIController, IActionResult> action, bool agent = false)
+        {
+            using var services = new ServiceCollection().AddSingleton(Store).AddSingleton(Engine.Catalog).BuildServiceProvider();
+            using var seerr = new SeerrHub(Path.Combine(folder, "requests"), keys, null, null);
+            var http = new DefaultHttpContext { RequestServices = services };
+            if (agent) http.Request.Headers["X-AI-Key"] = key!.Key;
+            http.User = new(new ClaimsIdentity([new Claim("Jellyfin-UserId", User.Id.ToString("N")), new Claim("Jellyfin-IsApiKey", "False")], "test"));
+            return action(new(keys, imports, Double.Of<IUserManager>(("GetUserById", _ => User)), _library, _data, Double.Of<INetworkManager>(), Double.Of<ITVSeriesManager>(), _database, seerr)
+                { ControllerContext = new() { HttpContext = http } });
+        }
+        void Done(IActionResult result) { if (result is not NoContentResult) throw new InvalidOperationException("Not imported"); }
+        var answer = (ObjectResult)Call(c => c.Propose(new([new("Movie", Films[film - 1].Id.ToString("N"), Played: played, Rating: rating)])), agent: true);
+        var id = JsonSerializer.SerializeToElement(answer.Value).GetProperty("Id").GetGuid();
+        Done(Call(c => c.Confirm(id)));
+        return () => Done(Call(c => c.Undo(id)));
+    }
+
+    // The user opens the title, without any progress yet.
+    internal void Begin(int film) => Save(Films[film - 1].Id, Read(Films[film - 1].Id), UserDataSaveReason.PlaybackStart);
+
+    // Another plugin empties the title.
+    internal void Clear(int film) => Save(Films[film - 1].Id, new() { Key = "import" }, UserDataSaveReason.Import);
+
     // What another plugin saves with the date of its service.
     internal void Bring(int film, DateTime at, int minutes = 0) => Save(Films[film - 1].Id,
         new() { Key = "import", Played = minutes == 0, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, LastPlayedDate = at }, UserDataSaveReason.Import);
@@ -324,7 +363,7 @@ internal sealed class Site
     internal int Version(int film, int minutes = 100, string label = "", bool kids = false)
     {
         var main = Films[film - 1];
-        var file = new Film(this) { Id = Guid.NewGuid(), Name = main.Name, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, Path = $"/media/{film} v{Films.Count}{label}.mkv", PrimaryVersionId = main.Id };
+        var file = new Movie(this) { Id = Guid.NewGuid(), Name = main.Name, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, Path = $"/media/{film} v{Films.Count}{label}.mkv", PrimaryVersionId = main.Id };
         file.ProviderIds["Tmdb"] = main.ProviderIds["Tmdb"];
         if (kids) Kids.Add(file.Id);
         return Add(file);
@@ -384,7 +423,7 @@ internal sealed class Site
     internal void Again(int film)
     {
         var old = Films[film - 1];
-        var next = new Film(this) { Id = Guid.NewGuid(), Name = old.Name, RunTimeTicks = Length, Path = $"/media/again/{film}.mkv" };
+        var next = new Movie(this) { Id = Guid.NewGuid(), Name = old.Name, RunTimeTicks = Length, Path = $"/media/again/{film}.mkv" };
         next.ProviderIds["Tmdb"] = old.ProviderIds["Tmdb"];
         Films[film - 1] = next;
         _database.Add([next]);
