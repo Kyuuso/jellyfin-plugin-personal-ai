@@ -320,7 +320,7 @@ internal sealed class Site
     }
 
     // What an agent proposes and the user confirms, through the real controller. Returns how to undo it.
-    internal Action Import(int film, bool? played = null, double? rating = null)
+    internal Action Import(int film, bool? played = null, double? rating = null, Action? meanwhile = null)
     {
         var folder = Directory.CreateDirectory(Path.Combine(_folder, "imports", Guid.NewGuid().ToString("N"))).FullName;
         var (keys, imports) = (new AccessStore(Path.Combine(folder, "keys.json")), new ImportStore(Path.Combine(folder, "batches")));
@@ -338,12 +338,16 @@ internal sealed class Site
         void Done(IActionResult result) { if (result is not NoContentResult) throw new InvalidOperationException("Not imported"); }
         var answer = (ObjectResult)Call(c => c.Propose(new([new(Films[film - 1].GetType().Name, Films[film - 1].Id.ToString("N"), Played: played, Rating: rating)])), agent: true);
         var id = JsonSerializer.SerializeToElement(answer.Value).GetProperty("Id").GetGuid();
+        meanwhile?.Invoke();
         Done(Call(c => c.Confirm(id)));
         return () => Done(Call(c => c.Undo(id)));
     }
 
     // The user opens the title, without any progress yet.
     internal void Begin(int film) => Save(Films[film - 1].Id, Read(Films[film - 1].Id), UserDataSaveReason.PlaybackStart);
+
+    // A program empties this file through the API.
+    internal void Erase(int film) => Save(Films[film - 1].Id, new() { Key = "edit" }, UserDataSaveReason.UpdateUserData);
 
     // Another plugin empties the title.
     internal void Clear(int film) => Save(Films[film - 1].Id, new() { Key = "import" }, UserDataSaveReason.Import);

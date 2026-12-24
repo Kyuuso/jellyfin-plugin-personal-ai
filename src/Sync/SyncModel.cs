@@ -657,10 +657,11 @@ internal sealed record SyncAccount
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
-    // What the title shows, which is in this file, is from before the known event. That is so when another file still has older
-    // progress, and when nothing is left in any of them because the one that was played is gone. See HasLost.
+    // What the title shows, which is in this file, is from before the known event, or from before the user chose it. That is so
+    // when another file still has older progress, and when nothing is left in any of them because the one that was played is gone.
+    // See HasLost.
     internal bool IsBehind(Guid item, MediaKey? media, LocalPlayback state, Guid file, Func<Guid, bool>? within = null) => Known(item, media) is { } known
-        && (state.Value == 0 ? HasLost(item, within) : !state.Played && !(state.At >= known.PlayedAt) && Holder(item) != file);
+        && (state.Value == 0 ? HasLost(item, within) : !state.Played && !(state.At >= known.At) && Holder(item) != file);
     // The file that had the known event is not one of the title any more. While it is, which "within" says, somebody emptied it.
     internal bool HasLost(Guid item, Func<Guid, bool>? within = null) => Holder(item) is var holder && holder != item && within?.Invoke(holder) != true;
     // The file that had the state of the known event.

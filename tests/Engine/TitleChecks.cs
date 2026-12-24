@@ -504,6 +504,66 @@ internal static class TitleChecks
                     await net.Poll();
                     check(Files(a, then == "loses the other one" ? last : 1) == "60", $"and what others play then arrives, {what}: {Files(a, 1, version)}");
                 }
+        // The user chose what another server had played before this one, and then starts it again and stops at once.
+        foreach (var here in new[] { true, false })
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            var version = a.Version(1);
+            b.Play(1, 50);
+            a.Play(version, 20);
+            await net.Poll();
+            await (here ? a : b).Choose(1, p => p.Position == TimeSpan.FromMinutes(50).Ticks);
+            await net.Poll();
+            check(net.Row(1) == "A=50 B=50 C=0", $"the choice is applied, here {here}: {net.Row(1)}");
+            a.Begin(1);
+            a.Play(1, 0);
+            a.Rate(version, 8);
+            await net.Poll();
+            check(b.Show(1) == "B=50", $"what was not chosen is older than the choice, here {here}: {b.Show(1)}");
+            await Later(net, a, "50", $"after a choice, here {here}");
+            b.Play(1, 60);
+            await net.Poll();
+            check(net.Row(1) == "A=60 B=60 C=60", $"and nobody asks about it again, here {here}: {net.Row(1)}");
+        }
+        // A program, or another plugin, empties every file of the title.
+        foreach (var plugin in new[] { false, true })
+            foreach (var played in new[] { -1, 50 })
+                foreach (var last in new[] { false, true })
+                {
+                    if (plugin && played != -1) continue;
+                    using var net = new Network(1, "A", "B", "C");
+                    var (a, b) = (net.Sites["A"], net.Sites["B"]);
+                    await net.Link(a, b, new(Clears: true), new(Clears: true));
+                    var version = a.Version(1);
+                    a.Play(1, 20);
+                    await net.Poll();
+                    a.Play(version, played);
+                    await net.Poll();
+                    foreach (var file in last ? new[] { 1, version } : [version, 1])
+                        if (plugin) a.Clear(file);
+                        else a.Erase(file);
+                    await net.Poll();
+                    var what = $"plugin {plugin}, played {played}, the last one last {last}";
+                    check(Files(a, 1) == "0" && b.Show(1) == (!plugin ? "B=0" : "B=seen"), $"the title is empty, {what}: {net.Row(1)}");
+                    await Later(net, a, "0", what);
+                }
+        // The user unmarks the title and plays it while an import that unmarks it waits.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var version = a.Version(1);
+            a.Quiet(version, true, 0, DateTime.UtcNow.AddDays(-3));
+            a.Import(1, played: false, meanwhile: () =>
+            {
+                a.Mark(1, false);
+                a.Play(version, 30);
+            });
+            a.Rate(1, 8);
+            await net.Poll();
+            check(Files(a, 1) == "30" && b.Show(1) == "B=30", $"an import does not remove what was played while it waited: {Files(a, 1)} {b.Show(1)}");
+        }
         // Another version is started and stopped at once, which says nothing about the one that shows the title.
         {
             var (net, a, b) = await Two();
