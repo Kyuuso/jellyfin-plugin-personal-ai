@@ -127,22 +127,30 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var playback = Playback(args.UserData);
         // Like Jellyfin, the version played last counts. Rating another one brings neither its old progress nor an empty one.
         if ((empty ? args.SaveReason != UserDataSaveReason.TogglePlayed : args.SaveReason is UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import && !(main && playback.Played))
-            && Latest(user, [item]).TryGetValue(item.Id, out var last) && last.VersionId != args.Item.Id) return;
+            && Latest(user, [item]).TryGetValue(item.Id, out var last) && last.VersionId != args.Item.Id)
+        {
+            // Without the file that had the known event, the title shows what another one had before.
+            if (empty) Put(account => account.Restart(item.Id, args.Item.Id));
+            return;
+        }
         // The title is still watched while its main version is, so playing another one again says nothing new. The mark may be
         // from before the connection.
         var again = !main && !playback.Played && data.GetUserData(user, item) is { Played: true };
         if (again) playback = playback with { Played = true };
-        if (args.SaveReason == UserDataSaveReason.PlaybackProgress) store.Progress(user.Id, Save);
-        else store.Record(user.Id, Save);
-
-        bool Save(SyncAccount account) => account.Observe(item.Id, Describe(item), playback, again && args.SaveReason != UserDataSaveReason.Import ? LocalChange.Start : args.SaveReason switch
+        Put(account => account.Observe(item.Id, Describe(item), playback, again && args.SaveReason != UserDataSaveReason.Import ? LocalChange.Start : args.SaveReason switch
         {
             UserDataSaveReason.TogglePlayed => LocalChange.Mark,
             UserDataSaveReason.UpdateUserData => LocalChange.Edit,
             UserDataSaveReason.PlaybackStart => LocalChange.Start,
             UserDataSaveReason.Import => LocalChange.Import,
             _ => LocalChange.Playback
-        }, args.Item.Id, Within(item, user));
+        }, args.Item.Id, Within(item, user)));
+
+        void Put(Func<SyncAccount, bool> change)
+        {
+            if (args.SaveReason == UserDataSaveReason.PlaybackProgress) store.Progress(user.Id, change);
+            else store.Record(user.Id, change);
+        }
     }
 
     // Writes what the user has confirmed or undone, which is not activity. The account learns what the titles of the files
@@ -151,8 +159,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     {
         foreach (var item in files.Select(f => Main(f, user)).OfType<BaseItem>().Where(i => i.IsVisibleStandalone(user)).DistinctBy(i => i.Id))
         {
-            var shown = Shown(user, account, [item], data.GetUserDataBatch([item], user))[item.Id].UserData;
-            account.Import(item.Id, Describe(item), Playback(shown), undo, Within(item, user));
+            var shown = Shown(user, account, [item], data.GetUserDataBatch([item], user))[item.Id];
+            account.Import(item.Id, Describe(item), Playback(shown.UserData), undo, shown.VersionId, Within(item, user));
         }
     });
 
@@ -396,6 +404,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     // Call it again once the connection is saved. Until then playback goes on and nothing is recorded.
     internal Guid Prepare(User user, bool includeHistory, SyncAccount? preview = null)
     {
+        // What is shared from now on is what there is in this moment, under the files that there are now.
+        if (preview == null) FollowFiles(user);
         var node = preview?.Node ?? store.Update(user.Id, account => account.Node);
         if (store.Read(user.Id, a => a.Links.Count > 0 && (!includeHistory || (a.Baseline.Count == 0 && a.Imported.Count == 0)))) return node;
         var known = preview ?? store.Read(user.Id, a => a);
@@ -416,7 +426,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var titles = history.Values.Concat(known.Recorded().Where(id => !history.ContainsKey(id)).Select(library.GetItemById).OfType<BaseItem>()).ToArray();
         var values = Shown(user, known, titles, data.GetUserDataBatch(titles, user));
         // A title that is behind what is known has nothing to say about it.
-        var rows = titles.Where(i => values.ContainsKey(i.Id) && !known.IsBehind(i.Id, Describe(i), Playback(values[i.Id].UserData), Within(i, user)))
+        var rows = titles.Where(i => values.ContainsKey(i.Id) && !known.IsBehind(i.Id, Describe(i), Playback(values[i.Id].UserData), values[i.Id].VersionId, Within(i, user)))
             .Select(i => (i.Id, history.ContainsKey(i.Id) ? Describe(i) : null, Playback(values[i.Id].UserData), values[i.Id].VersionId)).ToArray();
         Guid Fill(SyncAccount account)
         {
@@ -581,12 +591,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var state = states[id].UserData;
             // Starting it again and stopping at once empties the title, but is not progress of its own. Neither is what is left
             // from before the known event, in another of its versions or in the one that has taken its place.
-            var behind = account.IsBehind(id, Describe(items[id]), Playback(state), Within(items[id], user));
+            var behind = account.IsBehind(id, Describe(items[id]), Playback(state), states[id].VersionId, Within(items[id], user));
             var older = behind || (current != null && !state.Played && versions.ContainsKey(id) && state.LastPlayedDate < current.PlayedAt.UtcDateTime);
-            var restarted = account.IsRestarted(id) ? state is { Played: false, PlaybackPositionTicks: 0 }
+            var restarted = account.IsRestarted(id) ? behind || state is { Played: false, PlaybackPositionTicks: 0 }
                 : older && account.Expected(id) == current!.Value;
             // The file that has taken its place still needs what others had played.
-            var again = behind && restarted && account.Applied.ContainsKey(id) && !account.IsRestarted(id) && !Playing(user.Id, id);
+            var again = behind && restarted && account.Applied.ContainsKey(id) && account.HasLost(id, Within(items[id], user)) && !account.IsRestarted(id) && !Playing(user.Id, id);
             if (head != null && head.Id == current?.Id && (!again || Same(head, state)))
             {
                 known.Add((id, covered));

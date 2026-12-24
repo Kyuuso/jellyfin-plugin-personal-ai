@@ -141,8 +141,9 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
         return (results, rows.ToArray());
     }
 
-    internal ImportRow WithVersions(ImportRow row, BaseItem item) => row.Shown().Played == row.After.Played ? row
-        : row with { Versions = Versions.Others(data, item, user, row.After.Played) };
+    // Without a change in the mark, nothing changes in the others either.
+    internal ImportRow WithVersions(ImportRow row, BaseItem item) =>
+        row with { Versions = row.Shown().Played == row.After.Played ? null : Versions.Others(data, item, user, row.After.Played) };
 
     internal void WriteVersions(ImportRow row, bool undo)
     {

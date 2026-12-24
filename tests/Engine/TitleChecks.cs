@@ -465,6 +465,90 @@ internal static class TitleChecks
                         await net.Poll();
                         check(a.Trakt.Skip(views).Count(t => t.Contains("/sync/history")) == 1, $"watching it again is a new view, {what}: {string.Join(" ", a.Trakt.Skip(views))}");
                     }
+        // The file that was played last is emptied, so the older progress of another one shows again.
+        foreach (var (main, by) in new[] { (false, "A"), (true, "A"), (true, "B") })
+            foreach (var how in new[] { "stopped at once", "another plugin" })
+                foreach (var then in new[] { "rates", "loses the other one", "links C", "links B again", "imports and undoes" })
+                {
+                    // What others had played is forgotten with the last link.
+                    if (by == "B" && then == "links B again") continue;
+                    var what = $"main {main}, {by} had played it, {how}, {then}";
+                    using var net = new Network(2, "A", "B", "C");
+                    var (a, b) = (net.Sites["A"], net.Sites["B"]);
+                    await net.Link(a, b, new(Clears: true), new(Clears: true));
+                    a.Connect(false);
+                    a.Import(2, played: true);
+                    var version = a.Version(1);
+                    var (last, first) = main ? (1, version) : (version, 1);
+                    a.Play(first, 20);
+                    await net.Poll();
+                    net.Sites[by].Play(last, 50);
+                    await net.Poll();
+                    if (how == "another plugin") a.Clear(last);
+                    else { a.Begin(last); a.Play(last, 0); }
+                    await net.Poll();
+                    check(Files(a, 1) == "20", $"and it is not written again, {what}: {Files(a, 1)}");
+                    var sent = a.Trakt.Count;
+                    if (then == "rates") a.Rate(first, 8);
+                    if (then == "loses the other one") { a.Delete(first); a.Rate(last, 8); }
+                    if (then == "links C") await Later(net, a, "50", what);
+                    if (then == "links B again")
+                    {
+                        await a.Engine.Disconnect(a.User.Id, a.Account.Links.Single().Id, default);
+                        await net.Link(a, b, new(Clears: true), new(Clears: true));
+                    }
+                    if (then == "imports and undoes") a.Import(1, played: true)();
+                    await net.Poll();
+                    check(b.Show(1) == "B=50" && a.Trakt.Count == sent && a.Account.Conflicts.Count == 0, $"older progress is nothing new, {what}: {Files(a, 1)} {b.Show(1)} {string.Join(" ", a.Trakt.Skip(sent))}");
+                    b.Play(1, 60);
+                    await net.Poll();
+                    check(Files(a, then == "loses the other one" ? last : 1) == "60", $"and what others play then arrives, {what}: {Files(a, 1, version)}");
+                }
+        // Another version is started and stopped at once, which says nothing about the one that shows the title.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var version = a.Version(1);
+            a.Play(version, 20);
+            await net.Poll();
+            b.Play(1, 50);
+            await net.Poll();
+            a.Begin(version);
+            a.Play(version, 0);
+            check(a.Account.Restarted.Count == 0 && Files(a, 1) == "50", $"a version that was not the last one is emptied: {a.Account.Restarted.Count} {Files(a, 1)}");
+            a.Lose(1);
+            await net.Poll();
+            check(Files(a, version) == "50", $"and it takes what others had played when it is the only one: {Files(a, version)}");
+        }
+        // Another server is linked before the next poll after a better file was added.
+        foreach (var by in new[] { "A", "B" })
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            net.Sites[by].Play(1, 62);
+            await net.Poll();
+            var better = a.Version(1);
+            a.Join(better, null);
+            a.Join(1, better);
+            await Later(net, a, "62", $"when a better file was added just before, {by} had played it");
+        }
+        // The title is not watched, so an import that says so changes nothing.
+        foreach (var inside in new[] { false, true })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var version = a.Version(1);
+            var file = inside ? version : 1;
+            a.Play(file, 50);
+            await net.Poll();
+            var undo = a.Import(1, played: false);
+            a.Rate(1, 8);
+            await net.Poll();
+            check(Files(a, file) == "50" && b.Show(1) == "B=50", $"an import without changes leaves the progress, in a version {inside}: {Files(a, file)} {b.Show(1)}");
+            undo();
+            check(Files(a, file) == "50", $"nor does undoing it change anything, in a version {inside}: {Files(a, file)}");
+        }
         // The import is of another cut, which is in another library, and Jellyfin marks both.
         foreach (var played in new[] { true, false })
         {

@@ -510,7 +510,7 @@ internal sealed record SyncAccount
     {
         // The state is from before the known event, so this edit changed something else, such as its rating. An import that
         // leaves the file empty, or starting it and stopping at once, says nothing about what was played in the other one.
-        if ((change == LocalChange.Edit || (state.Value == 0 && change != LocalChange.Mark)) && IsBehind(item, media, state, within))
+        if ((change == LocalChange.Edit || (state.Value == 0 && change != LocalChange.Mark)) && IsBehind(item, media, state, file ?? item, within))
             return state.Value == 0 && Expected(item) != 0 && Clean(item);
         var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
         var known = settled || Known(item) != null;
@@ -572,9 +572,9 @@ internal sealed record SyncAccount
     private bool Clean(Guid item) => Imported.Remove(item) | Baseline.Remove(item);
 
     // The same for an import of this plugin, or for undoing one, which can leave this file behind the known event again.
-    internal void Import(Guid item, MediaKey? media, LocalPlayback state, bool undone, Func<Guid, bool>? within = null)
+    internal void Import(Guid item, MediaKey? media, LocalPlayback state, bool undone, Guid file, Func<Guid, bool>? within = null)
     {
-        if (undone && IsBehind(item, media, state, within)) Clean(item);
+        if (undone && IsBehind(item, media, state, file, within)) Clean(item);
         else Import(item, state.Value);
         if (media != null && Known(item) == null && Has(item)) Titles[item] = media;
     }
@@ -646,20 +646,23 @@ internal sealed record SyncAccount
     // An empty title without known events has left behind its state from before the link or from an import.
     internal bool Forget(Guid item) => !Applied.ContainsKey(item) && !Local.ContainsKey(item)
         && Clean(item);
-    // Playback stopped at the start empties a title without clearing its known progress.
-    internal bool Restart(Guid item)
+    // Playback stopped at the start empties a title without clearing its known progress. With a file, only if the title had that
+    // progress in it.
+    internal bool Restart(Guid item, Guid? file = null)
     {
-        if (Known(item)?.Id is not { } known || IsRestarted(item)) return false;
-        Restarted[item] = known;
+        if (Known(item) is not { } known || IsRestarted(item) || (file != null && (file != Holder(item) || Expected(item) != known.Value))) return false;
+        Restarted[item] = known.Id;
         return true;
     }
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
-    // The known event was in a file that is not one of the title any more, and what there is now is empty or from before. While
-    // it is one of them, which "within" says, somebody has changed it.
-    internal bool IsBehind(Guid item, MediaKey? media, LocalPlayback state, Func<Guid, bool>? within = null) => Known(item, media) is { } known
-        && Holder(item) is var holder && holder != item && (state.Value == 0 || (!state.Played && !(state.At >= known.PlayedAt))) && within?.Invoke(holder) != true;
+    // What the title shows, which is in this file, is from before the known event. That is so when another file still has older
+    // progress, and when nothing is left in any of them because the one that was played is gone. See HasLost.
+    internal bool IsBehind(Guid item, MediaKey? media, LocalPlayback state, Guid file, Func<Guid, bool>? within = null) => Known(item, media) is { } known
+        && (state.Value == 0 ? HasLost(item, within) : !state.Played && !(state.At >= known.PlayedAt) && Holder(item) != file);
+    // The file that had the known event is not one of the title any more. While it is, which "within" says, somebody emptied it.
+    internal bool HasLost(Guid item, Func<Guid, bool>? within = null) => Holder(item) is var holder && holder != item && within?.Invoke(holder) != true;
     // The file that had the state of the known event.
     private Guid Holder(Guid item) => Files.TryGetValue(item, out var played) && played.Event == Known(item)?.Id ? played.File : item;
     private void Hold(Guid item, Guid file)
