@@ -4,7 +4,7 @@ The 2.0 branch adds [availability checks before Seerr requests](docs/SEERR.md#an
 
 The [development build](docs/LOCAL-SYNC.md) uses **Jellyfin Personal Sync & AI** in the profile. The public 1.5.0.0 release and its setup instructions below still use **Personal AI** and **Integraciones de IA**. The `/AI` routes and data directory are unchanged.
 
-The local build includes per-link permissions, optional Trakt and AniList connections, and Letterboxd CSV files. Provider tests use simulated responses. See the [lab setup and limitations](docs/LOCAL-SYNC.md) before testing.
+The local build links Jellyfin accounts, with permissions for each direction and library. It also includes Quick Connect for servers without the plugin, optional Trakt, AniList and MyAnimeList connections, and Letterboxd CSV files. Provider tests use simulated responses. See the [lab setup and limitations](docs/LOCAL-SYNC.md) before testing.
 
 [Español](README.md) · [Releases](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases)
 
@@ -22,7 +22,7 @@ A yearly summary of what each user watches and listens to, with screens that can
 - **Where:** in `DataPath/personal-ai/wrapped/<user id>/<year>.jsonl`, with the preferences in `settings.json`. Nothing leaves the server.
 - **When it can be seen:** each year appears once it has ended.
 - **Ranking:** video hours of those who have it on, without names. It needs at least three people. In a small group, someone could still guess whose they are.
-- **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox stops recording and hides the Wrapped, also from the administrator, until it is checked again. What was saved is kept. Deleting a Jellyfin account erases its data too.
+- **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox stops recording and hides the Wrapped, also from the administrator, until it is checked again. What was saved is kept. Deleting a Jellyfin account erases its data too. If the plugin was not running then, it does so once the account has been missing from Jellyfin for 30 days.
 
 To import an older history, the administrator can leave `DataPath/personal-ai/wrapped/import.jsonl`, with one JSON line for each playback:
 
@@ -70,13 +70,13 @@ Existing keys stay read-only. For imports, create a new key with **Catálogo** a
 {"Source":"MovieLens","Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"},"Rating":9,"Favorite":true}]}
 ```
 
-Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or the item's own `ProviderIds`. All supplied IDs must agree. Convert source-specific IDs to recognized provider IDs first. Use episode IDs for episodes. The agent receives a proposal ID if any rows matched, counts and zero-based results. Unmatched, ambiguous and duplicate items are skipped. The response never reveals previous preferences.
+Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or the item's own `ProviderIds`. All supplied IDs must agree. Convert source-specific IDs to recognized provider IDs first. Use episode IDs for episodes. The agent receives a proposal ID if any rows matched, counts and zero-based results. Unmatched, ambiguous and duplicate items are skipped. Two versions of a film in different libraries count as one when marking it watched or unwatched: the main one is used and the other is a duplicate. The response never reveals previous preferences.
 
 - `WriteRatings` accepts one of `Rating` (0–10), `Likes` (true maps to 10, false to 1) or `ClearRating: true`.
 - `WriteFavorites` accepts `Favorite` (boolean).
 - `WritePlayed` accepts `Played` on movies and individual episodes. Changing watched status resets the resume point. Marking watched ensures at least one play without inventing a date. Marking unwatched clears the date and play count.
 
-Omitted fields are preserved. In **Perfil → Integraciones de IA → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the operation (409). Writes are per item. Interrupted batches can be undone from the same panel.
+Omitted fields are preserved. In **Perfil → Integraciones de IA → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the confirmation (409). Undoing leaves alone the titles that were deleted or changed since then, and undoes the rest. Writes are per item. Interrupted batches can be undone from the same panel.
 
 Requests are limited to 256 KiB. Invalid rows (400) and missing permissions (403) reject the request. Up to ten open batches are allowed per account (429). Pending batches expire after seven days or on key revocation. Protect `DataPath/personal-ai/imports` and backups. The journal stores titles and changes for up to 30 completed batches ordered by review date.
 
