@@ -42,8 +42,8 @@ internal static class EdgeChecks
         {
             var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
             await net.Link(a, b, new(Services: 7), new(Services: 7));
-            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
             a.Kids.Add(a.Films[0].Id);
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
             a.SameNumber(3, 1);
             a.Connect(true, Site.KidsLibrary);
             await net.Poll();
@@ -65,8 +65,8 @@ internal static class EdgeChecks
             using var net = new Network(3, "A", "B", "C");
             var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
             await net.Link(a, b);
-            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
             a.Kids.Add(a.Films[0].Id);
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
             b.Online = false;
             a.Play(1, 60);
             if (renamed) a.Films[0].ProviderIds["Tmdb"] = "999";
@@ -85,8 +85,8 @@ internal static class EdgeChecks
         {
             var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
             await net.Link(a, b);
-            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
             a.Kids.Add(a.Films[0].Id);
+            await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
             b.Play(1, 30);
             await net.Poll();
             check(net.Row(1) == "A=30 B=30 C=0", $"it is excluded: {net.Row(1)}");

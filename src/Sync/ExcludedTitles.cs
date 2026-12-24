@@ -7,8 +7,9 @@ namespace Jellyfin.Plugin.PersonalAI.Sync;
 internal sealed class ExcludedTitles
 {
     internal sealed record Entry(Guid[] Libraries, MediaKey Media);
-    // Everything that was saved before this date has been read, in these libraries. Each one has the accounts that exclude it.
-    internal sealed record Saved(DateTime Until, Dictionary<Guid, Guid[]> Libraries, Dictionary<Guid, Entry> Titles)
+    // Everything that was saved before this date has been read, in these libraries and folders. Each library has the accounts
+    // that exclude it.
+    internal sealed record Saved(DateTime Until, Dictionary<Guid, Guid[]> Libraries, Dictionary<Guid, Entry> Titles, Dictionary<Guid, string[]>? Folders = null)
     {
         private ILookup<string, Guid>? _keys;
         internal ILookup<string, Guid> Keys => _keys ??= Titles.SelectMany(t => t.Value.Media.AllKeys().Select(k => (k, t.Key))).ToLookup(e => e.k, e => e.Key);
@@ -36,10 +37,11 @@ internal sealed class ExcludedTitles
     internal bool Knows(Guid owner, Guid[] excluded) => _saved.Libraries is var known && excluded.All(l => known.TryGetValue(l, out var owners) && owners.Contains(owner));
 
     // "excluded" has the accounts that exclude each library. "read" gives the titles of one of them, or those of any that were
-    // saved since a date. "before" gives the titles that an account knew and were already deleted when it excluded a library,
-    // since nobody can tell in which one they were.
+    // saved since a date, if there is one. "place" gives the folders of a library, since Jellyfin does not save the titles
+    // again when an administrator passes their folder to another one. "before" gives the titles that an account knew and were
+    // already deleted when it excluded a library, since nobody can tell in which one they were.
     internal void Update(Dictionary<Guid, Guid[]> excluded, Func<Guid?, DateTime, IEnumerable<(Guid Item, Guid[] Libraries, MediaKey Media)>> read,
-        Func<Guid, IEnumerable<(Guid Item, MediaKey Media)>> before)
+        Func<Guid, IEnumerable<(Guid Item, MediaKey Media)>> before, Func<Guid, string[]> place)
     {
         lock (_lock)
         {
@@ -50,6 +52,9 @@ internal sealed class ExcludedTitles
                 .Where(t => t.Value.Libraries.Length > 0).ToDictionary(t => t.Key, t => t.Value);
             var changed = excluded.Count != saved.Libraries.Count
                 || excluded.Any(e => !saved.Libraries.TryGetValue(e.Key, out var owners) || !owners.ToHashSet().SetEquals(e.Value));
+            var folders = excluded.Keys.ToDictionary(l => l, place);
+            string[] Old(Guid library) => saved.Folders?.GetValueOrDefault(library) ?? [];
+            changed |= folders.Any(f => !f.Value.ToHashSet().SetEquals(Old(f.Key)));
             void Add(Guid item, Guid[] libraries, MediaKey media)
             {
                 var old = titles.GetValueOrDefault(item);
@@ -64,10 +69,11 @@ internal sealed class ExcludedTitles
             foreach (var library in excluded.Keys.Where(l => !saved.Libraries.ContainsKey(l)))
                 foreach (var (item, libraries, media) in read(library, default)) Add(item, libraries, media);
             // Some minutes more, in case the clock was moved.
-            if (excluded.Keys.Any(saved.Libraries.ContainsKey))
-                foreach (var (item, libraries, media) in read(null, (saved.Until < start ? saved.Until : start).AddMinutes(-5))) Add(item, libraries, media);
+            var known = excluded.Keys.Where(saved.Libraries.ContainsKey).ToArray();
+            DateTime Since() => known.Any(l => folders[l].Except(Old(l)).Any()) ? default : (saved.Until < start ? saved.Until : start).AddMinutes(-5);
+            if (known.Length > 0) foreach (var (item, libraries, media) in read(null, Since())) Add(item, libraries, media);
             // The date alone is not worth a write every time. Reading a little more after a restart does no harm.
-            Save(new(start, excluded, titles), changed || start - _written > TimeSpan.FromHours(1));
+            Save(new(start, excluded, titles, folders), changed || start - _written > TimeSpan.FromHours(1));
         }
     }
 

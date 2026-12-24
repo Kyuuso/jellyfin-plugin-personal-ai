@@ -234,7 +234,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
     {
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
-        if (!store.Excluded.Knows(user.Id, excluded)) Remember(user.Id, excluded);
+        Learn(user, excluded);
         var ids = Known(frame.Points.Select(p => p.Media).ToArray());
         // What is played in any version of a title is recorded under the main one, which may be in another library.
         if (ids.Length > 0) using (var db = database.CreateDbContext())
@@ -271,6 +271,13 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return frame.Only(p => !p.Media.Keys().Any(blocked.Contains) && (!p.Media.Keys().Any(gone.Contains) || Has(open, p.Media)));
     }
 
+    // Before an account excludes a library, even with nothing to share yet. What is deleted from any library before this
+    // knows what each one has is taken for one of the excluded ones.
+    internal void Learn(User user, Guid[]? excluded)
+    {
+        if (excluded is { Length: > 0 } && !store.Excluded.Knows(user.Id, excluded)) Remember(user.Id, excluded);
+    }
+
     // Keeps up to date what the excluded libraries have. See ExcludedTitles. The rules of an account may not be saved yet.
     internal void Remember(Guid? user = null, Guid[]? rules = null)
     {
@@ -286,10 +293,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var titles = store.Read(owner, a => a.Titled().ToArray());
             var present = Stored(titles.Select(t => t.Item).ToArray());
             return titles.Where(t => !present.Contains(t.Item));
-        });
+        }, id => store.Libraries.Current.Folders.GetValueOrDefault(id) ?? []);
     }
 
-    // What there is in one of these libraries, or what was saved in any of them since a date.
+    // What there is in one of these libraries, or in all of them, or what was saved in any of them since a date.
     private IEnumerable<(Guid Item, Guid[] Libraries, MediaKey Media)> Contents(Guid[] excluded, Guid? from, DateTime since)
     {
         IReadOnlyList<BaseItem> Read(Action<InternalItemsQuery> only)
@@ -300,9 +307,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             return library.GetItemList(query);
         }
         // A library that does not exist any more only says where its folders are.
-        var items = Read(q => { if (from == null) q.MinDateLastSaved = since; else if (library.GetItemById(from.Value) != null) q.ParentId = from.Value; });
+        var items = Read(q => { if (from == null) q.MinDateLastSaved = since == default ? null : since; else if (library.GetItemById(from.Value) != null) q.ParentId = from.Value; });
         // Jellyfin does not save the episodes again when the identifiers of their series change.
-        if (from == null) items = [.. items, .. items.OfType<Series>().Where(s => Excluded(s, excluded)).SelectMany(s => Read(q => q.AncestorIds = [s.Id]))];
+        if (since != default) items = [.. items, .. items.OfType<Series>().Where(s => Excluded(s, excluded)).SelectMany(s => Read(q => q.AncestorIds = [s.Id]))];
         foreach (var item in items.DistinctBy(i => i.Id))
         {
             Guid[] libraries = [.. excluded.Where(l => Excluded(item, [l]))];

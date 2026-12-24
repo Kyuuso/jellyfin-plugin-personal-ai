@@ -132,6 +132,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     internal void Configure(User user, Guid link, LinkRules rules)
     {
+        catalog.Learn(user, rules.Exclude);
         var asked = store.Read(user.Id, a => a.Links.Find(l => l.Id == link)?.Other is { } other
             ? a.Conflicts.SelectMany(c => c.Options).Where(p => p.Origin == other).ToArray() : []);
         var refused = asked.Select(p => p.Id).Except(In(user, rules, new([], asked, [])).Points.Select(p => p.Id)).ToHashSet();
@@ -386,6 +387,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     internal object Invite(User user, string peer, string mode, LinkRules rules)
     {
         if (store.Peer(peer) == null || mode is not ("Merge" or "Future")) throw new InvalidOperationException("Invalid");
+        catalog.Learn(user, rules.Exclude);
         catalog.Prepare(user, mode == "Merge");
         var result = store.Update(user.Id, account =>
         {
@@ -412,6 +414,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
         var waiting = new SyncDraft(wire.Link, peer, wire.Token, Guid.Empty, mode, "", "",
             claim.Expires.Value < deadline ? claim.Expires.Value : deadline, rules, Awaiting: true);
+        catalog.Learn(user, rules.Exclude);
         store.Update(user.Id, a =>
         {
             if (a.Node != node || a.Drafts.Any(d => d.Peer == peer && d.Prepared != null) || a.Links.Any(l => l.Peer == peer))

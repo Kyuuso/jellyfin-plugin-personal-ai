@@ -47,6 +47,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                     if (request.Mask != 0) engine.Catalog.Prepare(user, false);
                     var revisions = request.Mask != 0 && request.IncludeLinked
                         ? await engine.ProviderBaseline(user, ct) : null;
+                    engine.Catalog.Learn(user, excluded);
                     lock (imports.Gate(id)) hub.Configure(id, provider, request.Session, request.Mask, request.IncludeLinked, request.Minutes, excluded, revisions);
                     if (request.Mask != 0) engine.Catalog.Prepare(user, false);
                     return NoContent();

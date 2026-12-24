@@ -14,6 +14,7 @@ internal static class TitleChecks
         await Services(check);
         await Excluded(check);
         await Moved(check);
+        await Early(check);
         Remembered(check);
         await Chosen(check);
     }
@@ -270,10 +271,11 @@ internal static class TitleChecks
     }
 
     // A shares with B and D, and with C except for what is in one of its libraries.
-    private static async Task<(Network Net, Site A, Site B, Site C, Site D)> Four(int films)
+    private static async Task<(Network Net, Site A, Site B, Site C, Site D)> Four(int films, Action<Site>? first = null)
     {
         var net = new Network(films, "A", "B", "C", "D");
         var (a, b, c, d) = (net.Sites["A"], net.Sites["B"], net.Sites["C"], net.Sites["D"]);
+        first?.Invoke(a);
         await net.Link(a, b);
         await net.Link(a, d);
         await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
@@ -289,11 +291,10 @@ internal static class TitleChecks
             ("999 delete", false), ("999 101 delete", true), ("999 unseen", true), ("main", false), ("main delete", false), ("play some delete", true), ("restart delete", true), ("damaged", true)
         })
         {
-            var (net, a, b, c, d) = await Four(3);
+            var (net, a, b, c, d) = await Four(3, s => { if (!how.StartsWith("main")) s.Kids.Add(s.Films[0].Id); });
             using var _ = net;
             foreach (var s in new[] { a, b }) s.Number(1, "Imdb", "tt0000101");
             foreach (var s in new[] { b, c, d }) s.Number(3, "Tmdb", "999");
-            if (!how.StartsWith("main")) a.Kids.Add(a.Films[0].Id);
             await net.Poll();
             foreach (var step in how.Split(' '))
             {
@@ -320,11 +321,14 @@ internal static class TitleChecks
         // Only B knows both of its identifiers.
         foreach (var deleted in new[] { false, true })
         {
-            var (net, a, b, c, d) = await Four(1);
+            var (net, a, b, c, d) = await Four(1, s =>
+            {
+                s.Kids.Add(s.Films[0].Id);
+                s.Number(1, "Imdb", "tt0000101");
+                s.Number(1, "Tmdb", null);
+            });
             using var _ = net;
-            a.Kids.Add(a.Films[0].Id);
-            foreach (var s in new[] { a, b }) s.Number(1, "Imdb", "tt0000101");
-            a.Number(1, "Tmdb", null);
+            b.Number(1, "Imdb", "tt0000101");
             b.Play(1, 30);
             await net.Poll();
             if (deleted) a.Delete(1);
@@ -372,9 +376,9 @@ internal static class TitleChecks
         {
             using var net = new Network(2, "A", "C", "D");
             var (a, c, d) = (net.Sites["A"], net.Sites["C"], net.Sites["D"]);
+            a.Kids.Add(a.Films[0].Id);
             await net.Link(a, d, new(Exclude: [Site.MainLibrary]));
             if (known) await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
-            a.Kids.Add(a.Films[0].Id);
             await net.Poll();
             foreach (var film in new[] { 1, 2 }) { a.Play(film, -1); a.Delete(film); }
             if (!known) await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
@@ -401,10 +405,10 @@ internal static class TitleChecks
         // Its identifiers can be those of the series, and its number can be corrected.
         foreach (var how in new[] { "", "series", "another delete", "number", "number delete" })
         {
-            var (net, a, b, c, d) = await Four(1);
+            Site.Tv show = null!;
+            var file = 0;
+            var (net, a, b, c, d) = await Four(1, s => file = s.Episode(show = s.Series(("Tvdb", "9")), 3, kids: true));
             using var _ = net;
-            var show = a.Series(("Tvdb", "9"));
-            var file = a.Episode(show, 3, kids: true);
             var (fromC, fromD) = (c.Series(("Tvdb", "9")), d.Series(("Tvdb", "9")));
             var (third, fourth) = (c.Episode(fromC, 3), c.Episode(fromC, 4));
             foreach (var n in new[] { 3, 4 }) d.Episode(fromD, n);
@@ -425,11 +429,24 @@ internal static class TitleChecks
     // An administrator gives the excluded library another name, and with it another ID, after a film was deleted.
     private static async Task Moved(Action<bool, string> check)
     {
-        var (net, a, b, c, d) = await Four(2);
+        VirtualFolderInfo Folder(Guid id, params string[] paths) => new() { ItemId = id.ToString("N"), Locations = paths };
+        // Jellyfin does not save the titles of a folder again when it passes to another library.
+        {
+            var (moved, a1, _, c1, d1) = await Four(2);
+            using var done = moved;
+            a1.Folders = [Folder(Site.KidsLibrary, "/kids"), Folder(Site.MainLibrary, "/media", "/old")];
+            await moved.Poll();
+            a1.Kids.Add(a1.Films[0].Id);
+            a1.Folders = [Folder(Site.KidsLibrary, "/kids", "/old"), Folder(Site.MainLibrary, "/media")];
+            await moved.Poll();
+            a1.Delete(1);
+            foreach (var film in new[] { 1, 2 }) d1.Play(film, 45);
+            await moved.Poll(3);
+            check(c1.Show(1) == "C=0" && c1.Show(2) == "C=45", $"a film deleted after its folder passed to the excluded library: {moved.Row(1)}, {moved.Row(2)}");
+        }
+        var (net, a, b, c, d) = await Four(2, s => s.Kids.Add(s.Films[0].Id));
         using var _ = net;
-        VirtualFolderInfo Folder(Guid id, string path) => new() { ItemId = id.ToString("N"), Locations = [path] };
         a.Folders = [Folder(Site.KidsLibrary, "/kids"), Folder(Site.MainLibrary, "/media")];
-        a.Kids.Add(a.Films[0].Id);
         await net.Poll();
         a.Delete(1);
         await net.Poll();
@@ -443,6 +460,32 @@ internal static class TitleChecks
         check(a.Store.Excluded.Current is { Libraries.Count: 0, Titles.Count: 0 }, "nothing is remembered once nobody excludes the library");
     }
 
+    // C excludes a library, and a film of another one is played and deleted there before the timer reads what each one has.
+    private static async Task Early(Action<bool, string> check)
+    {
+        using (var net = new Network(1, "A", "C"))
+        {
+            await net.Link(net.Sites["A"], net.Sites["C"], new(Exclude: [Site.KidsLibrary]), new(Exclude: [Site.MainLibrary]));
+            bool Knows(string site, Guid library) => net.Sites[site].Store.Excluded.Knows(net.Sites[site].User.Id, [library]);
+            check(Knows("A", Site.KidsLibrary) && Knows("C", Site.MainLibrary) && !Knows("A", Site.MainLibrary), "both sides know what they exclude since they are linked");
+        }
+        foreach (var history in new[] { false, true })
+            foreach (var main in new[] { false, true })
+            {
+                using var net = new Network(2, "A", "C");
+                var (a, c) = (net.Sites["A"], net.Sites["C"]);
+                await net.Link(a, c);
+                await net.Poll();
+                if (history) { c.Play(2, 30); await net.Poll(); }
+                var link = c.Account.Links.Single();
+                c.Engine.Configure(c.User, link.Id, link.Policy with { Exclude = [main ? Site.MainLibrary : Site.KidsLibrary] });
+                c.Play(1, 45);
+                c.Delete(1);
+                await a.Poll();
+                check(a.Show(1) == (main ? "A=0" : "A=45"), $"a film deleted right after excluding {(main ? "its" : "another")} library, with history {history}: {net.Row(1)}");
+            }
+    }
+
     // The list itself, and what is left of an identification.
     private static void Remembered(Action<bool, string> check)
     {
@@ -454,7 +497,7 @@ internal static class TitleChecks
             var file = Path.Combine(folder, "excluded.json");
             var list = new ExcludedTitles(file);
             void Update(Guid? library, params Guid[] items) => list.Update(library is { } id ? new() { [id] = [owner] } : [],
-                (_, _) => items.Select(i => (i, new[] { library!.Value }, film)), _ => []);
+                (_, _) => items.Select(i => (i, new[] { library!.Value }, film)), _ => [], _ => []);
             bool Has(Guid library, params Guid[] items) => list.Find([library], film.Keys(), []).Select(t => t.Item).ToHashSet().SetEquals(items);
             Update(old, first);
             Update(old, second);
