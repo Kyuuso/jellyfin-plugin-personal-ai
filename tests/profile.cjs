@@ -38,7 +38,7 @@ async function run() {
     let remote = false;
     let remoteRules = {Send:0,Receive:0,Relay:false,Forward:false};
     let rules;
-    let options;
+    let options, choices = [];
     let withdrawn;
     let csv;
     window.confirm = message => { prompt = message; return approved; };
@@ -99,7 +99,7 @@ async function run() {
                 Ready:true,IncludeLinked:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}]},
             Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Offline: [], Pending: 0,
             Conflicts: linked && keepLocal ? [{ Item:'movie', Title:'Film', Version:'snapshot',
-                Local:{Played:true,Position:0}, Options:[] }] : [] };
+                Local:{Played:true,Position:0}, Options:choices }] : [] };
         else if (path === 'POST Sync/Resolve') {
             assert.deepEqual(JSON.parse(opts.body), { Item:'movie', Choice:'00000000-0000-0000-0000-000000000000', Version:'snapshot' });
             keepLocal = false;
@@ -644,6 +644,75 @@ async function run() {
     await click('Revocar');
     revokeFail = false;
     assert.ok(!find('Revocar') && /No se pudo completar/.test(panel.querySelector('[role=alert]').textContent), 'the list is read again after a revocation that fails');
+
+    // Answers that take long, or are refused.
+    const answer = window.fetch, late = {}, refused = {};
+    window.fetch = async (url, opts) => {
+        const path = opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', ''), wait = late[path];
+        delete late[path];
+        if (refused[path]) return {ok:false,status:refused[path]};
+        const result = await answer(url, opts);
+        await wait;
+        return result;
+    };
+    const slow = path => { let go; late[path] = new Promise(done => { go = done; }); return async () => { go(); await tick(); }; };
+    const sync = () => panel.querySelector('.sync-panel');
+    const focused = async text => { find(text).focus(); await click(text); return doc.activeElement; };
+    [linked, keepLocal, remote, remoteRules] = [true, true, true, {Send:15,Receive:15}];
+    choices = [{Id:'o1',Position:6e8,At:'1970-01-01T00:00:00+00:00'}, {Id:'o2',Played:true,At:'2024-05-05T12:00:00+00:00'}];
+    let go = slow('GET Requests');
+    await reopen();
+    assert.ok(find('Sincronizar ahora') && find('Actualizar conexiones') && panel.querySelector('.ai-batches article') && panel.querySelector('.ai-year input'),
+        'a part that takes long does not hold back the others');
+    assert.ok(!panel.querySelector('.ai-tickets article'));
+    await go();
+    assert.ok(panel.querySelector('.ai-tickets article'));
+    assert.ok(find('1 min 0 s · sin fecha') && !find('Visto · sin fecha'), 'an option without a date says so');
+
+    // Two reads of the same list.
+    go = slow('GET Sync');
+    find('Actualizar conexiones').click();
+    await tick();
+    linked = false;
+    await click('Sincronizar ahora');
+    assert.ok(!find('Desvincular'));
+    await go();
+    assert.ok(!find('Desvincular'), 'an older answer does not take the place of a newer one');
+    linked = true;
+    for (const [path, reload, area] of [['GET Imports','Actualizar','.ai-batches'], ['GET Requests','Actualizar peticiones','.ai-tickets']]) {
+        go = slow(path);
+        const button = area === '.ai-batches' ? panel.querySelector('.ai-reload') : find(reload);
+        button.click();
+        await tick();
+        button.click();
+        await tick();
+        const drawn = panel.querySelector(area + ' article');
+        await go();
+        assert.ok(drawn && drawn.isConnected, 'nor in ' + area);
+    }
+
+    // What was saved is said, although the other server cannot be asked yet.
+    approved = true;
+    await reopen();
+    refused['POST Sync/Now'] = 429;
+    await click('Guardar permisos de D');
+    delete refused['POST Sync/Now'];
+    assert.match(sync().querySelector('[role=status]').textContent, /^Permisos guardados\. Espera tres segundos/);
+
+    // Whoever uses the keyboard stays in the same place.
+    assert.ok((await focused('Actualizar conexiones')) === find('Actualizar conexiones'), 'the focus goes to the same button of the new list');
+    const editor = await focused('Guardar vínculo');
+    assert.ok(editor.tagName === 'SUMMARY' && editor.textContent === 'Permisos del vínculo' && sync().contains(editor), 'or to what hides it');
+    assert.ok((await focused('Desvincular')) === sync(), 'or to the list, when it is gone');
+    keys = ['one', 'two'].map(id => ({ Id: id, Name: id, Created: new Date().toISOString(), Permissions: { History: true } }));
+    await reopen();
+    go = slow('DELETE Keys/one');
+    find('Revocar').focus();
+    find('Revocar').click();
+    await tick();
+    assert.ok(find('Revocar').disabled, 'a key is revoked once');
+    await go();
+    assert.ok(keys.length === 1 && doc.activeElement === panel.querySelector('.ai-saved'), 'and the focus does not go to another key');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

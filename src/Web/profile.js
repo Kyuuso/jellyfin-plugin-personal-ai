@@ -265,21 +265,46 @@
             parent.append(el);
             return el;
         }
+        // Where the focus goes after pressing a button, since its list may be drawn again meanwhile.
+        function place(el) {
+            const area = el.closest('.sync-panel,.ai-batches,.ai-tickets,.ai-request-feedback,.ai-year') || (list.contains(el) ? list : null);
+            const alike = () => [...(area?.querySelectorAll('button') || [])].filter(other => other.textContent === el.textContent);
+            const before = alike();
+            return () => {
+                if (el.isConnected || !area) return el;
+                const after = alike();
+                // With another number of them, the one in its place can be about something else.
+                let to = after.length === before.length ? after[before.indexOf(el)] : area;
+                for (let up = to; up !== area; up = up.parentElement) if (up.tagName === 'DETAILS' && !up.open) to = up.querySelector('summary');
+                if (to === area) area.tabIndex = -1;
+                return to;
+            };
+        }
         // A button that is off loses the focus, and whoever uses the keyboard would not know where they are.
-        function ready(el) {
+        const lost = () => !document.activeElement || document.activeElement === document.body;
+        function ready(el, back = () => el) {
             el.disabled = false;
-            if (el.isConnected && (!document.activeElement || document.activeElement === document.body)) el.focus({ preventScroll: true });
+            if (lost()) back().focus({ preventScroll: true });
+            // The whole panel can be hidden now.
+            if (lost()) node.querySelector('summary').focus({ preventScroll: true });
+        }
+        // Only the last of several reads of a list is drawn, since the answer of an older one can arrive later.
+        const turns = {};
+        function turn(name) {
+            const mine = turns[name] = (turns[name] || 0) + 1;
+            return () => mine === turns[name];
         }
         function button(parent, text, run, errors = feedback) {
             const el = line(parent, 'button', text);
             el.type = 'button';
             el.onclick = async () => {
+                const back = place(el);
                 el.disabled = true;
                 status.textContent = '';
                 errors.textContent = '';
                 // What it wrote to may have been drawn again meanwhile, and nobody would see it there.
                 try { await run(); } catch (error) { (errors.isConnected ? errors : status).textContent = error.message; }
-                finally { ready(el); }
+                finally { ready(el, back); }
             };
             return el;
         }
@@ -320,13 +345,15 @@
             for (const year of old) view(more, String(year), year);
         }
         // The block is drawn again after a change, and what had the focus is no longer there.
-        const refocus = () => { if (!document.activeElement || document.activeElement === document.body) yearly.querySelector('input')?.focus(); };
+        const refocus = () => { if (lost()) yearly.querySelector('input')?.focus(); };
         async function refreshWrapped() {
+            const fresh = turn('Wrapped');
             const info = await wrapped('GET');
             const admin = t(info,'Administrator');
             // Its own Wrapped does not depend on the lists of the others, which fail when the import file cannot be read.
             const lists = admin ? await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null))) : [[], []];
             const [people, guests] = lists.map(list => list || []);
+            if (!fresh()) return;
             yearly.replaceChildren();
             const on = toggle(yearly, 'Apuntar lo que veo y escucho', t(info,'Enabled'));
             on.disabled = t(info,'RecoveryRequired');
@@ -626,8 +653,10 @@
                         if (!confirm(['¿Aplicar estos permisos a ' + label + '? Las invitaciones pendientes se cancelarán.',
                             counts.length ? 'Cambios previstos con el historial actual' : 'Se pausará el intercambio.',...preview].join('\n'))) return;
                         await post('Settings',{Rules:rules});
-                        if (rules.Send || rules.Receive) await syncPost('Now',{});
-                        await refreshSync();
+                        // They are saved, whether or not it can synchronize at once.
+                        let later = '';
+                        if (rules.Send || rules.Receive) await syncPost('Now',{}).catch(error => { later = 'Permisos guardados. ' + error.message; });
+                        await refreshSync(later);
                     });
                 }
                 control(row,'Desconectar de ' + server,async () => {
@@ -639,7 +668,9 @@
             }
         }
         async function refreshSync(message = '') {
+            const fresh = turn('Sync');
             const info = await request('GET', '', null, 'Sync');
+            if (!fresh()) return;
             syncPanel.replaceChildren();
             if (t(info,'RecoveryRequired')) {
                 syncPanel.hidden = !node.open;
@@ -727,7 +758,8 @@
                 for (const option of t(conflict, 'Options')) {
                     const secs = Math.floor(t(option, 'Position') / 10000000);
                     const at = Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s';
-                    const label = (t(option, 'Cleared') ? 'Quitar de vistos y borrar progreso' : t(option, 'Played') ? 'Visto' : at) + ' · ' + new Date(t(option, 'At')).toLocaleString();
+                    const label = (t(option, 'Cleared') ? 'Quitar de vistos y borrar progreso' : t(option, 'Played') ? 'Visto' : at) + ' · ' +
+                        (Date.parse(t(option, 'At')) > 0 ? new Date(t(option, 'At')).toLocaleString() : 'sin fecha');
                     control(row, label, async () => {
                         if (!confirm('¿Usar esta posición en tus cuentas vinculadas?')) return;
                         await syncPost('Resolve', { Item: t(conflict, 'Item'), Choice: t(option, 'Id'), Version: t(conflict, 'Version') });
@@ -865,8 +897,9 @@
             RateLimited: 'Límite de Seerr alcanzado', SeerrRejected: 'Rechazada por Seerr', Dismissed: 'Archivada',
             Uncertain: 'Envío sin confirmar. Comprueba en Seerr si llegó antes de volver a pedirlo.' };
         async function refreshRequests() {
+            const fresh = turn('Requests');
             const data = await request('GET', '', null, 'Requests');
-            if (!node.isConnected || !node.open || normalized(client.getCurrentUserId()) !== id) return;
+            if (!fresh() || !node.isConnected || !node.open || normalized(client.getCurrentUserId()) !== id) return;
             const enabled = t(data, 'Enabled'), items = t(data, 'Items');
             get('.ai-request-options').hidden = !enabled;
             get('.ai-quota').hidden = !enabled;
@@ -933,7 +966,9 @@
         }
         get('.ai-request-reload').onclick = () => { status.textContent = ''; return refreshRequests().catch(report); };
         async function refreshImports() {
+            const fresh = turn('Imports');
             const batches = await imports('GET');
+            if (!fresh()) return;
             const area = get('.ai-batches');
             area.replaceChildren();
             if (!batches.length) line(area, 'small', 'Sin importaciones.');
@@ -992,8 +1027,14 @@
         }
         get('.ai-reload').onclick = () => { status.textContent = ''; return refreshImports().catch(report); };
         async function refresh() {
-            // The rest does not depend on the keys.
+            // Seerr or another server can take long, and none of these depends on the others.
+            await Promise.all([refreshKeys(), refreshImports().catch(report), refreshRequests().catch(report),
+                refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; }), refreshSync()]);
+        }
+        async function refreshKeys() {
+            const fresh = turn('Keys');
             const entries = await request('GET').catch(error => { report(error); return null; });
+            if (!fresh()) return;
             list.replaceChildren();
             const heading = document.createElement('strong');
             heading.textContent = !entries ? 'No se han podido leer tus claves.' : entries.length ? 'Claves activas (' + entries.length + '/10)' : 'Sin claves activas';
@@ -1006,30 +1047,19 @@
                 const info = document.createElement('small');
                 info.textContent = new Date(t(entry, 'Created')).toLocaleDateString() + ' · ' +
                     Object.keys(labels).filter(k => t(t(entry, 'Permissions'), k)).map(k => labels[k]).join(', ');
-                const revoke = document.createElement('button');
-                revoke.type = 'button';
-                revoke.textContent = 'Revocar';
-                revoke.onclick = async () => {
-                    if (!confirm('¿Revocar el acceso de ' + name.textContent + '?')) return;
-                    try {
-                        await request('DELETE', '/' + t(entry, 'Id'));
-                        // A key that was just made to take the place of this one stays, to be copied.
-                        if (!shown || shown === normalized(t(entry, 'Id'))) clear();
-                        status.textContent = 'Clave revocada.';
-                        await refresh();
-                    } catch (error) {
-                        // It may be gone already, revoked from another tab.
-                        await refresh().catch(() => {});
-                        report(error);
-                    }
-                };
-                row.append(name, info, revoke);
+                row.append(name, info);
                 list.append(row);
+                button(row, 'Revocar', async () => {
+                    if (!confirm('¿Revocar el acceso de ' + name.textContent + '?')) return;
+                    // It may be gone already, revoked from another tab.
+                    try { await request('DELETE', '/' + t(entry, 'Id')); }
+                    catch (error) { await refresh().catch(() => {}); throw error; }
+                    // A key that was just made to take the place of this one stays, to be copied.
+                    if (!shown || shown === normalized(t(entry, 'Id'))) clear();
+                    status.textContent = 'Clave revocada.';
+                    await refresh();
+                }, status);
             }
-            await refreshImports().catch(report);
-            await refreshRequests().catch(report);
-            await refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; });
-            await refreshSync();
         }
         node.ontoggle = () => {
             clear();
