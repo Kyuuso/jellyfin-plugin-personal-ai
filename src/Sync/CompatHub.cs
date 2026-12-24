@@ -448,7 +448,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         foreach (var (id, group) in groups)
         {
             var item = byId[id];
-            var heads = ProgressPoint.Heads(group);
+            var heads = ProgressPoint.Heads(SyncFrame.Latest(group));
             // The user has not decided yet. One of the options may be missing here because of the rules or of a server that does not answer.
             if (account?.Conflicts.Any(u => u.Options.Any(o => o.Media.Compatible(item.Media))) == true) { conflicts++; continue; }
             if (ProgressPoint.Agreed(heads) is not { } p) { conflicts++; continue; }

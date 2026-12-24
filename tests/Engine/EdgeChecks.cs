@@ -512,23 +512,29 @@ internal static class EdgeChecks
             check(a.Show(1) == "A=40", $"so nothing hides what C plays: {net.Row(1)}");
         }
 
-        // Many events of one film, each with an identifier that only it has. The film has its own link, service and exclusions.
-        using (var net = new Network(3, "A", "B", "C"))
+        // Many events of one film, each with an identifier that only it has. The last one is watched, which A may not want from B.
+        foreach (var watched in new[] { true, false })
         {
+            using var net = new Network(3, "A", "B", "C");
             var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
-            await net.Link(a, b, new(Services: 7), new(Services: 7));
+            await net.Link(a, b, new(Services: 7, Receive: watched ? 15 : 2), new(Services: 7));
             await net.Link(a, c, new(Exclude: [Site.KidsLibrary]));
             a.Connect(true, Site.KidsLibrary);
-            var many = Enumerable.Range(1, 10000).Select(i => ProgressPoint.New(b.Node, i, First with { Ids = new() { ["AniDB"] = $"{i}", ["Tmdb"] = "101" } }, i, false,
+            var many = Enumerable.Range(1, 20000).Select(i => ProgressPoint.New(b.Node, i, First with { Ids = new() { ["AniDB"] = $"{i}", ["Tmdb"] = "101" } }, i % 2 == 0 ? 0 : i, i % 2 == 0,
                 DateTimeOffset.UtcNow, []) with { Clock = new() { [b.Node] = i } }).ToArray();
             b.Lies = (action, reply) => action != "Read" || reply.Frame is not { } frame ? reply : reply with
                 { Digest = null, Frame = frame with { Points = many, Revisions = new(frame.Revisions!) { [b.Node] = many.Length } } };
             var time = Stopwatch.StartNew();
             await a.Poll();
-            check(time.Elapsed < TimeSpan.FromSeconds(4) && a.Account.Applied.Values.Single().Position == many.Length, $"only the last events of a title are compared: {time.ElapsedMilliseconds} ms");
-            time.Restart();
             await c.Poll();
-            check(time.Elapsed < TimeSpan.FromSeconds(4), $"also in the answer to another server: {time.ElapsedMilliseconds} ms");
+            check(time.Elapsed < TimeSpan.FromSeconds(8) && net.Row(1) == (watched ? "A=seen B=0 C=seen" : "A=0 B=0 C=0") && a.Account.Offline.Length == 1,
+                $"only the last events of a title are compared: {time.ElapsedMilliseconds} ms, {net.Row(1)}");
+            time.Restart();
+            var film = new CompatItem(Guid.NewGuid(), First, 0, false, DateTimeOffset.UtcNow);
+            var (jobs, _, _, _, _) = CompatHub.SelectWrites(new() { Rules = new(), Mode = "Merge" }, [film], new([b.Node], many, [], new() { [b.Node] = many.Length }));
+            check(time.Elapsed < TimeSpan.FromSeconds(4) && jobs.Single().Item2.Id == many[^1].Id, $"also for a plain Jellyfin: {time.ElapsedMilliseconds} ms");
+            SyncFrame Some(int count) => new([b.Node], many[..count], [], new() { [b.Node] = many.Length });
+            check(SyncFrame.Valid(Some(SyncFrame.MaxShared)) && !SyncFrame.Valid(Some(SyncFrame.MaxShared + 1)), "and a message of the first merge has the same limit");
         }
 
         // Different films that carry one identifier by mistake, as the one of their collection.

@@ -67,19 +67,25 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
     // The last episode of a file that holds several. An unusual range is left out, since peers reject the whole message.
     internal static int? LastOf(int? episode, int? end) => episode is > 0 && end > episode && end - episode < 100 ? end : null;
 
-    private static bool Agree(Dictionary<string, string>? a, Dictionary<string, string>? b)
+    // Null without any service in common.
+    private static bool? Agree(Dictionary<string, string>? a, Dictionary<string, string>? b)
     {
-        if (a == null || b == null) return false;
-        var shared = a.Keys.Intersect(b.Keys).ToArray();
-        return shared.Length != 0 && shared.All(k => a[k] == b[k]);
+        if (a == null || b == null) return null;
+        bool? same = null;
+        foreach (var (service, id) in a)
+        {
+            if (!b.TryGetValue(service, out var other)) continue;
+            if (other != id) return false;
+            same = true;
+        }
+        return same;
     }
 
     internal bool SameTitle(MediaKey other)
     {
         if (Kind != other.Kind) return false;
-        if (Ids.Keys.Intersect(other.Ids.Keys).Any()) return Agree(Ids, other.Ids);
-        return Kind == "Episode" && Season is >= 0 && Episode is > 0 && Season == other.Season
-            && Episode == other.Episode && Agree(Series, other.Series);
+        return Agree(Ids, other.Ids) ?? (Kind == "Episode" && Season is >= 0 && Episode is > 0 && Season == other.Season
+            && Episode == other.Episode && Agree(Series, other.Series) == true);
     }
 
     // Whether it has every identifier of the other one.
@@ -783,6 +789,8 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
     internal const int MaxBehind = 7 * 17;
     // A library can hold a title more than once, but not many times.
     internal const int MaxCopies = 16;
+    // Different titles can have a wrong identifier in common, such as the one of their series. The whole message counts here.
+    internal const int MaxShared = 2000;
     // The other server answers, but its history does not fit in one message. Retrying does not help, so say why.
     internal static string TooLarge(string server) => $"{server} (más de {Limit / 1000}.000 eventos)";
     internal static string Rejected(string server) => $"{server} (envía cambios que no son válidos)";
@@ -800,10 +808,23 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
 
     private bool Declared(ProgressPoint? p) => p != null && p.Valid() && p.Sequence <= Revisions?.GetValueOrDefault(p.Origin);
     internal static bool Valid(SyncFrame? frame) => frame == null || (Shaped(frame) && frame.Points.All(frame.Declared)
-        && frame.Points.SelectMany(Titles).CountBy(t => t).ToDictionary() is var copies && frame.Points.All(p => Titles(p).Min(t => copies[t]) <= MaxCopies));
-    // By the identifier that it shares with fewer events, since different titles can have a wrong one in common, such as the one
-    // of their series. Inspect has the limit for those that are the same title here.
-    private static IEnumerable<(Guid Origin, string Key)> Titles(ProgressPoint p) => p.Media.Keys().Select(k => (p.Origin, k));
+        && Few(frame.Points).Count() == frame.Points.Length);
+    // Without the oldest events of a title that repeats too much, which would only cost time. A title is recognized by the
+    // identifier that it shares with fewer events. See also Latest, for those that are the same title on this server.
+    private static IEnumerable<ProgressPoint> Few(IEnumerable<ProgressPoint> points)
+    {
+        var copies = new Dictionary<(Guid, string), int>();
+        var shared = new Dictionary<string, int>();
+        foreach (var p in points.OrderByDescending(p => p.Sequence))
+        {
+            var keys = p.Media.Keys().ToArray();
+            if (keys.Select(k => copies[(p.Origin, k)] = copies.GetValueOrDefault((p.Origin, k)) + 1).ToArray().Min() <= MaxCopies
+                & keys.Select(k => shared[k] = shared.GetValueOrDefault(k) + 1).ToArray().Max() <= MaxShared) yield return p;
+        }
+    }
+    // The events of one title here. An account cannot have many, and the last ones are those that count.
+    internal static List<ProgressPoint> Latest(List<ProgressPoint> title) => title.Count <= MaxCopies ? title
+        : [.. title.GroupBy(p => p.Origin).SelectMany(g => g.OrderByDescending(p => p.Sequence).Take(MaxCopies))];
 
     // What a linked server answers, without what it cannot say or know. An event that is not valid does not stop the others,
     // but then the answer is not complete. "counters" are those of this account, of its sessions and of its direct neighbors.
@@ -817,11 +838,8 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
         bool Known(Guid node, long counter) => !(revisions.TryGetValue(node, out var last) || counters.TryGetValue(node, out last)) || counter - last <= ProgressPoint.MaxGap;
         // The user of another server can choose an event of this account. It has to be one that existed.
         var chosen = account.Chosen();
-        var formed = this with { Points = [.. Points.Where(Declared)] };
-        var copies = new Dictionary<(Guid, string), int>();
-        var allowed = formed.Points.Where(p => !others.Contains(p.Origin) && p.Clock.All(k => Known(k.Key, k.Value)))
-            .OrderByDescending(p => p.Sequence).Where(p => Titles(p).Select(t => copies[t] = copies.GetValueOrDefault(t) + 1).Min() <= MaxCopies)
-            .Select(p => p.Id).ToHashSet();
+        var formed = this with { Points = [.. Few(Points.Where(Declared))] };
+        var allowed = formed.Points.Where(p => !others.Contains(p.Origin) && p.Clock.All(k => Known(k.Key, k.Value))).Select(p => p.Id).ToHashSet();
         // As a decision of the other server, it can neither pass for activity of this account nor reach its services. About
         // another neighbor it can be true, if this server was off, but it does not go to that one as something of its own.
         ProgressPoint Proven(ProgressPoint p) => p.DecisionOrigin is not { } by || (by != account.Node && !others.Contains(by)) || chosen(p) ? p with { Unproven = false }

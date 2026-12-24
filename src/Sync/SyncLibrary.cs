@@ -432,14 +432,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             if (!groups.TryGetValue(id, out var list)) groups[id] = list = [];
             list.Add(point);
         }
-        // An account cannot have many events of one title. Any more only cost time, and the last ones are those that count.
-        foreach (var (id, list) in groups.Where(g => g.Value.Count > SyncFrame.MaxCopies).ToArray())
-            groups[id] = [.. list.GroupBy(p => p.Origin).SelectMany(g => g.OrderByDescending(p => p.Sequence).Take(SyncFrame.MaxCopies))];
         var titles = groups.Keys.Select(id => items[id]).ToArray();
         var own = data.GetUserDataBatch(titles, user);
         var states = Shown(user, account, titles, own);
-        foreach (var (id, candidates) in groups)
+        foreach (var (id, all) in groups)
         {
+            var candidates = SyncFrame.Latest(all);
             var current = account.Known(id, Describe(items[id]));
             if (current != null) candidates.Add(current);
             var (heads, head, covered) = account.Weigh(id, Describe(items[id]), candidates);
