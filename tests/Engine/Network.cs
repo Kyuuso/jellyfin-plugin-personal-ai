@@ -10,8 +10,10 @@ using Jellyfin.Database.Implementations.Locking;
 using Jellyfin.Plugin.PersonalAI.Sync;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
 using Microsoft.Data.Sqlite;
@@ -28,9 +30,10 @@ internal sealed class Network : IDisposable
     internal Network(int films, params string[] names)
     {
         foreach (var name in names) Sites[name] = new(this, name, names.Where(n => n != name).ToArray(), films);
-        // Jellyfin looks for the other versions of a title through this static property.
-        BaseItem.LibraryManager = Double.Of<ILibraryManager>(("GetItemsResult", q => new QueryResult<BaseItem>(Sites.Values.SelectMany(s => s.Films.Where(f => !s.Gone.Contains(f.Id)))
-            .Where(f => ((InternalItemsQuery)q[0]!).ItemIds.Contains(f.Id)).ToArray<BaseItem>())));
+        // Jellyfin looks for the series and the other versions of a title through this static property.
+        BaseItem.LibraryManager = Double.Of<ILibraryManager>(("GetItemsResult", q => new QueryResult<BaseItem>(Sites.Values.SelectMany(s => s.Find((InternalItemsQuery)q[0]!)).ToArray())),
+            ("GetItemById", a => Sites.Values.Select(s => s.Item((Guid)a[0]!)).FirstOrDefault(i => i != null)),
+            ("GetLinkedAlternateVersions", a => Sites.Values.SelectMany(s => s.Films).Where(f => f.PrimaryVersionId == ((BaseItem)a[0]!).Id).ToArray()));
     }
 
     internal static string Secret(string a, string b) =>
@@ -80,12 +83,16 @@ internal sealed class Site
     // The films of a second library.
     internal readonly HashSet<Guid> Kids = [];
     internal static readonly Guid KidsLibrary = Guid.NewGuid(), MainLibrary = Guid.NewGuid();
-    internal readonly Film[] Films;
+    // Also the episodes and the other versions of a title, which are numbered as they are added.
+    internal readonly List<Video> Films;
+    private readonly List<Tv> _shows = [];
     internal SyncStore Store = null!;
     internal SyncEngine Engine = null!;
     internal bool Online = true;
     // Films that this server does not have.
     internal readonly HashSet<Guid> Gone = [], Deleted = [];
+    // What the user is playing now.
+    internal Guid? Watching;
     // Called before this server writes a title that comes from another one.
     internal Action? Writing;
     // Requests that left for Trakt, and the servers that this one asked.
@@ -94,15 +101,26 @@ internal sealed class Site
     // What this server changes in its answers.
     internal Func<string, SyncReply, SyncReply>? Lies;
 
-    internal sealed class Film : Movie { public override bool IsVisibleStandalone(User user) => true; }
+    internal sealed class Film(Site site) : Movie { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
+    internal sealed class Chapter(Site site) : Episode { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
+    internal sealed class Tv(Site site) : Series { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
 
     private sealed class Library(Site site) : Folder
     {
-        protected override QueryResult<BaseItem> GetItemsInternal(InternalItemsQuery query) => new(site.Films.Where(f => !site.Gone.Contains(f.Id))
-            .Where(f => query.ItemIds is not { Length: > 0 } ids || ids.Contains(f.Id))
-            .Where(f => query.IsPlayed != true || site.Read(f.Id).Played)
-            .Where(f => query.IsResumable != true || site.Read(f.Id).PlaybackPositionTicks > 0).ToArray<BaseItem>());
+        protected override QueryResult<BaseItem> GetItemsInternal(InternalItemsQuery query) => new(site.Find(query).ToArray());
     }
+
+    internal BaseItem? Item(Guid id) => Deleted.Contains(id) ? null : (BaseItem?)Films.Find(f => f.Id == id) ?? _shows.Find(s => s.Id == id);
+    // What the user can see. Jellyfin only shows a version when its main one is in another library.
+    internal IEnumerable<BaseItem> Find(InternalItemsQuery query) => Films.Where(f => !Gone.Contains(f.Id))
+        .Where(f => query.ItemIds is not { Length: > 0 } ids || ids.Contains(f.Id))
+        .Where(f => query.IncludeOwnedItems || f.PrimaryVersionId is not { } main || Item(main) == null || Kids.Contains(main) != Kids.Contains(f.Id))
+        .Where(f => query.IsPlayed != true || Read(f.Id).Played)
+        .Where(f => query.IsResumable != true || Read(f.Id).PlaybackPositionTicks > 0);
+    private static Guid Group(BaseItem item) => (item as Video)?.PrimaryVersionId ?? item.Id;
+    // As Jellyfin does, the version played last speaks for the title.
+    private VersionResumeData? Last(BaseItem item) => item is Video { PrimaryVersionId: null } && item.Id is var id && Films.Where(f => Group(f) == id).ToArray() is { Length: > 1 } all
+        && all.Where(f => Read(f.Id) is { } s && (s.Played || s.PlaybackPositionTicks > 0)).MaxBy(f => Read(f.Id).LastPlayedDate ?? DateTime.MinValue) is { } last ? new(last.Id, Read(last.Id)) : null;
 
     private sealed class Wire(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
@@ -119,10 +137,10 @@ internal sealed class Site
         User.AddDefaultPreferences();
         Films = Enumerable.Range(1, films).Select(n =>
         {
-            var film = new Film { Id = Guid.NewGuid(), Name = "Film " + n, RunTimeTicks = Length, Path = $"/media/{n}.mkv" };
+            var film = new Film(this) { Id = Guid.NewGuid(), Name = "Film " + n, RunTimeTicks = Length, Path = $"/media/{n}.mkv" };
             film.ProviderIds["Tmdb"] = (100 + n).ToString();
             return film;
-        }).ToArray();
+        }).ToList<Video>();
         _database = new Database(Path.Combine(network.Folder, name + ".db"), Films);
         Start();
     }
@@ -133,17 +151,28 @@ internal sealed class Site
         var data = Double.Of<IUserDataManager>(
             ("GetUserDataBatch", a => ((IReadOnlyList<BaseItem>)a[0]!).DistinctBy(i => i.Id).ToDictionary(i => i.Id, i => Read(i.Id))),
             ("GetUserData", a => Read(((BaseItem)a[1]!).Id)),
-            ("SaveUserData", a => { if (a[3] is UserDataSaveReason.Import) Writing?.Invoke(); Save(((BaseItem)a[1]!).Id, (UserItemData)a[2]!, (UserDataSaveReason)a[3]!); return null; }));
-        var library = Double.Of<ILibraryManager>(("GetItemById", a => Films.FirstOrDefault(f => f.Id == (Guid)a[0]! && !Deleted.Contains(f.Id))),
+            ("GetResumeUserData", a => Last((BaseItem)a[1]!)),
+            ("GetResumeUserDataBatch", a => ((IReadOnlyList<BaseItem>)a[0]!).Where(i => Last(i) != null).ToDictionary(i => i.Id, i => Last(i)!)),
+            ("SaveUserData", a =>
+            {
+                if (a[3] is UserDataSaveReason.Import) Writing?.Invoke();
+                var id = ((BaseItem)a[1]!).Id;
+                var state = a[2] as UserItemData ?? Read(id);
+                if (a[2] is UpdateUserItemDataDto some) (state.Played, state.PlaybackPositionTicks) = (some.Played!.Value, some.PlaybackPositionTicks!.Value);
+                Save(id, state, (UserDataSaveReason)a[3]!);
+                return null;
+            }));
+        var library = Double.Of<ILibraryManager>(("GetItemById", a => Item((Guid)a[0]!)),
             ("GetUserRootFolder", _ => new Library(this)),
             ("GetCollectionFolders", a => new List<Folder> { new() { Id = Kids.Contains(((BaseItem)a[0]!).Id) ? KidsLibrary : MainLibrary } }),
-            ("GetItemList", a => Films.Where(f => !Gone.Contains(f.Id) && ((InternalItemsQuery)a[0]!).ItemIds.Contains(f.Id)).ToArray<BaseItem>()),
+            ("GetItemList", a => Films.Where(f => !Deleted.Contains(f.Id) && ((InternalItemsQuery)a[0]!).ItemIds.Contains(f.Id)).ToArray<BaseItem>()),
             ("ConfigureUserAccess", a => { ((InternalItemsQuery)a[0]!).TopParentIds = [Guid.NewGuid()]; return null; }));
-        var catalog = new SyncLibrary(Double.Of<IUserManager>(("GetUserById", _ => User)), library, data, Double.Of<ISessionManager>(), _database, Store);
+        var catalog = new SyncLibrary(Double.Of<IUserManager>(("GetUserById", _ => User)), library, data, Double.Of<ISessionManager>(("get_Sessions", _ => Watching is not { } now ? []
+            : new[] { new SessionInfo(Double.Of<ISessionManager>(), NullLogger.Instance) { UserId = User.Id, NowPlayingItem = new BaseItemDto { Id = now } } })), _database, Store);
         var services = new HttpClient(new Wire(async request =>
         {
             Trakt.Add($"{request.Method} {request.RequestUri!.AbsolutePath} {(request.Content == null ? "" : await request.Content.ReadAsStringAsync())}");
-            return new(HttpStatusCode.Created) { Content = new StringContent("{\"action\":\"pause\",\"added\":{\"movies\":1,\"episodes\":0}}", null, "application/json") };
+            return new(HttpStatusCode.Created) { Content = new StringContent("{\"action\":\"pause\",\"added\":{\"movies\":1,\"episodes\":1}}", null, "application/json") };
         }));
         Engine = new(Store, catalog, data, new ProviderHub(Store, services, _vault) { TraktPause = TimeSpan.Zero }, new CompatHub(Store), NullLogger<SyncEngine>.Instance);
         typeof(SyncEngine).GetField("_client", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(Engine, new HttpClient(new Wire(Send)));
@@ -205,6 +234,68 @@ internal sealed class Site
         (state.Played, state.PlaybackPositionTicks) = (state.Played || minutes < 0, minutes < 0 ? 0 : TimeSpan.FromMinutes(minutes).Ticks);
         state.LastPlayedDate = DateTime.UtcNow;
         Save(id, state, UserDataSaveReason.PlaybackFinished);
+        if (minutes < 0) Rest(film, true);
+    }
+
+    // Jellyfin marks all the versions of a title, whatever their cut.
+    private void Rest(int film, bool played)
+    {
+        foreach (var other in Films.Where(f => f.Id != Films[film - 1].Id && Group(f) == Group(Films[film - 1])).ToArray())
+        {
+            var state = Read(other.Id);
+            (state.Played, state.PlaybackPositionTicks) = (played, 0);
+            if (!played) state.LastPlayedDate = null;
+            Save(other.Id, state, UserDataSaveReason.TogglePlayed);
+        }
+    }
+
+    // The state that Jellyfin kept from the file that this one replaces.
+    internal void Keep(int film, int minutes)
+    {
+        lock (_states) _states[Films[film - 1].Id] = new() { Key = "kept", PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, LastPlayedDate = DateTime.UtcNow };
+    }
+
+    // Another file of a title, which an administrator grouped with it. The number of the new one.
+    internal int Version(int film, int minutes = 100, string label = "", bool kids = false)
+    {
+        var main = Films[film - 1];
+        var file = new Film(this) { Id = Guid.NewGuid(), Name = main.Name, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, Path = $"/media/{film} v{Films.Count}{label}.mkv", PrimaryVersionId = main.Id };
+        file.ProviderIds["Tmdb"] = main.ProviderIds["Tmdb"];
+        if (kids) Kids.Add(file.Id);
+        return Add(file);
+    }
+
+    // A second file of the same film that nobody has grouped.
+    internal int Other(int film, int minutes, string label)
+    {
+        var file = Films[Version(film, minutes, label) - 1];
+        file.PrimaryVersionId = null;
+        return Films.Count;
+    }
+
+    internal Tv Series(params (string Service, string Id)[] ids)
+    {
+        var show = new Tv(this) { Id = Guid.NewGuid(), Name = "Show" };
+        foreach (var (service, id) in ids) show.ProviderIds[service] = id;
+        _shows.Add(show);
+        _database.Add([show]);
+        return show;
+    }
+
+    internal int Episode(Tv show, int number, int? last = null, bool kids = false, params (string Service, string Id)[] ids)
+    {
+        var episode = new Chapter(this) { Id = Guid.NewGuid(), Name = "Episode " + number, SeriesId = show.Id, SeriesName = show.Name, ParentIndexNumber = 1, IndexNumber = number,
+            IndexNumberEnd = last, RunTimeTicks = Length, Path = $"/media/Show/{number}.mkv" };
+        foreach (var (service, id) in ids) episode.ProviderIds[service] = id;
+        if (kids) Kids.Add(episode.Id);
+        return Add(episode);
+    }
+
+    private int Add(Video file)
+    {
+        Films.Add(file);
+        _database.Add([file]);
+        return Films.Count;
     }
 
     internal void Mark(int film, bool played)
@@ -213,6 +304,7 @@ internal sealed class Site
         var state = Read(id);
         (state.Played, state.PlaybackPositionTicks, state.LastPlayedDate) = (played, 0, played ? DateTime.UtcNow : null);
         Save(id, state, UserDataSaveReason.TogglePlayed);
+        Rest(film, played);
     }
 
     // Its file and its place in the database. Without the second, the title is only hidden from the user.
@@ -228,7 +320,7 @@ internal sealed class Site
     internal void Again(int film)
     {
         var old = Films[film - 1];
-        var next = new Film { Id = Guid.NewGuid(), Name = old.Name, RunTimeTicks = Length, Path = $"/media/again/{film}.mkv" };
+        var next = new Film(this) { Id = Guid.NewGuid(), Name = old.Name, RunTimeTicks = Length, Path = $"/media/again/{film}.mkv" };
         next.ProviderIds["Tmdb"] = old.ProviderIds["Tmdb"];
         Films[film - 1] = next;
         _database.Add([next]);
@@ -243,9 +335,10 @@ internal sealed class Site
     }
 
     internal bool Asks(int film) => Store.Read(User.Id, a => a.Conflicts.Any(c => c.Item == Films[film - 1].Id));
+    // What is in this file, for a version. Of a title with several, what Jellyfin shows.
     internal string Show(int film)
     {
-        var state = Read(Films[film - 1].Id);
+        var state = Last(Films[film - 1])?.UserData ?? Read(Films[film - 1].Id);
         return $"{Name}={(state.Played ? "seen" : state.PlaybackPositionTicks / TimeSpan.TicksPerMinute)}{(Asks(film) ? "?" : "")}";
     }
 
@@ -304,10 +397,12 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
     {
         using (var db = CreateDbContext())
         {
-            db.Set<BaseItemEntity>().AddRange(titles.Select(t => new BaseItemEntity { Id = t.Id, Type = "Movie" }));
+            db.Set<BaseItemEntity>().AddRange(titles.Select(t => new BaseItemEntity { Id = t.Id, Type = t.GetType().BaseType!.FullName!,
+                SeriesId = (t as Episode)?.SeriesId, PrimaryVersionId = (t as Video)?.PrimaryVersionId }));
             db.SaveChanges();
         }
-        foreach (var title in titles) Identify(title.Id, "Tmdb", title.ProviderIds["Tmdb"]);
+        foreach (var title in titles)
+            foreach (var (service, id) in title.ProviderIds) Identify(title.Id, service, id);
     }
 
     // Without a value, the service does not know it any more.

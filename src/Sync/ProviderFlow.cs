@@ -176,13 +176,17 @@ internal static class ProviderFlow
             .DistinctBy(p => p.Id).SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
         var visible = frame.Points.Select(p => p.Id).ToHashSet();
         var seen = new HashSet<Guid>();
-        var visited = new HashSet<string>();
         var winners = new List<ProgressPoint[]>();
         foreach (var point in frame.Points)
         {
             if (!seen.Add(point.Id)) continue;
             var group = new List<ProgressPoint> { point };
+            var members = new HashSet<Guid> { point.Id };
+            var visited = new HashSet<string>();
             var ambiguous = false;
+            // Another cut of the title has its own progress, and is another delivery.
+            var cuts = new List<ProgressPoint>();
+            bool Cut(ProgressPoint other) => group.All(p => p.Media.SameTitle(other.Media) && !p.Media.Compatible(other.Media));
             // Partial ID sets may bridge two incompatible editions or titles.
             for (var i = 0; i < group.Count; i++)
                 foreach (var key in group[i].Media.Keys())
@@ -191,16 +195,21 @@ internal static class ProviderFlow
                     if (blocked.Contains(key)) ambiguous = true;
                     foreach (var match in index[key])
                     {
-                        if (!seen.Add(match.Id)) continue;
+                        if (members.Contains(match.Id)) continue;
+                        if (Cut(match)) { cuts.Add(match); continue; }
+                        members.Add(match.Id);
+                        seen.Add(match.Id);
                         if (!ambiguous && group.Any(p => !p.Media.Compatible(match.Media))) ambiguous = true;
                         group.Add(match);
                     }
                 }
-            if (ambiguous) continue;
+            if (ambiguous || !cuts.All(Cut)) continue;
             var heads = ProgressPoint.Heads(group);
+            // The service does not tell the cuts apart. Progress in one must not go after what was played later in another.
+            bool Passed(ProgressPoint p) => cuts.Any(c => (!p.Played || c.ClearedCategory != 0) && (c.PlayedAt > p.PlayedAt || c.Dominates(p)));
             if (ProgressPoint.Agreed(heads) != null)
                 // A decision can bring back an event of this server with its own earlier reservation.
-                winners.Add(heads.Where(h => visible.Contains(h.Id)).Select(h =>
+                winners.Add(heads.Where(h => visible.Contains(h.Id) && !Passed(h)).Select(h =>
                     h.Chosen?.Origin == account.Node ? h.Delivery with { Handled = 0, Confirmed = 0 } : h.Delivery).ToArray());
         }
         return winners.ToArray();
@@ -214,6 +223,17 @@ internal static class ProviderFlow
         return frame with { Points = titles.Select(heads => heads.FirstOrDefault(h => (h.Handled & provider.Provider) != 0
                 || provider.Covers(h) || past?.Covers(h) == true) ?? heads.Where(Allowed).MinBy(h => (h.At, h.Id)))
             .OfType<ProgressPoint>().Where(Allowed).ToArray() };
+    }
+
+    // Another server may know a title by fewer identifiers than this one. Without the one of the service, it would be left out.
+    internal static ProgressPoint[] Named(ProviderAccount account, ProgressPoint[] points, Func<ProgressPoint[], ProgressPoint[]> complete)
+    {
+        bool Known(MediaKey m) => account.Provider == 1 ? m.Ids.Keys.Any(k => k is "Imdb" or "Tmdb" or "Tvdb")
+            : m.Series?.ContainsKey(account.Provider == 2 ? "AniList" : "Mal") == true;
+        var partial = points.Where(p => !Known(p.Media) && account.Deliveries.GetValueOrDefault(p.Id)?.State != "Skipped").ToArray();
+        if (partial.Length == 0) return points;
+        var named = complete(partial).ToDictionary(p => p.Id);
+        return [.. points.Select(p => named.GetValueOrDefault(p.Id, p))];
     }
 
     // Only the server holding the authorization dispatches. A receipt can suppress a

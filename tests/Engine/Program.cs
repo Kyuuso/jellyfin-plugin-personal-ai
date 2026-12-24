@@ -22,6 +22,7 @@ await Watched();
 VersionChecks.Run(Check);
 ImportChecks.Run(Check);
 await EdgeChecks.Run(Check);
+await TitleChecks.Run(Check);
 Console.WriteLine($"{count} checks passed");
 
 // A returns to a state in which it does not know what it had already shared.

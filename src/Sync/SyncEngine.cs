@@ -374,7 +374,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var result = store.Reconcile(user.Id, snapshot, current => catalog.Apply(user, current, frame, ct));
         if (snapshot.Providers.Count > 0)
             await providers.Dispatch(user.Id, frame, snapshot.PolicyRevision, manual,
-                (rules, data) => catalog.Restrict(user, rules, data), ct);
+                (rules, data) => catalog.Restrict(user, rules, data), ct, points => catalog.Named(user, points));
         return (result, frame, snapshot.PolicyRevision);
     }
 

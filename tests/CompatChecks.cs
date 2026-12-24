@@ -157,7 +157,7 @@ internal static class CompatChecks
         foreach (var state in new[] { done, halfway })
         {
             var agreed = CompatHub.SelectWrites(replay, [state], new([here], [also], [], null)).Agreed;
-            check(agreed.SequenceEqual([(id, also.Id)]), "an event already true on the other server is recorded as delivered");
+            check(agreed.SequenceEqual([(id, also)]), "an event already true on the other server is recorded as delivered");
         }
         replay.Delivered[id] = also.Id;
         var unmarked = done with { Played = false, At = DateTimeOffset.UnixEpoch };
@@ -179,6 +179,21 @@ internal static class CompatChecks
         restarted.Observe([halfway with { Position = 30000000000 }], false);
         check(restarted.Points().Single() is { Position: 30000000000 } next && next.Dominates(known),
             "playback after a restart follows the event known before it");
+
+        // Someone plays it again to exactly the same point.
+        var level = new CompatAccount { Mode = "Merge", Rules = new() };
+        level.InFlight[id] = known;
+        level.Observe([halfway with { Position = 18000000000 }], false);
+        var twice = ProgressPoint.New(here, 2, key, 18000000000, false, DateTimeOffset.UtcNow, [known]);
+        foreach (var (item, same) in CompatHub.SelectWrites(level, [halfway with { Position = 18000000000 }], new([here], [twice], [], null)).Agreed) level.Agree(item, same, new());
+        level.Observe([halfway with { Position = 30000000000 }], false);
+        check(level.Points().Single() is { Position: 30000000000 } further && further.Dominates(twice), "what is played next follows the last event with the same state");
+        var alone = new CompatAccount { Mode = "Merge", Rules = new() };
+        alone.InFlight[id] = known;
+        alone.Observe([halfway with { Position = 18000000000 }], false);
+        alone.Agree(id, ProgressPoint.New(Guid.NewGuid(), 1, key, 18000000000, false, DateTimeOffset.UtcNow, []), new());
+        alone.Observe([halfway with { Position = 30000000000 }], false);
+        check(alone.Points().Single().Dominates(known), "but an event that does not know the older one does not take its place");
     }
 
     // Random sequences on one title of a plain Jellyfin, with events from the network that may or may not know its own.
@@ -251,7 +266,7 @@ internal static class CompatChecks
                     var value = network!.Played ? -1 : network.Position;
                     log.Add((fresh ? "receive " : "again ") + value + (known != null && network.Dominates(known) ? " knowing it" : ""));
                     var plan = CompatHub.SelectWrites(account, [item], new([node], [network], [], null));
-                    foreach (var (_, point) in plan.Agreed) account.Delivered[id] = point;
+                    foreach (var (_, point) in plan.Agreed) account.Agree(id, point, new());
                     if (plan.Jobs.Count == 0) { Expect(item.Value == value || replay || plan.Conflicts == 1 || !fresh, "what is not written is reported"); continue; }
                     Expect(!item.Played && !(replay && item.Value != 0), "a watched mark or a replay is never overwritten");
                     Expect(item.Value == 0 || (known != null && network.Dominates(known)), "progress is only overwritten by an event that knows it");

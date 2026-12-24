@@ -137,7 +137,7 @@ internal static class VersionChecks
         MatchResult Found() => catalog.Resolve([new("Film", ProviderIds: new() { ["Tmdb"] = "87001" })], false).Results.Single();
         check(Found() is { Status: "Matched" } whole && whole.Id == main.Id.ToString("N"), "the versions of one title are not an ambiguous match");
         films.Remove(main);
-        check(Found().Status == "Ambiguous", "without the title, nobody says that they are the same");
+        check(Found() is { Status: "Matched" } rest && rest.Id == new[] { other, third }.Min(f => f.Id).ToString("N"), "nor for a user who cannot see the main one");
         films.Add(main);
         main.ProviderIds["Tmdb"] = "87002";
         check(Found().Status == "Ambiguous", "nor when the title is another one");

@@ -868,7 +868,6 @@ internal static class ProviderChecks
         await Dispatch(old, next with { DecisionOrigin = a });
         await Dispatch(old, next with { Historical = true });
         await Dispatch(old, ProgressPoint.New(b, 3, movie, latest.Position, false, latest.At, []));
-        await Dispatch(old, next with { Media = movie with { Edition = "Director" } });
         var bridge = next with { Media = movie with { Ids = new() { ["Tmdb"] = "900", ["Imdb"] = "tt1234567" } } };
         var partial = ProgressPoint.New(b, 3, movie with { Ids = new() { ["Imdb"] = "tt1234567" } },
             latest.Position, false, latest.At, [bridge]);
@@ -876,6 +875,19 @@ internal static class ProviderChecks
         await hub.Dispatch(owner, frame with { Points = [old, next] }, account.PolicyRevision, true,
             (_, f) => f with { Points = f.Points.Where(p => p.Id != next.Id).ToArray() }, ct);
         check(fake.Progress.Count == before, "blocked, concurrent or ambiguous heads never expose stale progress");
+        var cut = next with { Id = Guid.NewGuid(), Media = movie with { Edition = "extended", Duration = movie.Duration * 2 } };
+        await Dispatch(old, cut);
+        check(fake.Progress.Skip(before).SequenceEqual([25d]), "another cut has its own progress, and leaves behind what was played before it");
+        await Dispatch(cut, ProgressPoint.New(b, 3, movie, 0, true, latest.At.AddMinutes(-5), []));
+        check(store.Read(owner, s => s.Providers.Single().Deliveries.Count) == 3, "but a title that was finished is sent, whatever was played later");
+        await Dispatch(cut, ProgressPoint.New(b, 4, movie, 0, true, latest.At.AddMinutes(-5), []),
+            ProgressPoint.New(b, 5, cut.Media, 0, false, latest.At, [cut]) with { ClearedCategory = 1 });
+        check(store.Read(owner, s => s.Providers.Single().Deliveries.Count) == 3, "unless its mark was removed later");
+        // The third lasts almost the same as the other two, which are different cuts.
+        ProgressPoint Lasts(int seconds) => ProgressPoint.New(Guid.NewGuid(), 1, movie with { Ids = new() { ["Tmdb"] = "902" }, Duration = TimeSpan.FromSeconds(6000 + seconds).Ticks }, 0, true, latest.At, []);
+        ProgressPoint[] chain = [Lasts(0), Lasts(50), Lasts(25)];
+        check(ProviderFlow.Candidates(account, new([.. chain.Select(p => p.Origin)], chain, [])).Length == 0, "a copy that could be any of two cuts leaves both out");
+        before = fake.Progress.Count;
 
         var item = Guid.NewGuid();
         var visible = new CompatItem(item, movie, latest.Position, false, DateTimeOffset.UtcNow);

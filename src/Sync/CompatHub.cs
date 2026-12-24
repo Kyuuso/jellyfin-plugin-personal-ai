@@ -133,6 +133,14 @@ internal sealed class CompatAccount
         Seen = next;
     }
 
+    // The title already has the state of this event there. What is played there next follows it, and not the older one that had
+    // the same state.
+    internal void Agree(Guid item, ProgressPoint point, SyncAccount a)
+    {
+        Delivered[item] = point.Id;
+        if (Seen.GetValueOrDefault(item) is { Point: { } before } seen && seen.Value == point.Value && a.Includes(point, before)) Seen[item] = seen with { Point = point };
+    }
+
     internal void Read(IEnumerable<CompatItem> items, SyncAccount a)
     {
         // One that had to wait has been connected all along, so what was played there meanwhile is not history.
@@ -426,12 +434,12 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         return await Client(owner,c).Catalog(c.User, limited.Token);
     }
 
-    internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous, List<(Guid, Guid)> Agreed) SelectWrites(
+    internal static (List<(CompatItem, ProgressPoint)> Jobs, int Conflicts, int Missing, int Ambiguous, List<(Guid, ProgressPoint)> Agreed) SelectWrites(
         CompatAccount c, CompatItem[] items, SyncFrame frame, SyncAccount? account = null)
     {
         frame = account?.Settle(frame) ?? frame;
         var jobs = new List<(CompatItem,ProgressPoint)>();
-        var agreed = new List<(Guid, Guid)>();
+        var agreed = new List<(Guid, ProgressPoint)>();
         var index = items.SelectMany(i => i.Media.Keys().Select(k => (k,i))).ToLookup(e => e.k, e => e.i);
         var groups = new Dictionary<Guid, List<ProgressPoint>>();
         var byId = items.ToDictionary(i => i.Id);
@@ -453,12 +461,12 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             if (account?.Conflicts.Any(u => u.Options.Any(o => o.Media.Compatible(item.Media))) == true) { conflicts++; continue; }
             if (ProgressPoint.Agreed(heads) is not { } p) { conflicts++; continue; }
             // Removing the mark there later must not bring back an event that was already true there.
-            if (item.Same(p)) { agreed.Add((id, p.Id)); continue; }
+            if (item.Same(p)) { agreed.Add((id, p)); continue; }
             if (c.Delivered.TryGetValue(id, out var delivered) && heads.Any(h => h.Id == delivered)) continue;
             var known = c.Seen.GetValueOrDefault(id);
             // The title is being watched again there. Its mark still counts and its new progress is only its own.
             var replay = known?.Value == -1 && !item.Played;
-            if (replay && p.Played) { agreed.Add((id, p.Id)); continue; }
+            if (replay && p.Played) { agreed.Add((id, p)); continue; }
             if (item.Played || (item.Value != 0 && replay) ||
                 ((item.Value != 0 || replay) && (known?.Point == null || !(account?.Includes(p, known.Point) ?? p.Dominates(known.Point)))))
             { conflicts++; continue; }
@@ -507,7 +515,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         store.UpdateExisting(owner, a =>
         {
             if (a.Jellyfin.SingleOrDefault(s => s.Node == c.Node) is not { } active) return 0;
-            foreach (var (id, point) in agreed) active.Delivered[id] = point;
+            foreach (var (id, point) in agreed) active.Agree(id, point, a);
             return active.Conflicts = conflicts + ambiguous;
         });
     }

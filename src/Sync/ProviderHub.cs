@@ -251,7 +251,7 @@ internal sealed class ProviderHub : IDisposable
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _written = new();
 
     internal async Task Dispatch(Guid owner, SyncFrame frame, long revision, bool manual,
-        Func<LinkRules,SyncFrame,SyncFrame> restrict, CancellationToken ct)
+        Func<LinkRules,SyncFrame,SyncFrame> restrict, CancellationToken ct, Func<ProgressPoint[], ProgressPoint[]>? complete = null)
     {
         await Gate(owner).WaitAsync(ct);
         try
@@ -266,8 +266,9 @@ internal sealed class ProviderHub : IDisposable
                 // Sending by hand goes on in the next cycles until nothing is left of what there was at that moment.
                 var until = p.Minutes > 0 ? DateTimeOffset.MaxValue : manual ? now : p.Until;
                 var waiting = p.Mask == 0 || until == null || (!manual && p.Next > now);
-                var jobs = waiting ? [] : ProviderFlow.Queue(p, restrict(new(Exclude: p.Exclude),
-                    ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame))).Points.Where(e => e.At <= until), now, BatchSize);
+                var jobs = waiting ? [] : ProviderFlow.Queue(p, ProviderFlow.Named(p, restrict(new(Exclude: p.Exclude),
+                    ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame))).Points.Where(e => e.At <= until).ToArray(),
+                    complete ?? (points => points)), now, BatchSize);
                 bool Leave(DateTimeOffset? left) => p.Minutes == 0 && _store.UpdateExisting(owner, a =>
                 {
                     if (a.PolicyRevision != revision || a.Providers.SingleOrDefault(x => x.Id == p.Id) is not { } current || current.Until == left) return false;

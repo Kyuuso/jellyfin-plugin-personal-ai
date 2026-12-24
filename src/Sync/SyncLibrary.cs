@@ -40,9 +40,37 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     }
 
     // Jellyfin can group several files of one title as versions, each with its own progress.
-    // Sync treats them as one title, the main version. Different cuts do not share progress.
-    private BaseItem? Main(BaseItem item) => item is not Video { PrimaryVersionId: { } id } ? item
-        : library.GetItemById(id) is { } main && SameCut(main, item) ? main : null;
+    // Sync treats them as one title, the main version. For a user who cannot see it, the first of the others, which Jellyfin
+    // shows when they are in another library. Different cuts do not share progress.
+    private BaseItem? Main(BaseItem item, User user)
+    {
+        if (item is not Video { PrimaryVersionId: { } id } version) return item;
+        var main = library.GetItemById(id) is { } first && first.IsVisibleStandalone(user) ? first
+            : Catalog(user).Visible([.. version.GetAllVersions().Select(v => v.Id)]).Values.MinBy(v => v.Id);
+        return main != null && SameCut(main, item) ? main : null;
+    }
+
+    // Those of these titles that stand for themselves and their other versions. See Main.
+    private HashSet<Guid> Whole(User user, IEnumerable<BaseItem> items) => items.GroupBy(ImportCatalog.Group)
+        .Select(g => g.Any(i => i.Id == g.Key) || library.GetItemById(g.Key)?.IsVisibleStandalone(user) == true ? g.Key : g.Min(i => i.Id)).ToHashSet();
+
+    // The version of each title that was played last, among those of the same cut. Jellyfin looks for it from the main one,
+    // and among all.
+    private Dictionary<Guid, VersionResumeData> Latest(User user, BaseItem[] items)
+    {
+        var latest = data.GetResumeUserDataBatch(items, user).ToDictionary();
+        foreach (var item in items.OfType<Video>())
+        {
+            var apart = item.PrimaryVersionId != null;
+            if (latest.TryGetValue(item.Id, out var last) ? last.VersionId == item.Id || (library.GetItemById(last.VersionId) is { } file && SameCut(item, file)) : !apart) continue;
+            var versions = item.GetAllVersions().Where(v => SameCut(item, v) && (!apart || v.IsVisibleStandalone(user))).ToArray();
+            var states = data.GetUserDataBatch(versions, user);
+            latest.Remove(item.Id);
+            if (versions.Where(v => states.TryGetValue(v.Id, out var s) && (s.Played || s.PlaybackPositionTicks > 0))
+                .MaxBy(v => states[v.Id].LastPlayedDate ?? DateTime.MinValue) is { } version) latest[item.Id] = new(version.Id, states[version.Id]);
+        }
+        return latest;
+    }
 
     private static string Edition(BaseItem item)
     {
@@ -58,13 +86,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     private Dictionary<Guid, UserItemData> Shown(User user, SyncAccount account, BaseItem[] items, Dictionary<Guid, UserItemData> own)
     {
         var shown = new Dictionary<Guid, UserItemData>(own);
-        var versions = data.GetResumeUserDataBatch(items, user);
+        var versions = Latest(user, items);
         foreach (var item in items)
         {
             if (!versions.TryGetValue(item.Id, out var last) || last.VersionId == item.Id || !own.TryGetValue(item.Id, out var state)) continue;
             var known = account.Known(item.Id, Describe(item));
-            if (known != null && Same(known, state)) continue;
-            if (library.GetItemById(last.VersionId) is { } file && SameCut(item, file)) shown[item.Id] = last.UserData;
+            if (known == null || !Same(known, state)) shown[item.Id] = last.UserData;
         }
         return shown;
     }
@@ -81,11 +108,11 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (args.SaveReason == UserDataSaveReason.Import && store.Applying(args.UserId)) return;
         if (!store.Read(args.UserId, a => a.Recording)) return;
         // An account that cannot exchange now, for example without remote access, shares this when it can again.
-        if (LocalOwner(args.UserId) is not { } user || Main(args.Item) is not { } item || !item.IsVisibleStandalone(user)) return;
+        if (LocalOwner(args.UserId) is not { } user || Main(args.Item, user) is not { } item || !item.IsVisibleStandalone(user)) return;
         var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
         // Like Jellyfin, the version played last counts. Rating another one brings neither its old progress nor an empty one.
         if ((empty ? args.SaveReason != UserDataSaveReason.TogglePlayed : args.SaveReason is UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import)
-            && data.GetResumeUserData(user, item) is { } last && last.VersionId != args.Item.Id) return;
+            && Latest(user, [item]).TryGetValue(item.Id, out var last) && last.VersionId != args.Item.Id) return;
         if (args.SaveReason == UserDataSaveReason.PlaybackProgress) store.Progress(user.Id, Save);
         else store.Record(user.Id, Save);
 
@@ -185,11 +212,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var recorded = account.Recorded().ToHashSet();
         var titles = Catalog(user).Visible(Known(gone.Select(g => g.Media).ToArray())).Values.ToArray();
         if (titles.Length == 0) return;
-        var items = titles.Select(i => (i.Id, Media: Describe(i))).Where(i => i.Media != null).ToArray();
+        var whole = Whole(user, titles);
+        var items = titles.Where(i => whole.Contains(i.Id)).Select(i => (i.Id, Media: Describe(i))).Where(i => i.Media != null).ToArray();
         // Jellyfin keeps the state of a replaced file for some time. Without it, the title is as good as new. This has to be
         // the same reading as in "Inspect", which may be late for a copy that was already there.
         var values = Shown(user, account, titles, data.GetUserDataBatch(titles, user));
-        var versions = data.GetResumeUserDataBatch(titles, user);
+        var versions = Latest(user, titles);
         var moves = new List<(Guid From, Guid To, long Shown)>();
         foreach (var (from, media) in gone)
         {
@@ -225,7 +253,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             });
         var blocked = items.Where(item => Excluded(item, excluded))
             .SelectMany(item => item is Video { PrimaryVersionId: { } main } ? new[] { item, library.GetItemById(main) } : [item])
-            .OfType<BaseItem>().Select(Identify).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
+            .OfType<BaseItem>().Select(Identify).OfType<MediaKey>().SelectMany(k => k.Each()).SelectMany(k => k.Keys()).ToHashSet();
         // The same goes for what others did with a title that was here, unless it is here again with another file, and with one
         // that has lost its identifiers, as during a refresh of its metadata.
         var offers = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
@@ -296,7 +324,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             });
             // Owned items are the other versions of a title, and also its extras and further parts.
             foreach (var item in result.Items)
-                if ((item.OwnerId == Guid.Empty || item is Video { PrimaryVersionId: not null }) && Main(item) is { } main) history[main.Id] = main;
+                if ((item.OwnerId == Guid.Empty || item is Video { PrimaryVersionId: not null }) && Main(item, user) is { } main) history[main.Id] = main;
         }
         // Titles that are empty now, or that the user cannot see, are not in that scan. They are not history to share.
         var titles = history.Values.Concat(known.Recorded().Where(id => !history.ContainsKey(id)).Select(library.GetItemById).OfType<BaseItem>()).ToArray();
@@ -351,6 +379,16 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
 
     private Dictionary<Guid, BaseItem> Candidates(User user, ProgressPoint[] points) => Catalog(user).Visible(Known(points.Select(p => p.Media).ToArray()));
 
+    // The same titles with the identifiers that this server has too.
+    internal ProgressPoint[] Named(User user, ProgressPoint[] points)
+    {
+        var index = Index(Candidates(user, points).Values.Select(Describe).OfType<MediaKey>());
+        static Dictionary<string, string> Fill(Dictionary<string, string>? own, Dictionary<string, string>? more) =>
+            (own ?? []).Concat(more ?? []).DistinctBy(i => i.Key).ToDictionary();
+        return [.. points.Select(p => p.Media.Keys().SelectMany(k => index[k]).FirstOrDefault(p.Media.SameTitle) is not { } here ? p
+            : p with { Media = p.Media with { Ids = Fill(p.Media.Ids, here.Ids), Series = p.Media.Kind == "Episode" ? Fill(p.Media.Series, here.Series) : null } })];
+    }
+
     // Everything on this server with one of the identifiers of these titles.
     private Guid[] Known(MediaKey[] titles)
     {
@@ -372,7 +410,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
 
     private bool Playing(Guid user, Guid id) =>
         sessions.Sessions.Any(s => s.ContainsUser(user) && s.NowPlayingItem is { } now
-            && (now.Id == id || (library.GetItemById(now.Id) is Video { PrimaryVersionId: { } main } && main == id)));
+            && (now.Id == id || (library.GetItemById(now.Id) is { } other && library.GetItemById(id) is { } title
+                && ImportCatalog.Group(other) == ImportCatalog.Group(title))));
 
     private static LocalPlayback Playback(UserItemData state) =>
         new(state.Played, state.PlaybackPositionTicks, state.LastPlayedDate);
@@ -392,14 +431,19 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             Played = point.Played, PlaybackPositionTicks = point.Position,
             LastPlayedDate = point.ValidClear() || point.PlayedAt == DateTimeOffset.UnixEpoch ? state.LastPlayedDate : point.PlayedAt.UtcDateTime
         };
-        // A title that already holds this state keeps its own date, unless the user played another version later.
-        if (!Same(point, state) || data.GetResumeUserData(user, item) is { } last && last.VersionId != item.Id)
+        // A title that already holds this state keeps its own date, unless the user played another version later. Jellyfin offers
+        // the one with the last date, which must be this one now.
+        var last = Latest(user, [item]).GetValueOrDefault(item.Id) is { } shown && shown.VersionId != item.Id ? shown.UserData : null;
+        if (point.Value > 0 && last?.LastPlayedDate is { } at && !(updated.LastPlayedDate > at)) updated.LastPlayedDate = at.AddTicks(1);
+        if (!Same(point, state) || last != null)
             data.SaveUserData(user, item, updated, UserDataSaveReason.Import, CancellationToken.None);
         // Like Jellyfin, finishing or clearing a title applies to all its versions. Otherwise an old one would still ask to resume.
-        if ((point.Played || point.ValidClear()) && item is Video video && data.GetResumeUserData(user, item) != null)
+        // Another cut keeps its progress, but its mark would still show the whole title as watched.
+        if ((point.Played || point.ValidClear()) && item is Video video && (video.PrimaryVersionId != null || data.GetResumeUserData(user, item) != null))
             foreach (var version in video.GetAllVersions())
-                if (version.Id != item.Id && SameCut(item, version) && data.GetUserData(user, version) is { } old && !Same(point, old))
-                    data.SaveUserData(user, version, new UpdateUserItemDataDto { Played = point.Played, PlaybackPositionTicks = 0 },
+                if (version.Id != item.Id && data.GetUserData(user, version) is { } old && !Same(point, old) && SameCut(item, version) is var same
+                    && (same || (point.ValidClear() && old.Played)))
+                    data.SaveUserData(user, version, new UpdateUserItemDataDto { Played = point.Played, PlaybackPositionTicks = same ? 0 : old.PlaybackPositionTicks },
                         UserDataSaveReason.Import);
         return true;
     }
@@ -409,6 +453,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     {
         var incoming = frame.Points.Where(p => p.Origin != account.Node).ToArray();
         var items = Candidates(user, incoming);
+        var whole = Whole(user, items.Values);
         var index = items.Values.Select(i => (Item: i, Key: Describe(i))).Where(p => p.Key != null)
             .SelectMany(p => p.Key!.Keys().Select(k => (Key: k, p.Item, Media: p.Key!))).ToLookup(p => p.Key);
         var groups = new Dictionary<Guid, List<ProgressPoint>>();
@@ -421,7 +466,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         {
             var matches = point.Media.Keys().SelectMany(k => index[k]).DistinctBy(p => p.Item.Id)
                 .Where(p => p.Media.SameTitle(point.Media)).ToArray();
-            var compatible = matches.Where(p => p.Media.Compatible(point.Media)).ToArray();
+            var compatible = matches.Where(p => p.Media.Compatible(point.Media) && whole.Contains(p.Item.Id)).ToArray();
             if (compatible.Length != 1)
             {
                 if (matches.Length == 0) missing++; else ambiguous++;
@@ -435,6 +480,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var titles = groups.Keys.Select(id => items[id]).ToArray();
         var own = data.GetUserDataBatch(titles, user);
         var states = Shown(user, account, titles, own);
+        var versions = Latest(user, titles);
         foreach (var (id, all) in groups)
         {
             var candidates = SyncFrame.Latest(all);
@@ -442,8 +488,11 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             if (current != null) candidates.Add(current);
             var (heads, head, covered) = account.Weigh(id, Describe(items[id]), candidates);
             var state = states[id];
-            // Starting it again and stopping at once empties the title, but is not progress of its own.
-            var restarted = state is { Played: false, PlaybackPositionTicks: 0 } && account.IsRestarted(id);
+            // Starting it again and stopping at once empties the title, but is not progress of its own. Neither is what is left
+            // in another of its versions from before the known event.
+            var older = current != null && !state.Played && versions.ContainsKey(id) && !(state.LastPlayedDate >= current.PlayedAt.UtcDateTime);
+            var restarted = account.IsRestarted(id) ? state is { Played: false, PlaybackPositionTicks: 0 }
+                : older && account.Expected(id) == current!.Value;
             if (head != null && head.Id == current?.Id)
             {
                 known.Add((id, covered));

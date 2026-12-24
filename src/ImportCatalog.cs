@@ -32,6 +32,12 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
             .ToDictionary(item => item.Id);
     }
 
+    // Versions in different libraries appear apart, and are still one title: the main one, or the first of the others when the
+    // main one is not among them.
+    internal static BaseItem[] Whole(IEnumerable<BaseItem> found) => [.. found.GroupBy(Group)
+        .Select(g => g.FirstOrDefault(i => i.Id == g.Key) ?? g.MinBy(i => i.Id)!)];
+    internal static Guid Group(BaseItem item) => item is Video { PrimaryVersionId: { } main } ? main : item.Id;
+
     private static string Title(BaseItem item) => item is Episode ep
         ? $"{ep.Series?.Name} · S{ep.ParentIndexNumber:00}E{ep.IndexNumber:00} · {ep.Name}"
         : item.ProductionYear is int year ? $"{item.Name} ({year})" : item.Name;
@@ -93,9 +99,9 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
                 return visible.TryGetValue(Guid.Parse(input.Id), out var local) && Matches(input, local)
                     ? new MatchResult(index, "Matched", local.Id.ToString("N"), Title(local))
                     : new MatchResult(index, "Unmatched");
-            // Versions in different libraries appear apart, and are still one title.
-            var found = visible.Values.Where(item => Matches(input, item, partial) && !(item is Video { PrimaryVersionId: { } main }
-                && visible.TryGetValue(main, out var whole) && Matches(input, whole, partial))).Take(2).ToArray();
+            var found = visible.Values.Where(item => Matches(input, item, partial)).ToArray();
+            // Unless the main one has the identifiers of another title.
+            if (!found.Any(item => library.GetItemById(Group(item)) is { } main && main.IsVisibleStandalone(user) && !Matches(input, main, partial))) found = Whole(found);
             return found.Length switch
             {
                 1 => new MatchResult(index, "Matched", found[0].Id.ToString("N"), Title(found[0])),

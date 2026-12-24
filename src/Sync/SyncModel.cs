@@ -84,9 +84,13 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
     internal bool SameTitle(MediaKey other)
     {
         if (Kind != other.Kind) return false;
-        return Agree(Ids, other.Ids) ?? (Kind == "Episode" && Season is >= 0 && Episode is > 0 && Season == other.Season
+        return Agree(Ids, other.Ids) ?? (Kind == "Episode" && Season is >= 0 && Episode is >= 0 && Season == other.Season
             && Episode == other.Episode && Agree(Series, other.Series) == true);
     }
+
+    // A file can hold several episodes. The identifiers of its own are those of the first one.
+    internal IEnumerable<MediaKey> Each() => Last is not { } last || Episode is not { } first ? [this]
+        : [this, .. Enumerable.Range(first + 1, last - first).Select(n => this with { Episode = n, Last = null, Ids = [] })];
 
     // Whether it has every identifier of the other one.
     internal bool Covers(MediaKey other) => other.Keys().All(Keys().Contains);
