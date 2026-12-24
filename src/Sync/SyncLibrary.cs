@@ -205,6 +205,11 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
     {
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
+        // Nobody knows any more in which library a deleted title was.
+        var account = store.Read(user.Id, a => a);
+        var offered = frame.Points.Select(p => p.Id).ToHashSet();
+        var deleted = Deleted(account, account.Local.Where(l => offered.Contains(l.Value.Id)).Select(l => l.Key)).Select(p => p.Id).ToHashSet();
+        if (deleted.Count > 0) frame = frame with { Points = frame.Points.Where(p => !deleted.Contains(p.Id)).ToArray() };
         var ids = Known(frame.Points.Select(p => p.Media).ToArray());
         if (ids.Length == 0) return frame;
         // What is played in any version of a title is recorded under the main one, which may be in another library.
@@ -261,8 +266,25 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (metadataOnly || account.Local.Count == 0) return new([account.Node], [], [], revisions);
         var visible = Catalog(user).Visible(account.Local.Keys.ToArray());
         var points = account.Local.Where(pair => !account.Imported.ContainsKey(pair.Key) && visible.TryGetValue(pair.Key, out var item)
-            && Describe(item) is { } key && key.Compatible(pair.Value.Media)).Select(pair => pair.Value).ToArray();
+            && Describe(item) is { } key && key.Compatible(pair.Value.Media)).Select(pair => pair.Value)
+            .Concat(Deleted(account, account.Local.Keys.Where(id => !visible.ContainsKey(id)))).ToArray();
         return new([account.Node], points, [], revisions);
+    }
+
+    // What the user played here is still true after deleting the file, which many do as soon as they have seen it. The other
+    // servers may not have asked yet. When its title came back with another ID, only the last event counts.
+    private ProgressPoint[] Deleted(SyncAccount account, IEnumerable<Guid> items)
+    {
+        var missing = items.Where(id => !account.Imported.ContainsKey(id)).ToArray();
+        if (missing.Length == 0) return [];
+        HashSet<Guid> present;
+        // One that is hidden from the user, or in a library that is not available now, is still in the database.
+        using (var db = database.CreateDbContext())
+            present = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(missing, e => e.Id).Select(e => e.Id).ToHashSet();
+        var deleted = missing.Where(id => !present.Contains(id)).Select(id => account.Local[id]).ToArray();
+        if (deleted.Length == 0) return [];
+        var index = account.Local.Values.SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
+        return deleted.Where(p => !p.Media.Keys().SelectMany(k => index[k]).Any(q => q.Sequence > p.Sequence && q.Media.SameTitle(p.Media))).ToArray();
     }
 
     private Dictionary<Guid, BaseItem> Candidates(User user, ProgressPoint[] points) => Catalog(user).Visible(Known(points.Select(p => p.Media).ToArray()));

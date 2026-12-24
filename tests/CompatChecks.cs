@@ -422,6 +422,9 @@ internal static class CompatChecks
             store.Update(owner, a => { a.Jellyfin.Single().Rules = new(); return true; });
             check(CompatHub.Sessions(store.Read(owner, a => a)).Count == 0 && System.Text.Json.JsonSerializer.Serialize(
                 hub.Status(store.Read(owner, a => a))).Contains("\"Elsewhere\""), "it is not announced and the profile says why");
+            foreach (var (error, count) in new[] { ("Offline", 1), ("Authorization", 0) })
+                check(hub.Announced(new() { Jellyfin = [new() { Node = Id(5), Server = "D", Url = "https://d.test", User = user, Rules = new(), Error = error }] }).Count == count,
+                    "a session that was closed there does not keep the others waiting");
             hub.Yield(owner, new([], [], ["A"]));
             check(C().Elsewhere, "it keeps waiting while the other server does not answer");
             hub.Yield(owner, new([], [], [], Partial: true));

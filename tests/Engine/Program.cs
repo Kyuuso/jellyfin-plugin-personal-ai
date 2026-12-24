@@ -1,4 +1,7 @@
+using Jellyfin.Plugin.PersonalAI;
 using Jellyfin.Plugin.PersonalAI.Sync;
+using Jellyfin.Plugin.PersonalAI.Wrapped;
+using MediaBrowser.Controller.Library;
 
 var count = 0;
 void Check(bool ok, string why)
@@ -14,6 +17,8 @@ await Forged();
 await Broken();
 await Hidden();
 await Long();
+await Deleted();
+await Watched();
 VersionChecks.Run(Check);
 Console.WriteLine($"{count} checks passed");
 
@@ -141,7 +146,7 @@ async Task Restored()
         Check(a.Account.Untold.Count == 1 && a.Account.Runs.Count == 2, "several starts are told together");
         b.Start();
         var (gone, kept) = (b.Account.Links[0].Id, b.Account.Links[1].Id);
-        await b.Engine.Disconnect(b.User, gone, default);
+        await b.Engine.Disconnect(b.User.Id, gone, default);
         Check(b.Account.Untold.Keys.Single() == kept, "a link that is removed has nothing to be told");
     }
 
@@ -380,20 +385,130 @@ async Task Long()
     Shows(net, 130, "A=seen B=seen", "as the last title is");
 
     // Stopping Jellyfin in the middle keeps what was written, and the rest comes later.
-    using var again = new Network(130, "A", "B");
+    const int all = 4 * SyncLibrary.WritesAtOnce;
+    using var again = new Network(all, "A", "B");
     (a, b) = (again.Sites["A"], again.Sites["B"]);
     await again.Link(a, b);
-    for (var film = 1; film <= 130; film++) a.Play(film, 30);
-    using var stop = new CancellationTokenSource();
+    for (var film = 1; film <= all; film++) a.Play(film, 30);
+    foreach (var (at, parts) in new[] { (30, 1), (130, 3) })
+    {
+        using var stop = new CancellationTokenSource();
+        written = b.Account.Applied.Count;
+        b.Writing = () => { if (++written == at) stop.Cancel(); };
+        var stopped = false;
+        try { await b.Engine.Refresh(b.User, stop.Token, manual: true); } catch (OperationCanceledException) { stopped = true; }
+        Check(stopped && written == parts * SyncLibrary.WritesAtOnce, $"it stops between two parts: {written}");
+        b.Start();
+        Check(b.Account.Applied.Count == written, "what was written is known");
+    }
+    await b.Poll();
+    Check(written == all && b.Account.Applied.Count == all && b.Account.Pending.Length == 0
+        && Enumerable.Range(1, all).All(film => again.Row(film) == "A=30 B=30"), $"and it goes on after starting again: {written}");
+
+    // All the parts in one go, also when the last one is full.
+    for (var film = 1; film <= all; film++) a.Play(film, 60);
     written = 0;
-    b.Writing = () => { if (++written == 60) stop.Cancel(); };
-    var stopped = false;
-    try { await b.Engine.Refresh(b.User, stop.Token, manual: true); } catch (OperationCanceledException) { stopped = true; }
-    Check(stopped && written == 2 * SyncLibrary.WritesAtOnce, $"it stops between two parts: {written}");
-    b.Start();
-    Check(b.Account.Applied.Count == written, "what was written is known");
-    await again.Poll();
-    Check(written == 130 && Enumerable.Range(1, 130).All(film => again.Row(film) == "A=30 B=30"), $"and it goes on after starting again: {written}");
+    b.Writing = () => written++;
+    await b.Poll();
+    Check(written == all && b.Account.Pending.Length == 0 && Enumerable.Range(1, all).All(film => b.Show(film) == "B=60"), $"no part is left out or repeated: {written}");
+
+    // Disconnecting in the middle stops the rest.
+    for (var film = 1; film <= all; film++) a.Play(film, 80);
+    written = 0;
+    Task? leaving = null;
+    b.Writing = () =>
+    {
+        written++;
+        Thread.Sleep(3);
+        leaving ??= Task.Run(() => b.Engine.Disconnect(b.User.Id, b.Account.Links.Single().Id, default));
+    };
+    var changed = false;
+    try { await b.Poll(); } catch (InvalidOperationException) { changed = true; }
+    await leaving!;
+    Check(changed && written < all && b.Account.Links.Count == 0, $"what was not written yet when the link was removed stays as it was: {written}");
+}
+
+// Titles that are deleted as soon as they have been seen.
+async Task Watched()
+{
+    using var net = new Network(4, "A", "B", "C");
+    var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+    await net.Link(a, b);
+    await net.Link(a, c, new(Exclude: [Guid.NewGuid()]));
+    a.Play(1, 40);
+    await net.Poll();
+    a.Connect(linked: false);
+    a.Play(1, -1);
+    a.Play(2, 30);
+    a.Play(3, -1);
+    a.Delete(1);
+    a.Delete(2, hide: true);
+    a.Delete(3);
+    await net.Poll();
+    Check(b.Show(1) == "B=seen" && b.Show(3) == "B=seen", $"what was seen before deleting it is shared: {b.Show(1)} {b.Show(3)}");
+    Check(a.Trakt.Count(t => t.Contains("/sync/history")) == 2, $"also with the services: {string.Join(" ", a.Trakt)}");
+    Check(b.Show(2) == "B=0", "a title that is only hidden is not");
+    Check(c.Show(1) == "C=40" && c.Show(3) == "C=0", "nor one that may have been in an excluded library");
+    b.Mark(1, false);
+    b.Mark(3, false);
+    b.Play(3, 20);
+    await net.Poll();
+    Check(b.Show(1) == "B=0" && b.Show(3) == "B=20", $"and it does not bring back a mark that the other has removed: {b.Show(1)} {b.Show(3)}");
+    Check(a.Account.Conflicts.Count == 0 && b.Account.Conflicts.Count == 0, "and nobody has to choose");
+    a.Play(4, 40);
+    a.Store.RecordImport(a.User.Id, a.Films[3].Id, new(null, false, true, 1, 0, null));
+    a.Delete(4);
+    await net.Poll();
+    Check(b.Show(4) == "B=0", "nor is it shared when an import changed the title afterwards");
+
+    // Its file was replaced by another one, which was played before anyone knew that they are the same title.
+    using var other = new Network(4, "A", "B", "C");
+    (a, b, c) = (other.Sites["A"], other.Sites["B"], other.Sites["C"]);
+    await other.Link(a, b);
+    b.Play(3, 10);
+    await other.Poll();
+    a.Play(3, 40);
+    a.Delete(3);
+    a.Films[3].ProviderIds["Tmdb"] = a.Films[2].ProviderIds["Tmdb"];
+    a.Play(4, -1);
+    await other.Link(a, c, new(Relay: false));
+    await other.Poll();
+    Check(c.Show(3) == "C=seen", $"only the last event of the title counts: {c.Show(3)}");
+}
+
+// Users deleted while the plugin was not loaded leave nothing.
+async Task Deleted()
+{
+    using var net = new Network(2, "A", "B");
+    var (a, b) = (net.Sites["A"], net.Sites["B"]);
+    await net.Link(a, b);
+    var folder = Path.Combine(net.Folder, "A");
+    var (gone, stays, damaged) = (a.User.Id, Guid.NewGuid(), Guid.NewGuid());
+    var keys = new AccessStore(Path.Combine(folder, "keys.json"));
+    var imports = new ImportStore(Path.Combine(folder, "imports"));
+    using var requests = new SeerrHub(Path.Combine(folder, "requests"), keys, null, null);
+    var plays = new PlayStore(Path.Combine(folder, "wrapped"));
+    foreach (var owner in new[] { gone, stays })
+    {
+        Check(keys.TryIssue(owner, "Agent", new Scopes(Library: true), out _), "a key of each user");
+        imports.Save(owner, new(Guid.NewGuid(), Guid.Empty, "File", "File", DateTimeOffset.UtcNow, 0, []));
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(folder, "requests")).FullName, $"{owner:N}.json"), "[]");
+    }
+    // One thing of each of these other users is all that is left.
+    var (agent, requested) = (Guid.NewGuid(), Guid.NewGuid());
+    Check(keys.TryIssue(agent, "Agent", new Scopes(Library: true), out _), "a key of a user with nothing else");
+    File.WriteAllText(Path.Combine(folder, "requests", $"{requested:N}.json.damaged"), "?");
+    File.WriteAllText(Path.Combine(folder, "sync", $"{damaged:N}.json"), "?");
+    a.Start();
+    string[] Left(Guid owner) => [.. Directory.GetFileSystemEntries(folder, $"{owner:N}*", SearchOption.AllDirectories).Select(Path.GetFileName)!,
+        .. keys.List(owner).Select(k => k.Name)];
+    async Task Sweep(params Guid[] users) => await new DeletedUsers(Double.Of<IUserManager>(("GetUsersIds", _ => users)), a.Engine, keys, imports,
+        requests, plays, new PlayTracker(plays, TimeProvider.System)).Sweep();
+    await Sweep();
+    Check(Left(gone).Length == 4 && new[] { damaged, agent, requested }.All(u => Left(u).Length == 1), "nothing is deleted when the users cannot be read");
+    await Sweep(stays);
+    Check(new[] { gone, damaged, agent, requested }.All(u => Left(u).Length == 0) && Left(stays).Length == 3, "only what belonged to deleted users goes");
+    Check(b.Account.Links.Count == 0, "and the other server knows that the link ended");
 }
 
 // The names of the other servers of A.

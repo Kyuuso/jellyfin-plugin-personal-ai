@@ -83,6 +83,10 @@ internal static class VersionChecks
         Set(main, false, 0);
         Set(other, false, 500, day);
         Set(third, true, 0, day);
+        var again = catalog.WithVersions(Row(true), main);
+        states[third.Id].PlaybackPositionTicks = 400;
+        check(again.Versions!.Length == 1 && catalog.WithVersions(Row(true), main).Versions!.Length == 2, "one that is played and still asks to resume changes too");
+        states[third.Id].PlaybackPositionTicks = 0;
         var done = Confirm(true);
         check(Now() == "seen0 seen0 seen0" && states[other.Id].LastPlayedDate == day, "a title marked by an import is marked in all its versions, or an old one would still ask to resume");
         check(done.Versions is [{ Position: 500 }] && saved.Count(i => i == third.Id) == 0, "one that already was like that is not touched");
@@ -124,6 +128,8 @@ internal static class VersionChecks
         Set(other, false, 200, day.AddDays(-9));
         check(Versions.Shown(data, [main], user)[main.Id] is { Played: false, PlaybackPositionTicks: 300 } half && half.LastPlayedDate == day.AddDays(-5),
             "but progress stays on its own version");
+        Set(main, true, 0, day.AddDays(-20));
+        check(Versions.Shown(data, [main], user)[main.Id] is { Played: true } both && both.LastPlayedDate == day.AddDays(-9), "and its own mark stays");
         last = main.Id;
         check(ReferenceEquals(Versions.Shown(data, [main], user)[main.Id], states[main.Id]), "its own data needs no change");
 

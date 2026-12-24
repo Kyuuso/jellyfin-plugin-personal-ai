@@ -8,6 +8,7 @@ using Jellyfin.Plugin.PersonalAI.Wrapped;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
@@ -58,23 +59,53 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton(provider => new PlayGuests(provider.GetRequiredService<PlayStore>(), provider.GetRequiredService<PlayLibrary>().Titles));
         services.AddHostedService<PlayRecorder>();
         services.AddHostedService<ProfileLink>();
-        services.AddScoped<IEventConsumer<UserDeletedEventArgs>, DeletedUser>();
+        services.AddSingleton<DeletedUsers>();
+        services.AddHostedService<Leftovers>();
+        services.AddScoped<IEventConsumer<UserDeletedEventArgs>>(provider => provider.GetRequiredService<DeletedUsers>());
     }
 }
 
 // Without this, the history and the tokens of a deleted user stay on disk, and nobody can withdraw them.
-internal sealed class DeletedUser(SyncEngine engine, AccessStore keys, ImportStore imports, SeerrHub requests, PlayStore plays, PlayTracker tracker)
-    : IEventConsumer<UserDeletedEventArgs>
+internal sealed class DeletedUsers(IUserManager users, SyncEngine engine, AccessStore keys, ImportStore imports, SeerrHub requests,
+    PlayStore plays, PlayTracker tracker) : IEventConsumer<UserDeletedEventArgs>
 {
-    public async Task OnEvent(UserDeletedEventArgs eventArgs)
+    public Task OnEvent(UserDeletedEventArgs eventArgs) => Forget(eventArgs.Argument.Id);
+
+    // The ones that were deleted while the plugin was not loaded. The Wrapped looks for its own, see PlayStore.Tidy.
+    internal async Task Sweep()
     {
-        var owner = eventArgs.Argument.Id;
-        // A step that fails, for example with a full disk, must not leave the rest behind. Jellyfin logs the error.
-        await Task.WhenAll(engine.Forget(eventArgs.Argument), requests.Erase(owner),
-            Task.Run(() => imports.Erase(owner)),
-            Task.Run(() => { tracker.Drop(owner); plays.Forget(owner); }),
-            Task.Run(() => { foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id); }));
+        // Before the list of users, so that somebody created meanwhile is not taken for a deleted one.
+        var owners = engine.Store.Stored().Concat(keys.Owners()).Concat(imports.Owners()).Concat(requests.Owners()).Distinct().ToArray();
+        var known = users.GetUsersIds().ToHashSet();
+        // Jellyfin always has a user, so none means that the list could not be read.
+        if (known.Count > 0) await Task.WhenAll(owners.Where(owner => !known.Contains(owner)).Select(Forget));
     }
+
+    // A step that fails, for example with a full disk, must not leave the rest behind. Jellyfin logs the error.
+    private Task Forget(Guid owner) => Task.WhenAll(engine.Forget(owner), requests.Erase(owner),
+        Task.Run(() => imports.Erase(owner)),
+        Task.Run(() => { tracker.Drop(owner); plays.Forget(owner); }),
+        Task.Run(() => { foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id); }));
+}
+
+// Jellyfin does not start if one of its services cannot be created, and a damaged file of keys prevents creating the others.
+internal sealed class Leftovers(IServiceProvider services, ILogger<Leftovers> logger) : IHostedService
+{
+    // Jellyfin must not wait for it to start.
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _ = Task.Run(async () =>
+        {
+            try { await services.GetRequiredService<DeletedUsers>().Sweep(); }
+            catch (Exception ex)
+            {
+                logger.LogWarning("Jellyfin Personal Sync & AI could not look for the data of deleted users ({Kind})", ex.GetType().Name);
+            }
+        }, cancellationToken);
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
 // File Transformation provides the web hook. Never rewrite Jellyfin's index.html on disk.

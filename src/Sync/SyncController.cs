@@ -79,7 +79,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
                     await Engine.Confirm(user, request.Id.Value, ct);
                     return NoContent();
                 case "Unlink" when request.Id.HasValue:
-                    await Engine.Disconnect(user, request.Id.Value, ct);
+                    await Engine.Disconnect(user.Id, request.Id.Value, ct);
                     return NoContent();
                 case "Now":
                     if (!Engine.Manual.TryStart(id))

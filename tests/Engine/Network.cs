@@ -70,7 +70,7 @@ internal sealed class Site
     private static readonly long Length = TimeSpan.FromMinutes(100).Ticks;
     private readonly Network _network;
     private readonly string _folder;
-    private readonly IDbContextFactory<JellyfinDbContext> _database;
+    private readonly Database _database;
     private readonly ProviderVault _vault = new(RandomNumberGenerator.GetBytes(32));
     private Dictionary<Guid, UserItemData> _states = [];
     private Dictionary<Guid, UserItemData> _saved = [];
@@ -95,7 +95,7 @@ internal sealed class Site
 
     private sealed class Library(Site site) : Folder
     {
-        protected override QueryResult<BaseItem> GetItemsInternal(InternalItemsQuery query) => new(site.Films
+        protected override QueryResult<BaseItem> GetItemsInternal(InternalItemsQuery query) => new(site.Films.Where(f => !site.Gone.Contains(f.Id))
             .Where(f => query.ItemIds is not { Length: > 0 } ids || ids.Contains(f.Id))
             .Where(f => query.IsPlayed != true || site.Read(f.Id).Played)
             .Where(f => query.IsResumable != true || site.Read(f.Id).PlaybackPositionTicks > 0).ToArray<BaseItem>());
@@ -182,7 +182,13 @@ internal sealed class Site
 
     internal SyncAccount Account => Store.Read(User.Id, a => a);
     internal Guid Node => Account.Node;
-    internal async Task Poll() => await Engine.Refresh(User, default, manual: true);
+    internal async Task Poll()
+    {
+        await Engine.Refresh(User, default, manual: true);
+        var account = Account;
+        if (account.Local.Keys.Any(account.Applied.ContainsKey)) throw new Exception("a title has one known event, of this server or of another");
+        if (account.Covered.Keys.Any(id => !account.Applied.ContainsKey(id) && !account.Local.ContainsKey(id))) throw new Exception("nothing is covered without a known event");
+    }
 
     // Minutes of a film of 100, or -1 to finish it.
     internal void Play(int film, int minutes)
@@ -202,6 +208,13 @@ internal sealed class Site
         var state = Read(id);
         (state.Played, state.PlaybackPositionTicks, state.LastPlayedDate) = (played, 0, played ? DateTime.UtcNow : null);
         Save(id, state, UserDataSaveReason.TogglePlayed);
+    }
+
+    // Its file and its place in the database. Without the second, the title is only hidden from the user.
+    internal void Delete(int film, bool hide = false)
+    {
+        Gone.Add(Films[film - 1].Id);
+        if (!hide) _database.Delete(Films[film - 1].Id);
     }
 
     internal bool Asks(int film) => Store.Read(User.Id, a => a.Conflicts.Any(c => c.Item == Films[film - 1].Id));
@@ -258,7 +271,12 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
     internal Database(string path, IEnumerable<BaseItem> titles)
     {
         _connection = "Data Source=" + path;
-        using (var db = CreateDbContext()) db.Database.EnsureCreated();
+        using (var db = CreateDbContext())
+        {
+            db.Database.EnsureCreated();
+            db.Set<BaseItemEntity>().AddRange(titles.Select(t => new BaseItemEntity { Id = t.Id, Type = "Movie" }));
+            db.SaveChanges();
+        }
         using var open = new SqliteConnection(_connection);
         open.Open();
         foreach (var title in titles)
@@ -269,6 +287,13 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
             insert.Parameters.AddWithValue("$value", title.ProviderIds["Tmdb"]);
             insert.ExecuteNonQuery();
         }
+    }
+
+    internal void Delete(Guid title)
+    {
+        using var db = CreateDbContext();
+        db.Set<BaseItemProvider>().Where(p => p.ItemId == title).ExecuteDelete();
+        db.Set<BaseItemEntity>().Where(e => e.Id == title).ExecuteDelete();
     }
 
     public JellyfinDbContext CreateDbContext() => new(new DbContextOptionsBuilder<JellyfinDbContext>().UseSqlite(_connection).Options,

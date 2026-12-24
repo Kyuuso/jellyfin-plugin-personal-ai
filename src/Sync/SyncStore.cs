@@ -71,6 +71,8 @@ internal sealed class SyncStore
     internal bool Applying(Guid owner) => Monitor.IsEntered(Gate(owner));
 
     internal Guid[] Owners() => _accounts.Keys.ToArray();
+    // Also the accounts that were not loaded.
+    internal Guid[] Stored() => SafeFile.Owners(_folder);
     internal Guid[] Active()
     {
         return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)

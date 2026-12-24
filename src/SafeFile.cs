@@ -14,6 +14,11 @@ internal static class SafeFile
         File.Move(temp, path, overwrite: true);
     }
 
+    // The accounts that have a file or a folder with their ID here, also a damaged one or half of an interrupted write.
+    internal static Guid[] Owners(string folder) => !Directory.Exists(folder) ? [] : Directory.GetFileSystemEntries(folder)
+        .Select(p => Guid.TryParseExact(Path.GetFileName(p).Split('.')[0], "N", out var owner) ? owner : Guid.Empty)
+        .Where(owner => owner != Guid.Empty).Distinct().ToArray();
+
     // Also what an interrupted write left behind.
     internal static void Erase(string path)
     {

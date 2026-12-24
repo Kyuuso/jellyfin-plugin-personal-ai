@@ -751,6 +751,25 @@ def seek(site, item, ticks):
     call(site, "/UserItems/" + item + "/UserData", "POST", {"ItemId": item, "PlaybackPositionTicks": ticks, "Played": False})
 
 
+def manage(path, method="POST", body=None):
+    """On C. Signing in again ends the earlier session of the administrator."""
+    use("c")
+    token = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
+    api(path, method, body, token=token)
+
+
+def scan(done):
+    """Until the copies of the film on C are the expected ones."""
+    manage("/Library/Refresh")
+    for _ in range(60):
+        found = [m["Id"] for m in call("c", "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
+                 if m.get("ProviderIds", {}).get("Tmdb") == "87001" and m.get("RunTimeTicks")]
+        if done(found):
+            return found
+        time.sleep(1)
+    raise AssertionError(("the library was not updated", found))
+
+
 def versions_lab():
     """A holds two versions of one film. Jellyfin keeps separate progress for each file."""
     login()
@@ -972,21 +991,6 @@ def versions_lab():
     call("c", "/UserPlayedItems/" + copy, "DELETE")
     sync("c", "Now")
 
-    def manage(path, method="POST", body=None):
-        """Signing in again ends the earlier session of the administrator."""
-        use("c")
-        token = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
-        api(path, method, body, token=token)
-
-    def scan(done):
-        manage("/Library/Refresh")
-        for _ in range(60):
-            found = [m["Id"] for m in call("c", "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
-                     if m.get("ProviderIds", {}).get("Tmdb") == "87001" and m.get("RunTimeTicks")]
-            if done(found):
-                return found
-            time.sleep(1)
-        raise AssertionError(("the library was not updated", found))
     file = next(Path("/replace").glob("Versions*/*.mp4"))
 
     @contextmanager
@@ -1843,6 +1847,75 @@ def waiting_lab(step):
     print("PASS - a server that has nothing to do with D does not keep the other connection waiting", flush=True)
 
 
+def deleted_lab():
+    """What is seen on C and deleted there before anyone asks still reaches A, unless C keeps some library for itself."""
+    items = fresh("ac")
+    folders = {f["Name"]: f["Id"] for f in status("c")["Folders"]}
+    file = next(Path("/replace").glob("Versions*/*.mp4"))
+    hidden = file.with_suffix(".off")
+    link = preview("a", "c", "Merge")["Id"]
+    sync("c", "Confirm", Id=link)
+    def rules(site, **changes):
+        sync(site, "Rules", Id=link, Rules=dict(dict(Send=15, Receive=15, Relay=True, Forward=True, Exclude=[], Services=0), **changes))
+    played("c", items["c"], 0, 20)
+    sync("a", "Now")
+    assert progress("a", items["a"]) == (12000000000, False), progress("a", items["a"])
+    rules("a", Receive=0)
+    call("c", "/UserPlayedItems/" + items["c"], "POST", {})
+    file.rename(hidden)
+    try:
+        scan(lambda found: not found)
+        rules("c", Exclude=[next(i for name, i in folders.items() if name != "Local")])
+        rules("a")
+        sync("a", "Now")
+        assert progress("a", items["a"]) == (12000000000, False), "a deleted title is offered although some library is excluded"
+        rules("c")
+        sync("a", "Now")
+        assert progress("a", items["a"]) == (0, True), ("what was seen before deleting it is lost", progress("a", items["a"]))
+    finally:
+        hidden.rename(file)
+        scan(lambda found: found == [items["c"]])
+    for site in "caca":
+        sync(site, "Now")
+    assert progress("a", items["a"]) == (0, True) and not disputed("a", items["a"]) and not disputed("c", items["c"])
+    reset()
+    print("PASS - what was seen before deleting the file is shared", flush=True)
+
+
+def relinked_lab():
+    """A and C know the same playback from D before they are linked, and are linked again later."""
+    items = fresh("acd")
+    def agree(minutes, *order):
+        for site in order:
+            sync(site, "Now")
+        seen = {s: progress(s, items[s]) for s in "acd"}
+        assert set(seen.values()) == {(minutes * 600000000, False) if minutes else (0, True)}, (minutes, seen)
+        assert not disputed("a", items["a"]) and not disputed("c", items["c"]), (minutes, status("a")["Conflicts"], status("c")["Conflicts"])
+    def link():
+        sync("c", "Confirm", Id=preview("a", "c", "Merge")["Id"])
+    quick("a")
+    played("a", items["a"], 0, 20)
+    sync("a", "Now")
+    quick("c")
+    agree(20, "c", "a")
+    link()
+    agree(20, "a", "c", "a", "c")
+    played("c", items["c"], 20, 30)
+    agree(30, "a", "c", "a", "c")
+    sync("a", "Unlink", Id=status("a")["Links"][0]["Id"])
+    agree(30, "a", "c", "a", "c")
+    played("a", items["a"], 30, 35)
+    agree(35, "a", "c", "a")
+    link()
+    agree(35, "a", "c", "a", "c")
+    played("d", items["d"], 35, 40)
+    agree(40, "a", "c", "a", "c")
+    call("c", "/UserPlayedItems/" + items["c"], "POST", {})
+    agree(0, "a", "c", "a", "c")
+    reset()
+    print("PASS - linking again asks nothing about what both already had", flush=True)
+
+
 def replaced_lab():
     """C is retired and B replaces it. What A received from C must reach B, whatever else A is connected to."""
     for other in (True, False):
@@ -2222,6 +2295,10 @@ if __name__ == "__main__":
         waiting_lab(sys.argv[1])
     elif sys.argv[1] == "replaced":
         replaced_lab()
+    elif sys.argv[1] == "deleted":
+        deleted_lab()
+    elif sys.argv[1] == "relinked":
+        relinked_lab()
     elif sys.argv[1] in ("backup", "advance", "damaged", "restored"):
         restore_lab(sys.argv[1])
     elif sys.argv[1] == "provider_order":

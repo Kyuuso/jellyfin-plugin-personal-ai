@@ -285,9 +285,9 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"personal-sync/plain/{c.User:N}")));
     internal static Dictionary<Guid, string> Sessions(SyncAccount a) =>
         a.Jellyfin.Where(c => Open(c) && !c.Elsewhere).ToDictionary(c => c.Node, Identity);
-    // One that this server cannot use any more must not keep the others waiting.
-    internal Dictionary<Guid, string> Announced(SyncAccount a) =>
-        Sessions(a).Where(s => a.Jellyfin.Any(c => c.Node == s.Key && Find(c.Server)?.Url == c.Url)).ToDictionary();
+    // One that this server cannot use any more, for example because it was closed there, must not keep the others waiting.
+    internal Dictionary<Guid, string> Announced(SyncAccount a) => Sessions(a).Where(s => a.Jellyfin.Any(c => c.Node == s.Key
+        && c.Error != "Authorization" && Find(c.Server)?.Url == c.Url)).ToDictionary();
 
     // Two linked servers cannot use the same account of a plain Jellyfin. Each one would take what the other wrote there
     // for new activity of that Jellyfin, and the user would be asked to choose between two points of the same playback.

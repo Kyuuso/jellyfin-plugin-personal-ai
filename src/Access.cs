@@ -63,6 +63,11 @@ public sealed class AccessStore
         lock (_gate) return _grants.Where(g => g.Owner == owner).Select(g => g.Info).ToArray();
     }
 
+    internal Guid[] Owners()
+    {
+        lock (_gate) return _grants.Select(g => g.Owner).Distinct().ToArray();
+    }
+
     internal bool TryIssue(Guid owner, string? name, Scopes? permissions, out Issued? issued)
     {
         issued = null;

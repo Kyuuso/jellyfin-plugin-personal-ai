@@ -75,6 +75,8 @@ public sealed class SeerrHub : IDisposable
         finally { gate.Release(); }
     }
 
+    internal Guid[] Owners() => SafeFile.Owners(_root);
+
     internal async Task Erase(Guid owner)
     {
         var gate = Gate(owner);

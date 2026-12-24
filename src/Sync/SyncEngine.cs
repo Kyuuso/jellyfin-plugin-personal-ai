@@ -535,28 +535,28 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     internal async Task<bool> Resolve(User user, Guid item, Guid choice, string version, CancellationToken ct)
     {
         var snapshot = store.Read(user.Id, a => a);
-        var frame = await Gather(user, [], false, ct);
+        var frame = compat.Yield(user.Id, await Gather(user, [], false, ct));
         return store.Reconcile(user.Id, snapshot, current => catalog.Resolve(user, current, item, choice, version, frame));
     }
 
-    internal async Task Disconnect(User user, Guid id, CancellationToken ct)
+    internal async Task Disconnect(Guid owner, Guid id, CancellationToken ct)
     {
-        if (store.Revoke(user.Id,id) is { } link)
+        if (store.Revoke(owner,id) is { } link)
             await Call(link.Peer,link.Operation,new(id,link.Token,link.Node),ct);
     }
 
     // Everything is removed here before the first answer, so a server that is down does not keep it.
-    internal async Task Forget(User user)
+    internal async Task Forget(Guid owner)
     {
-        var account = store.Read(user.Id, a => a);
+        var account = store.Read(owner, a => a);
         try
         {
             await Task.WhenAll([
-                ..account.Links.Select(l => l.Id).Concat(account.Drafts.Select(d => d.Id)).Select(id => Disconnect(user, id, CancellationToken.None)),
-                ..account.Providers.Select(p => providers.Remove(user.Id, p.Provider, p.Authorization)),
-                ..account.Jellyfin.Select(c => compat.Manage(user.Id, c.Server, c.Node, null))]);
+                ..account.Links.Select(l => l.Id).Concat(account.Drafts.Select(d => d.Id)).Select(id => Disconnect(owner, id, CancellationToken.None)),
+                ..account.Providers.Select(p => providers.Remove(owner, p.Provider, p.Authorization)),
+                ..account.Jellyfin.Select(c => compat.Manage(owner, c.Server, c.Node, null))]);
         }
-        finally { store.Erase(user.Id); }
+        finally { store.Erase(owner); }
     }
 
     internal async Task<SyncReply> Receive(string peer, string action, SyncWire wire, CancellationToken ct)

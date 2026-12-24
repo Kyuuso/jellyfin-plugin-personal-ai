@@ -111,6 +111,8 @@ Invoke-LabPhase handover
 Invoke-LabPhase waiting
 Invoke-OfflinePhase b waited
 Invoke-LabPhase replaced
+Invoke-LabPhase deleted
+Invoke-LabPhase relinked
 # Jellyfin writes some environment variables to its log. None of them can be a secret.
 $services = (Get-Content -LiteralPath $compose -Raw | ConvertFrom-Json).services
 foreach ($site in @('a','b','c')) {
