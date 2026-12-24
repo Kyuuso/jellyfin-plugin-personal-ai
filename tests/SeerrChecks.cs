@@ -127,6 +127,10 @@ internal static class SeerrChecks
             stub.Unlinked = false;
             check((await Act(send, "Send", new("Movie", Title: "Dune"))).Status == "Ambiguous", "homonyms");
             check((await Act(send, "Search", new("Movie", Title: " dune ", Year: 2021))).Match?.Tmdb == 42, "title and year");
+            stub.Pages = 2;
+            check(await Act(send, "Search", new("Movie", Title: "Dune", Year: 2021)) is { Status: "Ambiguous", Match: null, Candidates.Length: 2 }, "with more pages there could be another one");
+            check((await Act(send, "Search", new("Movie", ProviderIds: new() { ["Tmdb"] = "42" }))).Match?.Tmdb == 42, "an ID needs no pages");
+            stub.Pages = 1;
             check((await Act(send, "Send", film with { Year = 1984 })).Status == "Mismatch", "mismatched year");
             check((await Act(send, "Send", show with { Url = null, ProviderIds = new() { ["Tmdb"] = "73", ["Tvdb"] = "5" } })).Status == "Mismatch", "contradictory providers");
             check((await Act(send, "Search", film with { ProviderIds = new() { ["Tvdb"] = "5" } })).Status == "Matched",
@@ -284,6 +288,7 @@ internal static class SeerrChecks
         public bool LimitPost, DenyPost, ConsumeSlot, FailRecheck, QuotaUnavailable;
         public string? LastBody;
         public Action? OnPost;
+        public int Pages = 1;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
         {
             Calls++;
@@ -308,7 +313,7 @@ internal static class SeerrChecks
                 object[] results = query.Contains("imdb:tt1234567") ? [dune] : query.Contains("tvdb:900") ? [tv] : query.Contains("tvdb:") ? [] :
                     [tv, dune, new { id = 43, mediaType = "movie", title = "Dune", releaseDate = "1984-12-01" },
                         new { id = 44, mediaType = "movie", title = "", releaseDate = "" }];
-                return Reply(new { totalPages = 1, results });
+                return Reply(new { totalPages = Pages, results });
             }
             if (path.StartsWith("/sub/api/v1/movie/")) return Reply(new { id = int.Parse(path.Split('/').Last()), title = "Dune",
                 releaseDate = "2021-09-10", imdbId = "tt1234567", mediaInfo = new { status = Available ? 5 : 1 } });

@@ -4,7 +4,7 @@ Disponible en la rama de desarrollo de Jellyfin Personal Sync & AI. La versión 
 
 ## Para el administrador
 
-1. Vincula Seerr con el mismo servidor de Jellyfin. Importa los usuarios que podrán hacer peticiones o deja que entren primero en Seerr con su cuenta de Jellyfin. Revisa sus permisos de petición, límites y aprobación automática en Seerr.
+1. Usa Seerr 3.3.0 o posterior. Las versiones anteriores no tienen la búsqueda de cuentas por el identificador de Jellyfin, y todas parecen sin vincular (`NotLinked`). En los ajustes de red de Seerr, deja desactivada la protección CSRF. Con ella, Seerr rechaza con un 403 las peticiones de cualquier programa externo y la propuesta se cierra como `SeerrDenied`. Vincula Seerr con el mismo servidor de Jellyfin. Importa los usuarios que podrán hacer peticiones o deja que entren primero en Seerr con su cuenta de Jellyfin. Revisa sus permisos de petición, límites y aprobación automática en Seerr.
 2. Configura estas variables de entorno en el contenedor de **Jellyfin**. Usa la URL base de Seerr, con su subruta si la tiene, sin añadir `/api/v1`. Usa un secreto privado para el valor de la clave de servidor de Seerr. El ejemplo de Compose lee ese valor de la variable `SEERR_API_KEY` del administrador.
 
 ```yaml
@@ -53,8 +53,10 @@ Usa HTTPS, la cabecera `X-AI-Key` y un cuerpo JSON. No añadas identificadores d
 ```bash
 curl -sS 'https://jellyfin.example.org/AI/Requests/Search' \
   -H "X-AI-Key: $AI_KEY" -H 'Content-Type: application/json' \
-  -d '{"Type":"Movie","Title":"Dune","Year":2021}'
+  -d '{"Type":"Movie","ProviderIds":{"Tmdb":"438631"}}'
 ```
+
+Un título con su año también sirve, por ejemplo `{"Type":"Movie","Title":"Dune","Year":2021}`. Si Seerr encuentra más de una página de resultados, la respuesta es `Ambiguous`, con los candidatos de la primera. Elige uno y repite la llamada con su identificador.
 
 - **Consultar cuota** con `GET /AI/Requests/Quota` y la misma cabecera. Devuelve `Movie` para películas y `Tv` para temporadas. Usa `Remaining` y `Restricted` para decidir si cabe la selección. `Limit` es el máximo y `Days` la duración del periodo. Si Seerr no indica un límite y `Restricted` es falso, no hay tope. No calcules una fecha exacta de renovación a partir de `Days`.
 - **Buscar** con `POST /AI/Requests/Search`. Devuelve `Status` y, según el caso, `Match` o `Candidates`. Contrasta el título, año, tipo e identificadores con lo que pidió la persona. Con el permiso adicional `Availability`, una coincidencia válida incluye la comprobación en `Availability`.
@@ -86,7 +88,11 @@ Se interpretan localmente los enlaces oficiales a fichas de IMDb, TMDB y TVDB. E
 | `Unavailable`, `Duplicate` | La selección ya está disponible, bloqueada, en trámite o coincide con otra petición. Una temporada nueva se puede pedir aunque Seerr dé la serie por disponible. Revisa Seerr antes de cambiar la selección. |
 | `AvailableHere`, `AvailableElsewhere`, `AvailabilityUnknown` | Revisa `Availability.Servers` y explica al usuario qué copias se han encontrado o qué servidor no respondió. Si hay una petición pendiente, solo su perfil puede autorizarla. |
 | `Uncertain` | Se perdió la confirmación o la respuesta no acredita todas las temporadas. No repitas el envío. El usuario debe revisar Seerr y archivar el aviso en su perfil. |
-| `Disabled`, `NotLinked`, `IdentityMismatch` | Revisa la configuración y la vinculación de la cuenta en Seerr. |
+| `SeerrError` | Seerr no respondió, o respondió algo que no se entiende. También ocurre con un identificador de TMDB que no existe. Comprueba el identificador antes de repetir. |
+| `SeerrRejected` | Seerr no admite la petición tal como está. No la repitas sin cambios. |
+| `InvalidInput`, `ProviderIdRequired` | Corrige el cuerpo de la llamada. El segundo indica que falta un identificador. |
+| `AvailabilityChanged` | Los vínculos o sus permisos cambiaron durante la consulta. Repítela. |
+| `Disabled`, `NotLinked`, `IdentityMismatch` | Revisa la configuración, la versión de Seerr y la vinculación de la cuenta en él. |
 | `Forbidden`, `Revoked`, `SeerrDenied` | Revisa los permisos de la clave, los de Seerr y la cuota. |
 | `QuotaExceeded` | `Required` indica el coste de la selección y `Quota` contiene los límites actuales. Si se agota la cuota entre la validación y el envío de una propuesta, esta sigue pendiente. Cuando se recupere la cuota, el titular debe volver a confirmarla. No hay reenvío automático. Consulta al usuario antes de reducir la selección. |
 | `Busy`, `RateLimited`, `ReviewRequired` | Espera o pide al usuario que revise las peticiones pendientes. Si Seerr limita el envío de una propuesta ya confirmada, sigue pendiente y el titular puede confirmarla más tarde. |
@@ -95,7 +101,7 @@ Los fallos de permisos, vinculación o conexión pueden devolver HTTP 4xx o 5xx.
 
 ### Consultar sin crear peticiones
 
-Usa `POST /AI/Availability` con `X-AI-Key`. Acepta una referencia inequívoca de IMDb, TMDB o TVDB en `ProviderIds` o una URL con identificador. Un nombre o un enlace sin identificador devuelve `ProviderIdRequired`. Si solo tienes un título, resuélvelo antes mediante la búsqueda de Seerr cuando tengas permiso.
+Usa `POST /AI/Availability` con `X-AI-Key`. Acepta una referencia inequívoca de IMDb, TMDB o TVDB en `ProviderIds` o una URL con identificador. Envía todos los identificadores que conozcas: un servidor que solo tenga guardado el de TMDB no reconoce el título por el de TVDB y responde `NotFound`. Un nombre o un enlace sin identificador devuelve `ProviderIdRequired`. Si solo tienes un título, resuélvelo antes mediante la búsqueda de Seerr cuando tengas permiso.
 
 ```json
 {"Type":"Movie","ProviderIds":{"Tmdb":"157336"}}
