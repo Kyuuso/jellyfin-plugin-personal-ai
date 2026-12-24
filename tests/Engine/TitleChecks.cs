@@ -547,6 +547,36 @@ internal static class TitleChecks
             await net.Poll();
             check(Files(a, 1) == "60", $"nor does it ask later: {Files(a, 1)}");
         }
+        // What another version had long ago says nothing about what was started again, or about what another plugin emptied.
+        // Starting a title again does not remove its mark, so only a plugin empties what was watched.
+        foreach (var (played, plugin) in new[] { (50, false), (50, true), (-1, true) })
+        foreach (var watched in new[] { true, false })
+        foreach (var rate in new[] { true, false })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Play(1, played);
+            await net.Poll();
+            var version = a.Version(1);
+            a.Quiet(version, watched, watched ? 0 : 20, DateTime.UtcNow.AddDays(-300));
+            await net.Poll();
+            var known = played < 0 ? "B=seen" : "B=50";
+            check(b.Show(1) == known, $"what a version had long ago does not hide what was played, {played} {watched}: {b.Show(1)}");
+            if (plugin) a.Clear(1);
+            else
+            {
+                a.Begin(1);
+                a.Play(1, 0);
+            }
+            await net.Poll();
+            a.Delete(version);
+            await net.Poll();
+            if (rate) a.Rate(1, 8);
+            else b.Play(1, played < 0 ? -1 : 60);
+            await net.Poll();
+            check(b.Show(1) == (rate || played < 0 ? known : "B=60") && a.Account.Conflicts.Count == 0,
+                $"nothing is removed nor asked, whatever another version had, played {played}, plugin {plugin}, watched {watched}, rate {rate}: {Files(a, 1)} {b.Show(1)} {a.Account.Conflicts.Count}");
+        }
         // A program, or another plugin, empties every file of the title.
         foreach (var plugin in new[] { false, true })
             foreach (var played in new[] { -1, 50 })

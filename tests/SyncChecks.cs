@@ -1248,6 +1248,15 @@ internal static class SyncChecks
         check(!Moved().IsBehind(to, movie, State(0, null), to, id => id == from) && Moved().IsBehind(to, movie, State(0, null), to, id => id == to), "while the file that was played is one of the title, somebody has emptied it");
         check(Moved().IsBehind(to, movie, State(20 * minute, old), to, id => id == from) && !Moved().IsBehind(to, movie, State(20 * minute, old), from, id => id == from)
             && !Moved().IsBehind(to, movie, State(20 * minute, DateTimeOffset.UtcNow.AddMinutes(1)), to, id => id == from), "but older progress in another one is from before");
+        // A file was emptied, and the title shows what another one has.
+        foreach (var (known, shown) in new[] { (true, true), (true, false), (false, true), (false, false) })
+        {
+            var a = new SyncAccount();
+            a.Accept(to, ProgressPoint.New(Guid.NewGuid(), 1, movie, known ? 0 : 40 * minute, known, now, []));
+            check(!a.Leave(to, from, shown, to) && !a.IsRestarted(to) && !a.HasLost(to), $"nothing was known in the file that was emptied, {known} {shown}");
+            check(a.Leave(to, to, shown, from) && a.IsRestarted(to) == !(known && shown) && a.HasLost(to, _ => false) == (known && shown),
+                $"only the mark that was known is in the other file now, {known} {shown}");
+        }
         // The clock of the server where the user chose may be behind, or what was chosen is older than the choice.
         foreach (var dates in new (int Choice, int Event)[] { (5, 0), (0, 5) })
         {

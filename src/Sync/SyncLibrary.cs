@@ -129,10 +129,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if ((empty ? args.SaveReason != UserDataSaveReason.TogglePlayed : args.SaveReason is UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import && !(main && playback.Played))
             && Latest(user, [item]).TryGetValue(item.Id, out var last) && last.VersionId != args.Item.Id)
         {
-            // Without the file that had the known event, the title shows the progress that another one had. An edit may be about
-            // to empty that one too.
-            if (empty && !last.UserData.Played && args.SaveReason != UserDataSaveReason.UpdateUserData)
-                Put(account => account.Restart(item.Id, args.Item.Id));
+            // Without the file that had the known event, the title shows what another one has. An edit may be about to empty that
+            // one too.
+            if (empty && args.SaveReason != UserDataSaveReason.UpdateUserData)
+                Put(account => account.Leave(item.Id, args.Item.Id, last.UserData.Played, last.VersionId));
             return;
         }
         // The title is still watched while its main version is, so playing another one again says nothing new. The mark may be

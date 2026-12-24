@@ -654,6 +654,15 @@ internal sealed record SyncAccount
         Restarted[item] = known.Id;
         return true;
     }
+    // A file was emptied, and the title shows what another one has. If that is the mark that was known, the other file has it now.
+    // Anything else is from before, so the title was started again.
+    internal bool Leave(Guid item, Guid file, bool played, Guid other)
+    {
+        if (!played || Known(item) is not { Played: true }) return Restart(item, file);
+        if (file != Holder(item)) return false;
+        Hold(item, other);
+        return true;
+    }
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
