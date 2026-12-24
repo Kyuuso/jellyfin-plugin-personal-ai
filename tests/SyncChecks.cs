@@ -310,11 +310,11 @@ internal static class SyncChecks
         check(chosen.Local[item] is { Position: 50 * TimeSpan.TicksPerSecond } choice && choice.Dominates(there) && choice.Dominates(more) && choice.Dominates(rival)
             && chosen is { Applied.Count: 0, Covered.Count: 0, Conflicts.Count: 0 }, "a choice replaces the options and what they covered");
         var kept = Copy();
-        kept.KeepLocal(question, movie);
+        kept.KeepLocal(question, movie, question.Item);
         check(kept.Applied[item].Dominates(there) && kept.Applied[item].Dominates(rival) && kept.Covered.Count == 0, "keeping this server's state does too");
         var moved = Copy();
         var to = Guid.NewGuid();
-        check(moved.Move(item, to, more.Position) && moved.Covered.Keys.SequenceEqual([to]), "it follows a file that was replaced");
+        check(moved.Move(item, to, more.Position, to) && moved.Covered.Keys.SequenceEqual([to]), "it follows a file that was replaced");
         var alone = Copy();
         alone.ForgetRemote();
         check(alone.Covered.Count == 0, "nothing is remembered without connections");
@@ -731,7 +731,7 @@ internal static class SyncChecks
         AccountHistory(check, movie);
         var keep = new SyncAccount { Node = a };
         keep.Conflicts.Add(conflict);
-        keep.KeepLocal(conflict, movie);
+        keep.KeepLocal(conflict, movie, conflict.Item);
         var kept = keep.Applied[conflict.Item];
         check(kept.Played && kept.Historical && kept.Services == 0 && !kept.MayForward &&
             keep.Local.Count == 0 && keep.Conflicts.Count == 0 && kept.Dominates(later) && kept.Dominates(rival),
@@ -1122,7 +1122,7 @@ internal static class SyncChecks
         var a = new SyncAccount();
         var (other, seen) = (Guid.NewGuid(), now.AddDays(-3));
         var theirs = ProgressPoint.New(other, 1, movie, 9000000000, false, now, []);
-        a.KeepLocal(new(item, "Film", [theirs], new(false, 24000000000, seen)), movie);
+        a.KeepLocal(new(item, "Film", [theirs], new(false, 24000000000, seen)), movie, item);
         var kept = a.Applied[item];
         check(kept is { MayForward: false, Services: 0, Historical: true } && !kept.AllowedAfter(now.AddDays(-30)), "a state kept here is private");
         var next = ProgressPoint.New(other, 2, movie, 12000000000, false, now, [theirs]);
@@ -1223,7 +1223,7 @@ internal static class SyncChecks
             var a = new SyncAccount();
             a.Accept(from, ProgressPoint.New(Guid.NewGuid(), 1, movie, 40 * minute, false, now, []));
             first?.Invoke(a);
-            check(a.Move(from, to, shown) && a.Known(to)?.Position == 40 * minute, "what is known passes to the new file, whatever it has");
+            check(a.Move(from, to, shown, to) && a.Known(to)?.Position == 40 * minute, "what is known passes to the new file, whatever it has");
             return a;
         }
         bool Edit(SyncAccount a, LocalPlayback state) => a.Observe(to, movie, state, LocalChange.Edit) && a.Known(to)!.Value == state.Value;
@@ -1231,8 +1231,35 @@ internal static class SyncChecks
         check(Edit(Moved(30 * minute), State(35 * minute, now.AddMinutes(1))) && Edit(Moved(), State(0, old, played: true)), "but what is set in it counts");
         // Another event is known now, so this file is not behind.
         var decided = Moved(30 * minute);
-        decided.KeepLocal(new(to, "Film", [decided.Known(to)!], State(30 * minute, now)), movie);
+        decided.KeepLocal(new(to, "Film", [decided.Known(to)!], State(30 * minute, now)), movie, to);
         check(Edit(decided, State(20 * minute, old)), "a decision is about the file that there is");
+        decided = Moved(30 * minute);
+        decided.KeepLocal(new(to, "Film", [decided.Known(to)!], State(30 * minute, now)), movie, file);
+        check(!Edit(decided, State(20 * minute, old)), "or about another version, when it has what the user kept");
+        // Whatever leaves an empty file empty.
+        foreach (var change in new[] { LocalChange.Playback, LocalChange.Import, LocalChange.Mark })
+        {
+            var a = Moved();
+            check(a.Observe(to, movie, State(0, now), change) == (change == LocalChange.Mark) && a.Expected(to) == (change == LocalChange.Mark ? 0 : 40 * minute),
+                "only removing the mark empties a title that has another file, " + change);
+        }
+        // Its identification is another one now.
+        check(!Moved().IsBehind(to, movie with { Ids = new() { ["Imdb"] = "tt7654321" } }, State(0, null), to) && Moved().IsBehind(to, movie, State(0, null), to), "nothing is known about another title");
+        check(Moved(30 * minute).Observe(to, movie with { Ids = new() { ["Imdb"] = "tt7654321" } }, State(30 * minute, now.AddHours(-1)), LocalChange.Edit), "so what is set in it counts");
+        // The user chooses what the others have, which is written in the file that there is.
+        var chosen = Moved(30 * minute);
+        chosen.Choose(new(to, "Film", [chosen.Known(to)!], null), chosen.Known(to)!);
+        check(Edit(chosen, State(0, old)), "a choice is about the file that there is");
+        // The account starts to exchange with others, or merges its history, after the change of file.
+        foreach (var history in new[] { true, false })
+        {
+            var a = Moved(30 * minute);
+            a.Resume(a with { }, history, [(to, movie, State(30 * minute, old), to)]);
+            check(a.Known(to)?.Position == 40 * minute && a.Expected(to) == 40 * minute && a.Local.Count == 0, "what this file had is not newer than what is known, history " + history);
+        }
+        var merged = new SyncAccount();
+        merged.Resume(merged with { }, true, [(from, movie, State(40 * minute, old), file)]);
+        check(merged.Local.Count == 1 && !merged.Observe(from, movie, State(30 * minute, old.AddDays(-1)), LocalChange.Edit, from), "history knows its file too");
         // It becomes an event of this account, because its server has lost it.
         var taken = Moved(30 * minute);
         var origin = taken.Known(to)!.Origin;
@@ -1240,8 +1267,24 @@ internal static class SyncChecks
         // It was played in another version, which is the one that stands for the title later.
         var version = new SyncAccount();
         version.Observe(from, movie, State(40 * minute, now), LocalChange.Playback, file);
-        check(!version.Observe(from, movie, State(30 * minute, old), LocalChange.Edit, from) && version.Move(from, file, 40 * minute)
+        check(!version.Observe(from, movie, State(30 * minute, old), LocalChange.Edit, from) && version.Move(from, file, 40 * minute, file)
             && version.Observe(file, movie, State(35 * minute, old), LocalChange.Edit, file), "the file that was played is not behind");
+        // That version is still there, and another file stands for the title now.
+        version = new();
+        version.Observe(from, movie, State(40 * minute, now), LocalChange.Playback, file);
+        check(!version.IsBehind(from, movie, State(30 * minute, old), file) && version.Move(from, to, 30 * minute, to) && version.Files.Keys.Single() == to
+            && !version.IsBehind(to, movie, State(30 * minute, old), file) && version.IsBehind(to, movie, State(30 * minute, old), to), "the file that was played is remembered when another one is replaced");
+        version.Observe(to, movie, State(50 * minute, now), LocalChange.Playback, to);
+        check(version.Files.Count == 0 && !version.IsBehind(to, movie, State(0, null), file), "nothing has to be remembered about what is played in the main file");
+        // A better file stands for the title, and the one that was played is another version of it. Then it is deleted.
+        foreach (var shown in new[] { 40, 0 })
+        {
+            var a = new SyncAccount();
+            a.Observe(from, movie, State(40 * minute, now), LocalChange.Playback);
+            check(a.Move(from, to, 40 * minute, from) && !Edit(a, State(0, null)) && a.Move(to, file, shown * minute, file)
+                && a.Observe(file, movie, State(0, null), LocalChange.Edit, file) == (shown == 40),
+                $"the file that was played stays known, {shown} in the last one");
+        }
         // What was only about the file that is gone.
         foreach (var how in new[] { "restarted", "imported", "baseline" })
         {
@@ -1257,7 +1300,7 @@ internal static class SyncChecks
         {
             var a = new SyncAccount();
             a.Observe(from, movie, State(40 * minute, old), import ? LocalChange.Import : LocalChange.Start);
-            check(a.Move(from, to, 30 * minute) && !a.Observe(to, movie, State(30 * minute, old), LocalChange.Edit) && a.Local.Count == 0 && a.Expected(to) == 30 * minute,
+            check(a.Move(from, to, 30 * minute, to) && !a.Observe(to, movie, State(30 * minute, old), LocalChange.Edit) && a.Local.Count == 0 && a.Expected(to) == 30 * minute,
                 "what the new file had is no activity either, import " + import);
         }
     }
@@ -1339,11 +1382,11 @@ internal static class SyncChecks
         upgraded.Observe(old, movie, new(false, 0, now), LocalChange.Mark);
         upgraded.Conflicts.Add(new(old, "Film", [there]));
         var cleared = upgraded.Local[old];
-        check(upgraded.Move(old, item, upgraded.Expected(old)) && upgraded.Local[item] == cleared && upgraded.Conflicts.Single().Item == item
+        check(upgraded.Move(old, item, upgraded.Expected(old), item) && upgraded.Local[item] == cleared && upgraded.Conflicts.Single().Item == item
             && !upgraded.Recorded().Contains(old) && ProgressPoint.Heads([there, upgraded.Known(item, movie)!]).Single() == cleared,
             "a mark removed here does not come back when the file is replaced");
         upgraded.Local[old] = there;
-        check(!upgraded.Move(old, item, upgraded.Expected(old)) && upgraded.Local[item] == cleared && !upgraded.Move(Guid.NewGuid(), Guid.NewGuid(), 0),
+        check(!upgraded.Move(old, item, upgraded.Expected(old), item) && upgraded.Local[item] == cleared && !upgraded.Move(Guid.NewGuid(), Guid.NewGuid(), 0, Guid.Empty),
             "a title that already has its own events keeps them");
         Behind(check, movie);
         // Jellyfin groups two files that this account knew as separate titles.
@@ -1355,7 +1398,7 @@ internal static class SyncChecks
             if (main == "baseline") grouped.Baseline[item] = 9000000000;
             else if (main == "import") grouped.Imported[item] = 9000000000;
             else grouped.Local[item] = ProgressPoint.New(upgraded.Node, 3, movie, 9000000000, false, now, []);
-            check(!grouped.Movable(old, item, 9000000000) && grouped.Move(old, item, -1) && grouped.Known(item, movie) == watched && grouped.Expected(item) == -1
+            check(!grouped.Movable(old, item, 9000000000) && grouped.Move(old, item, -1, item) && grouped.Known(item, movie) == watched && grouped.Expected(item) == -1
                 && grouped.Recorded().SequenceEqual([item]) && !grouped.Movable(item, item, -1), "the later event passes to the main version, which had an " + main);
         }
         var rival = new SyncAccount { Node = upgraded.Node };
@@ -1370,21 +1413,21 @@ internal static class SyncChecks
         {
             var plain = new SyncAccount();
             if (origin == "imported") plain.Observe(old, movie, new(true, 0, null), LocalChange.Import);
-            else if (origin == "before the link") plain.Resume(new SyncAccount(), false, [(old, movie, new(true, 0, null))]);
+            else if (origin == "before the link") plain.Resume(new SyncAccount(), false, [(old, movie, new(true, 0, null), old)]);
             else { plain.Accept(old, there); plain.ForgetRemote(); }
-            check(plain.Identities().Single() == (old, movie) && plain.Expected(old) == -1 && plain.Move(old, item, plain.Expected(old))
+            check(plain.Identities().Single() == (old, movie) && plain.Expected(old) == -1 && plain.Move(old, item, plain.Expected(old), item)
                 && plain.Identities().Single() == (item, movie) && !plain.Observe(item, movie, new(true, 0, null), LocalChange.Edit) && plain.Local.Count == 0,
                 "rating a title after its file was replaced is not a new view: " + origin);
         }
         var mixed = new SyncAccount();
         mixed.Accept(old, ProgressPoint.New(Guid.NewGuid(), 1, movie, 30000000000, false, now, []));
         mixed.Observe(old, movie, new(true, 0, null), LocalChange.Import);
-        check(mixed.Expected(old) == -1 && mixed.Identities().Length == 1 && mixed.Move(old, item, mixed.Expected(old)) && mixed.Expected(item) == -1
+        check(mixed.Expected(old) == -1 && mixed.Identities().Length == 1 && mixed.Move(old, item, mixed.Expected(old), item) && mixed.Expected(item) == -1
             && mixed.Applied[item].Position == 30000000000, "an import over a known event keeps both when the file is replaced");
         mixed.Observe(item, movie, new(false, 0, now), LocalChange.Playback);
-        check(mixed.IsRestarted(item) && mixed.Expected(item) == 0 && mixed.Move(item, old, mixed.Expected(item)) && mixed.IsRestarted(old), "a restarted title is empty and stays restarted");
+        check(mixed.IsRestarted(item) && mixed.Expected(item) == 0 && mixed.Move(item, old, mixed.Expected(item), old) && mixed.IsRestarted(old), "a restarted title is empty and stays restarted");
         var history = new SyncAccount();
-        history.Resume(new SyncAccount(), true, [(old, movie, new(true, 0, now)), (item, movie, new(false, 0, null))]);
+        history.Resume(new SyncAccount(), true, [(old, movie, new(true, 0, now), old), (item, movie, new(false, 0, null), item)]);
         check(history.Local.Count == 1 && history.Titles.Count == 0, "a title with an event does not store its identity twice");
         var remote = new CompatAccount { Mode = "Merge", Rules = new(Receive: 15) };
         remote.Observe([new(old, movie, 24000000000, false, now)], false);
@@ -1490,7 +1533,7 @@ internal static class SyncChecks
             return account;
         }
         var merged = Watched(now);
-        merged.Resume(merged, true, [(item, right, new(true, 0, now))]);
+        merged.Resume(merged, true, [(item, right, new(true, 0, now), item)]);
         check(merged.Local[item] is { Played: true, Historical: true } shared && shared.Media.Compatible(right), "merging history shares it with its new identity");
         var again = Watched(now);
         again.Observe(item, right, new(true, 0, now), LocalChange.Start);
@@ -1607,7 +1650,7 @@ internal static class SyncChecks
                     if (random.Next(3) != 0) state = random.Next(3) switch { 0 => 0, 1 => -1, _ => random.Next(1, 4) * 10000000000 };
                     var history = random.Next(2) == 0;
                     log.Add((history ? "resume with history " : "resume ") + state);
-                    (Guid, MediaKey?, LocalPlayback)[] scan = state != 0 || account.Recorded().Contains(item) ? [(item, movie, Now())] : [];
+                    (Guid, MediaKey?, LocalPlayback, Guid)[] scan = state != 0 || account.Recorded().Contains(item) ? [(item, movie, Now(), item)] : [];
                     var seen = account with { Local = new(account.Local), Applied = new(account.Applied), Baseline = new(account.Baseline),
                         Imported = new(account.Imported), Restarted = new(account.Restarted) };
                     account.Resume(seen, history, scan);

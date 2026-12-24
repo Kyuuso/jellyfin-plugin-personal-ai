@@ -336,7 +336,7 @@ internal sealed record SyncAccount
 {
     public Guid Node { get; set; } = Guid.NewGuid();
     public long Revision { get; set; }
-    internal void KeepLocal(SyncConflict conflict, MediaKey media)
+    internal void KeepLocal(SyncConflict conflict, MediaKey media, Guid file)
     {
         var state = conflict.Local ?? throw new InvalidOperationException("No local choice");
         ObserveClocks(conflict.Options);
@@ -344,6 +344,7 @@ internal sealed record SyncAccount
         var decision = ProgressPoint.New(Node, ++Revision, media, state.Position, state.Played,
             state.At ?? DateTimeOffset.UnixEpoch, [.. conflict.Options, .. Included(conflict.Item)], historical: true);
         Applied[conflict.Item] = decision with { MayForward = false, DecisionOrigin = Node, Services = 0 };
+        Hold(conflict.Item, file);
         Local.Remove(conflict.Item);
         Covered.Remove(conflict.Item);
         Conflicts.RemoveAll(c => c.Item == conflict.Item);
@@ -507,9 +508,9 @@ internal sealed record SyncAccount
     // Records a change made on this server, in this file of the title. Returns whether the account changed.
     internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change, Guid? file = null)
     {
-        // The state is from before the known event, so this edit changed something else, such as its rating.
-        if (change == LocalChange.Edit && IsBehind(item, state, file)) return false;
-        var before = Known(item)?.Id;
+        // The state is from before the known event, so this edit changed something else, such as its rating. An import that
+        // leaves the file empty, or starting it and stopping at once, says nothing about what was played in the other one.
+        if ((change == LocalChange.Edit || (state.Value == 0 && change != LocalChange.Mark)) && IsBehind(item, media, state, file ?? item)) return false;
         var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
         var known = settled || Known(item) != null;
         // Nothing is known about a title played long ago, so this edit changed something else, such as its rating.
@@ -530,17 +531,12 @@ internal sealed record SyncAccount
         if (empty && change == LocalChange.Edit && IsRestarted(item)) return false;
         var changed = empty && Forget(item);
         if (empty && change == LocalChange.Playback) changed |= Restart(item);
-        else changed |= Restarted.Remove(item) | Track(item, media, state, false, change != LocalChange.Playback);
+        else changed |= Restarted.Remove(item) | Track(item, media, state, false, change != LocalChange.Playback, file);
         if (empty) changed |= Settle(Imported, item) | Settle(Baseline, item);
-        if (Known(item)?.Id is { } next && next != before)
-        {
-            if (file is { } played && played != item) Files[item] = new(next, played);
-            else Files.Remove(item);
-        }
         return changed;
     }
 
-    internal bool Track(Guid item, MediaKey? media, LocalPlayback state, bool seed, bool explicitEdit = false)
+    internal bool Track(Guid item, MediaKey? media, LocalPlayback state, bool seed, bool explicitEdit = false, Guid? file = null)
     {
         var previous = Known(item, media);
         var clear = explicitEdit && previous != null && previous.ClearedCategory == 0 && state.Value == 0;
@@ -563,6 +559,7 @@ internal sealed record SyncAccount
         Revision = point.Sequence;
         Applied.Remove(item);
         Covered.Remove(item);
+        Hold(item, file ?? item);
         // What this does not settle stays open. The server that has the other option may not answer for a while.
         Conflicts = [.. Conflicts.Select(c => c.Item != item ? c : c with { Local = null, Watched = state.Played,
             Options = ProgressPoint.Heads([.. c.Options.Where(o => o.Media.Compatible(media)), Local[item]]) })
@@ -600,17 +597,18 @@ internal sealed record SyncAccount
 
     // Brings the account up to date with these titles, read from Jellyfin after this copy of the account. What changed
     // while nothing was recorded is not activity. What has been recorded since that copy is newer than the titles.
-    internal void Resume(SyncAccount seen, bool history, (Guid Item, MediaKey? Media, LocalPlayback State)[] titles)
+    internal void Resume(SyncAccount seen, bool history, (Guid Item, MediaKey? Media, LocalPlayback State, Guid File)[] titles)
     {
         static (Guid?, Guid, long?, long?) Record(SyncAccount a, Guid item) => (a.Known(item)?.Id, a.Restarted.GetValueOrDefault(item),
             a.Imported.TryGetValue(item, out var i) ? i : null, a.Baseline.TryGetValue(item, out var b) ? b : null);
         var newer = titles.Select(t => t.Item).Concat(Baseline.Keys).Where(i => Record(this, i) != Record(seen, i)).ToHashSet();
         if (!history) foreach (var item in Baseline.Keys.Where(i => !newer.Contains(i)).ToArray()) Baseline.Remove(item);
-        foreach (var (item, media, state) in titles.Where(t => !newer.Contains(t.Item)))
+        // A file that is behind the known event has nothing to say about it.
+        foreach (var (item, media, state, file) in titles.Where(t => !newer.Contains(t.Item) && !IsBehind(t.Item, t.Media, t.State, t.File)))
         {
             var held = Imported.TryGetValue(item, out var last);
             if ((!held || last != state.Value) && !(state.Value == 0 && Forget(item)) && (held || Known(item) != null)) Import(item, state.Value);
-            if (state.Value != 0 && history) Track(item, media, state, true);
+            if (state.Value != 0 && history) Track(item, media, state, true, file: file);
             else if (state.Value != 0) Baseline[item] = state.Value;
             if (media != null && Known(item) == null && Has(item)) Titles[item] = media;
         }
@@ -647,9 +645,16 @@ internal sealed record SyncAccount
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
-    // The known event was in a file that does not stand for the title any more, and this one is empty or from before.
-    internal bool IsBehind(Guid item, LocalPlayback state, Guid? file = null) => Files.TryGetValue(item, out var played) && played.File != (file ?? item)
-        && Known(item) is { } known && known.Id == played.Event && (state.Value == 0 || (!state.Played && !(state.At >= known.PlayedAt)));
+    // The known event was in a file that is not the one that stands for the title, and this one is empty or from before.
+    internal bool IsBehind(Guid item, MediaKey? media, LocalPlayback state, Guid file) => Known(item, media) is { } known
+        && Holder(item) is var holder && holder != item && holder != file && (state.Value == 0 || (!state.Played && !(state.At >= known.PlayedAt)));
+    // The file that had the state of the known event.
+    private Guid Holder(Guid item) => Files.TryGetValue(item, out var played) && played.Event == Known(item)?.Id ? played.File : item;
+    private void Hold(Guid item, Guid file)
+    {
+        if (file == item) Files.Remove(item);
+        else if (Known(item) is { } known) Files[item] = new(known.Id, file);
+    }
     // The state that Jellyfin had when this account last saw the title.
     internal long Expected(Guid item) => IsRestarted(item) ? 0
         : Imported.TryGetValue(item, out var value) || Baseline.TryGetValue(item, out value) ? value : Known(item)?.Value ?? 0;
@@ -660,11 +665,13 @@ internal sealed record SyncAccount
         : Known(from) is { } later && shown == Expected(from) && Known(to)?.Id != later.Id
             && (Known(to) is not { } earlier || later.Dominates(earlier)) && !Conflicts.Any(c => c.Item == to));
 
-    // Jellyfin gives a title another ID when its file is replaced by one with another name.
-    internal bool Move(Guid from, Guid to, long shown)
+    // Jellyfin gives a title another ID when its file is replaced by one with another name. "file" is the one with the state
+    // that the title shows now.
+    internal bool Move(Guid from, Guid to, long shown, Guid file)
     {
         if (!Movable(from, to, shown)) return false;
         var kept = shown == Expected(from);
+        var holder = kept ? file : Holder(from);
         void Rekey<T>(Dictionary<Guid, T> values)
         {
             values.Remove(to);
@@ -675,18 +682,18 @@ internal sealed record SyncAccount
         Rekey(Baseline);
         Rekey(Imported);
         Rekey(Restarted);
-        Rekey(Files);
+        Files.Remove(from);
         Rekey(Titles);
         Rekey(Covered);
         Conflicts = [.. Conflicts.Where(c => c.Item != to).Select(c => c.Item == from ? c with { Item = to } : c)];
+        Hold(to, holder);
         if (kept) return true;
         // This file has a state of its own. What others played is written there again. See SyncLibrary.Inspect.
-        if (Known(to) is { } known)
+        if (Known(to) != null)
         {
             Restarted.Remove(to);
             Baseline.Remove(to);
             Imported.Remove(to);
-            Files[to] = new(known.Id, from);
         }
         else if (Baseline.ContainsKey(to)) Baseline[to] = shown;
         else Imported[to] = shown;

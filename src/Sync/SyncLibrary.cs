@@ -87,16 +87,16 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
 
     // Like Jellyfin, show the progress of the version played last, unless the main one already holds the known state, or its
     // mark still shows the title as watched.
-    private Dictionary<Guid, UserItemData> Shown(User user, SyncAccount account, BaseItem[] items, Dictionary<Guid, UserItemData> own)
+    private Dictionary<Guid, VersionResumeData> Shown(User user, SyncAccount account, BaseItem[] items, Dictionary<Guid, UserItemData> own)
     {
-        var shown = new Dictionary<Guid, UserItemData>(own);
+        var shown = own.ToDictionary(o => o.Key, o => new VersionResumeData(o.Key, o.Value));
         var versions = Latest(user, items);
         foreach (var item in items)
         {
             if (!versions.TryGetValue(item.Id, out var last) || last.VersionId == item.Id || !own.TryGetValue(item.Id, out var state)
                 || (state.Played && !last.UserData.Played)) continue;
             var known = account.Known(item.Id, Describe(item));
-            if (known == null || !Same(known, state)) shown[item.Id] = last.UserData;
+            if (known == null || !Same(known, state)) shown[item.Id] = last;
         }
         return shown;
     }
@@ -240,16 +240,16 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // in "Inspect", which may be late for a copy that was already there.
         var values = Shown(user, account, titles, data.GetUserDataBatch(titles, user));
         var versions = Latest(user, titles);
-        var moves = new List<(Guid From, Guid To, long Shown)>();
+        var moves = new List<(Guid From, Guid To, long Shown, Guid File)>();
         foreach (var (from, media) in gone)
         {
             var fit = items.Where(i => i.Media!.Compatible(media) && (Main(from) is not { } main || i.Group == main))
                 .ToLookup(i => recorded.Contains(i.Id), i => i.Id);
             if ((fit[false].Any() ? fit[false] : fit[true]).ToArray() is not [var to]) continue;
-            var state = versions.TryGetValue(to, out var last) && last.VersionId == from ? last.UserData : values[to];
-            if (account.Movable(from, to, Playback(state).Value)) moves.Add((from, to, Playback(state).Value));
+            var state = versions.TryGetValue(to, out var last) && last.VersionId == from ? last : values[to];
+            if (account.Movable(from, to, Playback(state.UserData).Value)) moves.Add((from, to, Playback(state.UserData).Value, state.VersionId));
         }
-        if (moves.Count > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To, m.Shown)));
+        if (moves.Count > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To, m.Shown, m.File)));
     }
 
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
@@ -400,7 +400,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var titles = history.Values.Concat(known.Recorded().Where(id => !history.ContainsKey(id)).Select(library.GetItemById).OfType<BaseItem>()).ToArray();
         var values = Shown(user, known, titles, data.GetUserDataBatch(titles, user));
         var rows = titles.Where(i => values.ContainsKey(i.Id))
-            .Select(i => (i.Id, history.ContainsKey(i.Id) ? Describe(i) : null, Playback(values[i.Id]))).ToArray();
+            .Select(i => (i.Id, history.ContainsKey(i.Id) ? Describe(i) : null, Playback(values[i.Id].UserData), values[i.Id].VersionId)).ToArray();
         Guid Fill(SyncAccount account)
         {
             account.Resume(known, includeHistory, rows);
@@ -561,15 +561,15 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var current = account.Known(id, Describe(items[id]));
             if (current != null) candidates.Add(current);
             var (heads, head, covered) = account.Weigh(id, Describe(items[id]), candidates);
-            var state = states[id];
+            var state = states[id].UserData;
             // Starting it again and stopping at once empties the title, but is not progress of its own. Neither is what is left
             // from before the known event, in another of its versions or in the one that has taken its place.
-            var behind = account.IsBehind(id, Playback(state));
+            var behind = account.IsBehind(id, Describe(items[id]), Playback(state), states[id].VersionId);
             var older = behind || (current != null && !state.Played && versions.ContainsKey(id) && state.LastPlayedDate < current.PlayedAt.UtcDateTime);
             var restarted = account.IsRestarted(id) ? state is { Played: false, PlaybackPositionTicks: 0 }
                 : older && account.Expected(id) == current!.Value;
             // The file that has taken its place still needs what others had played.
-            var again = behind && restarted && account.Applied.ContainsKey(id) && !account.IsRestarted(id);
+            var again = behind && restarted && account.Applied.ContainsKey(id) && !account.IsRestarted(id) && !Playing(user.Id, id);
             if (head != null && head.Id == current?.Id && (!again || Same(head, state)))
             {
                 known.Add((id, covered));
@@ -597,7 +597,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var digest = !preview ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(groups.Keys.Order().Select(id => new
             {
-                id, states[id].PlaybackPositionTicks, states[id].Played, items[id].RunTimeTicks,
+                id, states[id].UserData.PlaybackPositionTicks, states[id].UserData.Played, items[id].RunTimeTicks,
                 Changes = groups[id].Select(p => p.Id).Distinct().Order().ToArray()
             }).ToArray())));
         return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest, account.Node), conflicts, pending, writes, known);
@@ -641,8 +641,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             ProviderFlow.Observe(account, frame.Revisions);
             foreach (var (item, point, before, covered) in part)
             {
-                // A recalled option only keeps the question open. Without its server it is not applied.
-                if (!live.Contains(point.Id) && point.Origin != account.Node)
+                // A recalled option only keeps the question open. Without its server it is not applied. What is already known
+                // here is only written again.
+                if (!live.Contains(point.Id) && account.Known(item.Id)?.Id != point.Id)
                 {
                     plan.Conflicts.AddRange(snapshot.Conflicts.Where(c => c.Item == item.Id));
                     continue;
@@ -677,10 +678,11 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return store.Update(user.Id, account =>
         {
             var own = data.GetUserDataBatch([title], user);
-            if (conflict.Local != null && Playback(Shown(user, snapshot, [title], own)[item]) != conflict.Local) return false;
+            var shown = Shown(user, snapshot, [title], own)[item];
+            if (conflict.Local != null && Playback(shown.UserData) != conflict.Local) return false;
             if (choice == Guid.Empty && conflict.Local != null)
             {
-                account.KeepLocal(conflict, media);
+                account.KeepLocal(conflict, media, shown.VersionId);
                 return true;
             }
             var chosen = conflict.Options.FirstOrDefault(p => p.Id == choice);

@@ -40,7 +40,7 @@ internal static class TitleChecks
     // The file that had the last event of a title is not the one that stands for it now.
     private static async Task Replaced(Action<bool, string> check)
     {
-        foreach (var how in new[] { "replaced", "deleted", "hidden", "played in the version that is deleted" })
+        foreach (var how in new[] { "replaced", "deleted", "hidden", "improved", "played in the version that is deleted" })
             foreach (var by in how.StartsWith("played") ? ["A"] : new[] { "A", "B" })
                 foreach (var left in new[] { 0, 30 })
                 {
@@ -53,7 +53,16 @@ internal static class TitleChecks
                     var other = how == "replaced" || played != 1 ? 1 : a.Version(1, kids: how == "hidden");
                     net.Sites[by].Play(played, 70);
                     await net.Poll();
+                    // The better file stands for the title some time before the old one is deleted.
+                    if (how == "improved")
+                    {
+                        a.Join(other, null);
+                        a.Join(1, other);
+                        await net.Poll();
+                        check(Files(a, other) == "70", "the title still shows its other version");
+                    }
                     b.Online = false;
+                    if (how == "improved") a.Join(1, null);
                     if (how == "deleted" || played != 1) a.Lose(played);
                     else a.Delete(1, hide: how == "hidden");
                     if (how == "replaced") a.Again(1);
@@ -65,6 +74,7 @@ internal static class TitleChecks
                     check(a.Account.Local.Count == (by == "A" ? 1 : 0), $"it is still an event of {by}, {what}");
                     check(b.Show(1) == "B=70", $"rating it takes nothing from the others, {what}: {b.Show(1)}");
                     check(Files(a, other) == (by == "B" ? "70" : $"{left}"), $"what others played is written there again, {what}: {Files(a, other)}");
+                    check(a.Account.Files.Count == (by == "B" ? 0 : 1), $"and then this file has it, {what}");
                     b.Play(1, 75);
                     await net.Poll();
                     check(Files(a, other) == "75", $"B goes on, {what}: {Files(a, other)}");
@@ -93,20 +103,138 @@ internal static class TitleChecks
                 await net.Poll();
                 check(net.Row(1) == (next < 0 ? "A=seen B=seen" : "A=60 B=60"), $"a replaced file goes on from what B played, online {online}: {net.Row(1)}");
             }
-        // It starts and stops at once in the new file.
+        // It starts and stops at once in the new file, or in the one that has what others played.
+        foreach (var old in new[] { false, true })
         {
             var (net, a, b) = await Two();
             using var _ = net;
             b.Play(1, 40);
             await net.Poll();
+            var next = old ? a.Version(1) : 1;
+            if (old) { a.Join(next, null); a.Join(1, next); await net.Poll(); }
             b.Online = false;
-            a.Delete(1);
-            a.Again(1);
-            await net.Poll();
+            if (!old) { a.Delete(1); a.Again(1); await net.Poll(); }
             a.Play(1, 0);
             b.Online = true;
             await net.Poll();
-            check(net.Row(1) == "A=0 B=40", "a title that was started again is left as it is: " + net.Row(1));
+            check(Files(a, next) == (old ? "0" : "40") && b.Show(1) == "B=40", $"only a title that was started again is left as it is, old file {old}: {Files(a, next)} {b.Show(1)}");
+        }
+        // The version that has what B played changes, and nobody records it.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 40);
+            await net.Poll();
+            var next = a.Version(1);
+            a.Join(next, null);
+            a.Join(1, next);
+            await net.Poll();
+            a.Quiet(1, false, 30, a.Date(1)!.Value.AddMinutes(-1));
+            await net.Poll();
+            check(Files(a, next) == "30", "what was not recorded in the file that was played is left as it is: " + Files(a, next));
+        }
+        // Nothing is written in a file that is playing, and there is nothing to ask either.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 40);
+            await net.Poll();
+            a.Delete(1);
+            a.Again(1);
+            a.Watching = a.Films[0].Id;
+            await net.Poll();
+            check(net.Row(1) == "A=0 B=40", "a replaced file that is playing waits: " + net.Row(1));
+            a.Watching = null;
+            await net.Poll();
+            check(net.Row(1) == "A=40 B=40", "and then it gets what others played: " + net.Row(1));
+        }
+        // Its identification is corrected afterwards, and B has progress of the other film.
+        foreach (var version in new[] { false, true })
+            foreach (var left in new[] { 0, 30 })
+            {
+                var (net, a, b) = await Two(2);
+                using var _ = net;
+                a.Delete(2);
+                var file = version ? a.Version(1) : 1;
+                a.Play(file, 30);
+                await net.Poll();
+                if (version) a.Lose(file); else { a.Delete(1); a.Again(1); }
+                if (left > 0) a.Quiet(1, false, left, DateTime.UtcNow.AddDays(-9));
+                await net.Poll();
+                a.Number(1, "Tmdb", "102");
+                b.Play(2, 50);
+                await net.Poll();
+                check(Files(a, 1) == (left > 0 ? "30?" : "50"), $"another title gets its own progress, version {version}, {left} in the file: {Files(a, 1)}");
+            }
+        // The main file of both servers is a longer one now, and the known event is about the other cut.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var other = a.Version(1);
+            a.Play(other, 30);
+            await net.Poll();
+            foreach (var site in new[] { a, b }) site.Films[0].RunTimeTicks = TimeSpan.FromMinutes(200).Ticks;
+            b.Play(1, 50);
+            await net.Poll();
+            check(a.Show(1) == "A=50", "another cut gets its own progress: " + a.Show(1));
+        }
+        // The account is linked with another server after that.
+        foreach (var minutes in new[] { 40, -1 })
+            foreach (var service in new[] { false, true })
+            {
+                using var net = new Network(2, "A", "B", "C");
+                var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+                if (service) a.Connect(false); else await net.Link(a, b, new(Clears: true), new(Clears: true));
+                a.Quiet(2, false, 20, DateTime.UtcNow.AddDays(-30));
+                a.Play(2, 25);
+                a.Bring(2, DateTime.UtcNow.AddDays(-20));
+                a.Play(1, minutes);
+                await a.Poll();
+                a.Delete(1);
+                a.Again(1);
+                await a.Poll();
+                await net.Link(a, c, new(Clears: true), new(Clears: true), "Merge");
+                await net.Poll();
+                check(c.Show(1) == (minutes < 0 ? "C=seen" : "C=40"), $"a new link gets what was played in the old file, {minutes}, service {service}: {c.Show(1)}");
+            }
+        // The servers of the others were linked again, and offer the same with other events.
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            await net.Link(b, c, new(Clears: true), new(Clears: true));
+            a.Play(1, 21);
+            await net.Poll(3);
+            await b.Engine.Disconnect(b.User.Id, b.Account.Links.Single(l => l.Peer == "A").Id, default);
+            await net.Poll(3);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            await net.Poll(3);
+            c.Delete(1);
+            c.Again(1);
+            await net.Poll(3);
+            check(c.Show(1) == "C=21", "what others played is written again although they were linked again: " + c.Show(1));
+        }
+        // It was played in another version before the link, or the user kept it. Then that version is deleted.
+        foreach (var kept in new[] { false, true })
+        {
+            using var net = new Network(1, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            var other = a.Version(1);
+            a.Quiet(other, false, 40, DateTime.UtcNow.AddDays(-3));
+            await net.Link(a, b, new(Clears: true), new(Clears: true), kept ? "Future" : "Merge");
+            if (kept)
+            {
+                b.Play(1, 20);
+                await net.Poll();
+                var asked = a.Account.Conflicts.Single();
+                await a.Engine.Resolve(a.User, asked.Item, Guid.Empty, asked.Version, default);
+            }
+            await net.Poll();
+            a.Lose(other);
+            await net.Poll();
+            a.Rate(1, 8);
+            await net.Poll();
+            check(net.Row(1) == (kept ? "A=40 B=20" : "A=0 B=40"), $"rating the file that is left takes nothing, kept {kept}: {net.Row(1)}");
         }
         // The new file was opened, and the server stopped before there was any progress.
         {
