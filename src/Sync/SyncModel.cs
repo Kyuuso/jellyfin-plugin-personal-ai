@@ -575,7 +575,7 @@ internal sealed record SyncAccount
     internal bool Recording => Links.Count > 0 || Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0 || c.LastSync != null)
         || Providers.Any(p => p.Mask != 0) || Invites.Count > 0 || Drafts.Count > 0;
 
-    private bool Has(Guid item) => Known(item) != null || Imported.ContainsKey(item) || Baseline.ContainsKey(item);
+    internal bool Has(Guid item) => Known(item) != null || Imported.ContainsKey(item) || Baseline.ContainsKey(item);
     // The titles with something recorded, those with an event first and the last one before the others.
     internal (Guid Item, MediaKey Media)[] Identities() => [.. Local.Concat(Applied).OrderByDescending(p => p.Value.At).Select(p => (p.Key, p.Value.Media))
         .Concat(Titles.Where(t => Known(t.Key) == null && Has(t.Key)).Select(t => (t.Key, t.Value)))];
@@ -638,9 +638,10 @@ internal sealed record SyncAccount
     internal long Expected(Guid item) => IsRestarted(item) ? 0
         : Imported.TryGetValue(item, out var value) || Baseline.TryGetValue(item, out value) ? value : Known(item)?.Value ?? 0;
 
-    // Without the state that this account expects, the title is as good as new. One with a record of its own only takes a
-    // later event, when it shows the state of that event.
-    internal bool Movable(Guid from, Guid to, long shown) => Has(from) && (!Has(to) ? shown != 0 || Expected(from) == 0
+    // Without the state that this account expects, the title is as good as new, and the other servers bring what they played.
+    // What was played here is only known here, so the title goes on from it. One with a record of its own only takes a later
+    // event, when it shows the state of that event.
+    internal bool Movable(Guid from, Guid to, long shown) => Has(from) && (!Has(to) ? shown != 0 || Expected(from) == 0 || Local.ContainsKey(from)
         : Known(from) is { } later && shown == Expected(from) && Known(to)?.Id != later.Id
             && (Known(to) is not { } earlier || later.Dominates(earlier)) && !Conflicts.Any(c => c.Item == to));
 
@@ -661,6 +662,7 @@ internal sealed record SyncAccount
         Rekey(Titles);
         Rekey(Covered);
         Conflicts = [.. Conflicts.Where(c => c.Item != to).Select(c => c.Item == from ? c with { Item = to } : c)];
+        if (shown == 0 && Expected(to) != 0) Restart(to);
         return true;
     }
 

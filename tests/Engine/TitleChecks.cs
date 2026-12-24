@@ -8,6 +8,8 @@ internal static class TitleChecks
     {
         await Libraries(check);
         await Hidden(check);
+        await Standing(check);
+        await Shown(check);
         await Cuts(check);
         await Older(check);
         await Episodes(check);
@@ -94,8 +96,201 @@ internal static class TitleChecks
         }
     }
 
+    // Another file starts to stand for the title, and it goes on from what was known.
+    private static async Task Standing(Action<bool, string> check)
+    {
+        foreach (var (how, old) in new[] { ("hidden", 0), ("hidden", 30), ("deleted", 0), ("deleted", 30), ("merged", 0), ("merged at once", 0) })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var other = how.StartsWith("merged") ? 0 : a.Version(1, kids: how == "hidden");
+            if (old > 0) a.Play(other, old);
+            await net.Poll();
+            b.Play(1, 20);
+            await net.Poll();
+            a.Play(1, 40);
+            await net.Poll();
+            if (how == "hidden") a.Delete(1, hide: true);
+            else if (how == "deleted") a.Lose(1);
+            else a.Join(1, other = a.Other(1, 100, ""));
+            if (how != "merged at once") await net.Poll();
+            if (how == "deleted" && old == 0)
+            {
+                a.Rate(other, 8);
+                await net.Poll();
+                check(b.Show(1) == "B=40", "rating the file that is left, which is empty, takes nothing from the others: " + b.Show(1));
+            }
+            a.Play(other, 50);
+            await net.Poll(3);
+            check(b.Show(1) == "B=50", $"{how}, with {old} in the other file, A goes on: {b.Show(1)}");
+            b.Play(1, 60);
+            await net.Poll(3);
+            check(Files(a, other) == "60", $"{how}, with {old} in the other file, B goes on: {Files(a, 1, other)}");
+        }
+        // Also when there is one more copy that nobody has grouped.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Play(1, 40);
+            await net.Poll();
+            var wide = a.Other(1, 100, "");
+            a.Other(1, 100, "");
+            a.Join(1, wide);
+            await net.Poll();
+            check(a.Account.Local.Keys.Single() == a.Films[wide - 1].Id, "what is known of a file passes to the main one of its group");
+        }
+        // What others played is there again, and what is older in the file that is left is no progress of its own.
+        foreach (var old in new[] { 0, 30 })
+            foreach (var hide in new[] { false, true })
+            {
+                var (net, a, b) = await Two();
+                using var _ = net;
+                var other = a.Version(1, kids: hide);
+                if (old > 0) a.Play(other, old);
+                await net.Poll();
+                b.Play(1, 60);
+                await net.Poll();
+                if (hide) a.Delete(1, hide: true); else a.Lose(1);
+                await net.Poll(2);
+                check(Files(a, other) == (old == 0 ? "60" : "30") && !b.Asks(1), $"what B played, hidden {hide}, with {old} in the other file: {Files(a, other)}");
+                b.Play(1, 70);
+                await net.Poll(2);
+                check(Files(a, other) == "70", $"and what B plays next, hidden {hide}, with {old} in the other file: {Files(a, other)}");
+            }
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var other = a.Version(1, kids: true);
+            a.Play(1, -1);
+            await net.Poll();
+            a.Delete(1, hide: true);
+            await net.Poll();
+            a.Mark(other, false);
+            await net.Poll(2);
+            check(b.Show(1) == "B=0", "a mark is removed in the file that is left: " + b.Show(1));
+        }
+        // The user cannot see the main one, and a file with a lower ID is added.
+        for (var i = 0; ; i++)
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var first = a.Version(1, kids: true);
+            a.Delete(1, hide: true);
+            b.Play(1, 20);
+            await net.Poll();
+            a.Play(first, 40);
+            await net.Poll();
+            var second = a.Version(1, kids: true);
+            if (a.Films[second - 1].Id.CompareTo(a.Films[first - 1].Id) > 0 && i < 100) continue;
+            await net.Poll();
+            a.Play(first, 50);
+            await net.Poll(2);
+            check(b.Show(1) == "B=50", "a file with a lower ID is added: " + b.Show(1));
+            break;
+        }
+    }
+
+    // What Jellyfin shows of a title with several versions.
+    private static async Task Shown(Action<bool, string> check)
+    {
+        // The user chooses what B did, which is older than what A has in another version.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var other = a.Version(1);
+            b.Play(1, 60);
+            a.Play(other, 30);
+            a.Play(1, 40);
+            await net.Poll();
+            await a.Choose(1, p => p.Origin == b.Node);
+            await net.Poll();
+            check(a.Show(1) == "A=60", $"Jellyfin offers what the user chose: {a.Show(1)}, {Files(a, 1, other)}");
+        }
+        // It was watched before a second file was started, and it is still watched.
+        foreach (var mode in new[] { "Merge", "Future" })
+        {
+            using var net = new Network(1, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            a.Mark(1, true);
+            var other = a.Version(1);
+            if (mode == "Merge") a.Play(other, 30);
+            await net.Link(a, b, mode: mode);
+            if (mode == "Future") a.Play(other, 30);
+            await net.Poll();
+            check(b.Show(1) == (mode == "Merge" ? "B=seen" : "B=0"), $"a watched title that is started again in another file, {mode}: {b.Show(1)}");
+        }
+        {
+            using var net = new Network(1, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            a.Mark(1, true);
+            a.Play(a.Version(1), 30);
+            b.Play(1, 50);
+            await net.Link(a, b);
+            await net.Poll();
+            await a.Choose(1, p => p.Played);
+            await net.Poll();
+            check(!a.Asks(1) && net.Row(1) == "A=seen B=seen", $"the user can keep the mark: {net.Row(1)}");
+        }
+        // Another plugin marks it, with an old date.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Play(a.Version(1), 30);
+            await net.Poll();
+            a.Bring(1, DateTime.UtcNow.AddDays(-3));
+            check(a.Account.Imported.GetValueOrDefault(a.Films[0].Id) == -1, "a mark on the main file counts, whatever was played later");
+        }
+        // The clock of B is five minutes ahead.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var other = a.Version(1);
+            b.Lies = (_, reply) => reply.Frame is not { } frame ? reply : reply with { Digest = null,
+                Frame = frame with { Points = [.. frame.Points.Select(p => p.Origin == b.Node ? p with { At = p.At.AddMinutes(5) } : p)] } };
+            b.Play(1, 20);
+            await net.Poll();
+            a.Play(other, 40);
+            await net.Poll();
+            check(a.Show(1) == "A=40", "what is played here is later than what came from a clock that is ahead: " + a.Show(1));
+            b.Play(1, 60);
+            await net.Poll();
+            check(a.Show(1) == "A=60", "and it goes on: " + a.Show(1));
+        }
+    }
+
     private static async Task Cuts(Action<bool, string> check)
     {
+        // One is finished and deleted, and the other started, before anyone asks.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var extended = a.Other(1, 130, " - Extended");
+            a.Connect(false);
+            await net.Poll();
+            b.Online = false;
+            a.Play(1, -1);
+            a.Delete(1);
+            a.Play(extended, 10);
+            await a.Poll();
+            b.Online = true;
+            await net.Poll(2);
+            check(b.Show(1) == "B=seen" && a.Trakt.Count == 2, $"a cut that is not there is another one: {b.Show(1)} {string.Join(" ", a.Trakt)}");
+        }
+        // The user cannot see the main one. Which of the others stands for it does not depend on their IDs.
+        for (var (i, done) = (0, new HashSet<bool>()); done.Count < 2 && i < 100; i++)
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var normal = a.Version(1, kids: true);
+            var extended = a.Version(1, 130, " - Extended", kids: true);
+            if (!done.Add(a.Films[normal - 1].Id.CompareTo(a.Films[extended - 1].Id) < 0)) continue;
+            a.Delete(1, hide: true);
+            a.Play(normal, 30);
+            await net.Poll();
+            b.Play(1, 60);
+            await net.Poll();
+            check(net.Row(1).EndsWith("B=60") && Files(a, normal, extended) == "60 0", $"the version of the same cut stands for the title: {Files(a, normal, extended)}");
+        }
         // What the user played in the main version before losing it.
         {
             var (net, a, b) = await Two();
@@ -242,6 +437,21 @@ internal static class TitleChecks
             a.Play(1, -1);
             await net.Poll();
             check(Sent(a).Split(' ')[^1] == "seen", $"another cut on a linked server does not stop the services, linked {linked}: {Sent(a)}");
+        }
+        // Only one of the two versions of A has the identifiers of the episode.
+        {
+            using var net = new Network(1, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            var show = a.Series(("Tvdb", "9"));
+            var (bare, named) = (a.Episode(show, 1, kids: true), a.Episode(show, 1, ids: ("Tvdb", "901")));
+            a.Join(bare, named);
+            var there = b.Episode(b.Series(("Tvdb", "9")), 1);
+            await net.Link(a, b, new(Services: 7), new(Services: 7));
+            a.Connect(true);
+            await net.Poll();
+            b.Play(there, -1);
+            await net.Poll();
+            check(a.Trakt.Count == 1 && a.Trakt[0].Contains("901"), $"the identifiers of any version are used: {string.Join(" ", a.Trakt)}");
         }
         // Two cuts on the same server.
         foreach (var (first, sent) in new[] { (40, "seen"), (-1, "seen seen") })

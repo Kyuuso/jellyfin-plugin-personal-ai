@@ -150,6 +150,13 @@ internal sealed class Site
         Films[film - 1].PrimaryVersionId = main is { } m ? Films[m - 1].Id : null;
         _database.Group(Films[film - 1].Id, Films[film - 1].PrimaryVersionId);
     }
+    // Its file is deleted, and Jellyfin makes the first of its versions the main one.
+    internal void Lose(int film)
+    {
+        var others = Enumerable.Range(1, Films.Count).Where(n => Films[n - 1].PrimaryVersionId == Films[film - 1].Id).ToArray();
+        foreach (var other in others) Join(other, other == others[0] ? null : others[0]);
+        Delete(film);
+    }
     private static Guid Group(BaseItem item) => (item as Video)?.PrimaryVersionId ?? item.Id;
     // As Jellyfin does, the version played last speaks for the title.
     private VersionResumeData? Last(BaseItem item) => item is Video { PrimaryVersionId: null } && item.Id is var id && Films.Where(f => Group(f) == id).ToArray() is { Length: > 1 } all
@@ -286,6 +293,17 @@ internal sealed class Site
         }
     }
 
+    internal void Rate(int film, double rating)
+    {
+        var state = Read(Films[film - 1].Id);
+        state.Rating = rating;
+        Save(Films[film - 1].Id, state, UserDataSaveReason.UpdateUserData);
+    }
+
+    // What another plugin saves with the date of its service.
+    internal void Bring(int film, DateTime at) =>
+        Save(Films[film - 1].Id, new() { Key = "import", Played = true, LastPlayedDate = at }, UserDataSaveReason.Import);
+
     // The state that Jellyfin kept from the file that this one replaces.
     internal void Keep(int film, int minutes)
     {
@@ -305,8 +323,7 @@ internal sealed class Site
     // A second file of the same film that nobody has grouped.
     internal int Other(int film, int minutes, string label)
     {
-        var file = Films[Version(film, minutes, label) - 1];
-        file.PrimaryVersionId = null;
+        Join(Version(film, minutes, label), null);
         return Films.Count;
     }
 
