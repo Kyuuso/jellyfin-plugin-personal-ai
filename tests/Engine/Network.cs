@@ -300,6 +300,13 @@ internal sealed class Site
         Save(Films[film - 1].Id, state, UserDataSaveReason.UpdateUserData);
     }
 
+    internal DateTime? Date(int film) => Read(Films[film - 1].Id).LastPlayedDate;
+    // What the file already had, or a change that this server did not record.
+    internal void Quiet(int film, bool played, int minutes, DateTime? at)
+    {
+        lock (_states) _states[Films[film - 1].Id] = new() { Key = "quiet", Played = played, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, LastPlayedDate = at };
+    }
+
     // What another plugin saves with the date of its service.
     internal void Bring(int film, DateTime at) =>
         Save(Films[film - 1].Id, new() { Key = "import", Played = true, LastPlayedDate = at }, UserDataSaveReason.Import);

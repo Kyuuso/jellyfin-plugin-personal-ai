@@ -9,7 +9,9 @@ internal static class TitleChecks
         await Libraries(check);
         await Hidden(check);
         await Standing(check);
+        await Replaced(check);
         await Shown(check);
+        await Watched(check);
         await Cuts(check);
         await Older(check);
         await Episodes(check);
@@ -30,6 +32,161 @@ internal static class TitleChecks
         var net = new Network(films, "A", "B");
         await net.Link(net.Sites["A"], net.Sites["B"], new(Services: 7, Clears: true), new(Services: 7, Clears: true));
         return (net, net.Sites["A"], net.Sites["B"]);
+    }
+
+    // The file that had the last event of a title is not the one that stands for it now.
+    private static async Task Replaced(Action<bool, string> check)
+    {
+        foreach (var how in new[] { "replaced", "deleted", "hidden" })
+            foreach (var by in new[] { "A", "B" })
+                foreach (var left in new[] { 0, 30 })
+                {
+                    var what = $"{how}, {by} played 70, {left} in the file that is left";
+                    var (net, a, b) = await Two();
+                    using var _ = net;
+                    var other = how == "replaced" ? 1 : a.Version(1, kids: how == "hidden");
+                    net.Sites[by].Play(1, 70);
+                    await net.Poll();
+                    b.Online = false;
+                    if (how == "deleted") a.Lose(1);
+                    else a.Delete(1, hide: how == "hidden");
+                    if (how == "replaced") a.Again(1);
+                    if (left > 0) a.Quiet(other, false, left, DateTime.UtcNow.AddDays(-9));
+                    await net.Poll();
+                    a.Rate(other, 8);
+                    b.Online = true;
+                    await net.Poll();
+                    check(b.Show(1) == "B=70", $"rating it takes nothing from the others, {what}: {b.Show(1)}");
+                    check(Files(a, other) == (by == "B" ? "70" : $"{left}"), $"what others played is written there again, {what}: {Files(a, other)}");
+                    b.Online = false;
+                    a.Play(other, 80);
+                    await net.Poll();
+                    b.Online = true;
+                    await net.Poll();
+                    check(b.Show(1) == "B=80" && !a.Asks(other), $"A goes on, {what}: {b.Show(1)}");
+                }
+        // Before the first poll after the change, and with the other server off.
+        foreach (var online in new[] { false, true })
+            foreach (var next in new[] { 60, -1 })
+            {
+                var (net, a, b) = await Two();
+                using var _ = net;
+                b.Play(1, 40);
+                await net.Poll();
+                a.Delete(1);
+                a.Again(1);
+                b.Online = online;
+                if (!online) await net.Poll();
+                a.Play(1, next);
+                await net.Poll();
+                b.Online = true;
+                await net.Poll();
+                check(net.Row(1) == (next < 0 ? "A=seen B=seen" : "A=60 B=60"), $"a replaced file goes on from what B played, online {online}: {net.Row(1)}");
+            }
+        // It starts and stops at once in the new file.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 40);
+            await net.Poll();
+            b.Online = false;
+            a.Delete(1);
+            a.Again(1);
+            await net.Poll();
+            a.Play(1, 0);
+            b.Online = true;
+            await net.Poll();
+            check(net.Row(1) == "A=0 B=40", "a title that was started again is left as it is: " + net.Row(1));
+        }
+        // The user had kept what there was here.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Quiet(1, false, 40, DateTime.UtcNow);
+            b.Play(1, 60);
+            await net.Poll();
+            var asked = a.Account.Conflicts.Single();
+            await a.Engine.Resolve(a.User, asked.Item, Guid.Empty, asked.Version, default);
+            a.Delete(1);
+            a.Again(1);
+            await net.Poll();
+            check(net.Row(1) == "A=40 B=60", "what the user kept passes to the new file: " + net.Row(1));
+        }
+        // An import marked it, and the new file is empty.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Play(1, 30);
+            await net.Poll();
+            a.Bring(1, DateTime.UtcNow);
+            a.Delete(1);
+            a.Again(1);
+            await net.Poll();
+            a.Mark(1, true);
+            await net.Poll();
+            check(net.Row(1) == "A=seen B=seen", "a mark counts although an import had put it in the file before: " + net.Row(1));
+        }
+        // It had the identifiers of another film when it was watched.
+        foreach (var online in new[] { false, true })
+        {
+            var (net, a, b) = await Two(2);
+            using var _ = net;
+            a.Number(1, "Tmdb", "102");
+            b.Online = online;
+            a.Play(1, -1);
+            await net.Poll();
+            a.Number(1, "Tmdb", "101");
+            await net.Poll();
+            a.Delete(1);
+            await net.Poll();
+            check(!a.Account.Has(a.Films[1].Id) || online, "the other film gets nothing");
+            b.Mark(2, false);
+            b.Online = true;
+            await net.Poll();
+            a.Play(2, 30);
+            await net.Poll();
+            check(b.Show(2) == "B=30", $"what is played in the other film is recorded, online {online}: {b.Show(2)}");
+        }
+        // A change that was not recorded in the only file of the title is not older for having the date of the playback.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Play(1, 40);
+            await net.Poll();
+            a.Quiet(1, false, 70, a.Date(1));
+            b.Play(1, 50);
+            await net.Poll();
+            check(a.Asks(1), "what was not recorded is not replaced without asking: " + net.Row(1));
+        }
+    }
+
+    // The main version was watched before linking, in a library that the user could not see then.
+    private static async Task Watched(Action<bool, string> check)
+    {
+        foreach (var mode in new[] { "Future", "Merge" })
+        {
+            using var net = new Network(1, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            var other = a.Version(1);
+            a.Quiet(1, true, 0, DateTime.UtcNow.AddYears(-2));
+            a.Delete(1, hide: true);
+            a.Delete(other, hide: true);
+            await net.Link(a, b, new(Services: 7, Clears: true), new(Services: 7, Clears: true), mode);
+            a.Connect(true);
+            await net.Poll();
+            a.Gone.Clear();
+            a.Play(other, 30);
+            await net.Poll();
+            check(b.Show(1) == "B=0" && a.Trakt.Count == 0, $"watching it again in another version is not a new view, {mode}: {b.Show(1)} {string.Join(" ", a.Trakt)}");
+            b.Play(1, 50);
+            await b.Poll();
+            a.Mark(other, false);
+            await net.Poll();
+            check(!a.Asks(1) && !b.Asks(1), $"removing the mark from the other version asks nothing, {mode}: {net.Row(1)}");
+            a.Play(other, -1);
+            await net.Poll();
+            check(b.Show(1) == "B=seen", $"and finishing it counts, {mode}: {b.Show(1)}");
+        }
     }
 
     // Jellyfin shows both versions when they are in different libraries.
@@ -152,7 +309,7 @@ internal static class TitleChecks
                 await net.Poll();
                 if (hide) a.Delete(1, hide: true); else a.Lose(1);
                 await net.Poll(2);
-                check(Files(a, other) == (old == 0 ? "60" : "30") && !b.Asks(1), $"what B played, hidden {hide}, with {old} in the other file: {Files(a, other)}");
+                check(Files(a, other) == "60" && !b.Asks(1), $"what B played, hidden {hide}, with {old} in the other file: {Files(a, other)}");
                 b.Play(1, 70);
                 await net.Poll(2);
                 check(Files(a, other) == "70", $"and what B plays next, hidden {hide}, with {old} in the other file: {Files(a, other)}");

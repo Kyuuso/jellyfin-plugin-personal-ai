@@ -117,24 +117,27 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // Another file may stand for the title since the last poll.
         if (args.SaveReason == UserDataSaveReason.PlaybackStart && !store.Read(user.Id, a => a.Has(item.Id))) FollowFiles(user);
         var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
-        // The title is still watched while its main version is, and a mark on that one counts, whatever was played later.
+        // A mark on the main version counts, whatever was played later.
         var main = args.Item.Id == item.Id;
         var playback = Playback(args.UserData);
-        if (!main && data.GetUserData(user, item) is { Played: true }) playback = playback with { Played = true };
         // Like Jellyfin, the version played last counts. Rating another one brings neither its old progress nor an empty one.
         if ((empty ? args.SaveReason != UserDataSaveReason.TogglePlayed : args.SaveReason is UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import && !(main && playback.Played))
             && Latest(user, [item]).TryGetValue(item.Id, out var last) && last.VersionId != args.Item.Id) return;
+        // The title is still watched while its main version is, so playing another one again says nothing new. The mark may be
+        // from before the connection.
+        var again = !main && !playback.Played && data.GetUserData(user, item) is { Played: true };
+        if (again) playback = playback with { Played = true };
         if (args.SaveReason == UserDataSaveReason.PlaybackProgress) store.Progress(user.Id, Save);
         else store.Record(user.Id, Save);
 
-        bool Save(SyncAccount account) => account.Observe(item.Id, Describe(item), playback, args.SaveReason switch
+        bool Save(SyncAccount account) => account.Observe(item.Id, Describe(item), playback, again && args.SaveReason != UserDataSaveReason.Import ? LocalChange.Start : args.SaveReason switch
         {
             UserDataSaveReason.TogglePlayed => LocalChange.Mark,
             UserDataSaveReason.UpdateUserData => LocalChange.Edit,
             UserDataSaveReason.PlaybackStart => LocalChange.Start,
             UserDataSaveReason.Import => LocalChange.Import,
             _ => LocalChange.Playback
-        });
+        }, args.Item.Id);
     }
 
     private ImportCatalog Catalog(User user) => new(library, data, database, user);
@@ -537,6 +540,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var titles = groups.Keys.Select(id => items[id]).ToArray();
         var own = data.GetUserDataBatch(titles, user);
         var states = Shown(user, account, titles, own);
+        var versions = Latest(user, titles);
         foreach (var (id, all) in groups)
         {
             var candidates = SyncFrame.Latest(all);
@@ -546,10 +550,13 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var state = states[id];
             // Starting it again and stopping at once empties the title, but is not progress of its own. Neither is what is left
             // from before the known event, in another of its versions or in the one that has taken its place.
-            var older = current != null && !state.Played && state.LastPlayedDate < current.PlayedAt.UtcDateTime;
+            var behind = account.IsBehind(id, Playback(state));
+            var older = behind || (current != null && !state.Played && versions.ContainsKey(id) && state.LastPlayedDate < current.PlayedAt.UtcDateTime);
             var restarted = account.IsRestarted(id) ? state is { Played: false, PlaybackPositionTicks: 0 }
                 : older && account.Expected(id) == current!.Value;
-            if (head != null && head.Id == current?.Id)
+            // The file that has taken its place still needs what others had played.
+            var again = behind && restarted && account.Applied.ContainsKey(id) && !account.IsRestarted(id);
+            if (head != null && head.Id == current?.Id && (!again || Same(head, state)))
             {
                 known.Add((id, covered));
                 continue;
@@ -621,7 +628,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             foreach (var (item, point, before, covered) in part)
             {
                 // A recalled option only keeps the question open. Without its server it is not applied.
-                if (!live.Contains(point.Id))
+                if (!live.Contains(point.Id) && point.Origin != account.Node)
                 {
                     plan.Conflicts.AddRange(snapshot.Conflicts.Where(c => c.Item == item.Id));
                     continue;
