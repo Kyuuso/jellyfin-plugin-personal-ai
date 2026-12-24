@@ -172,6 +172,25 @@ internal static class ImportChecks
         Pause(film40);
         check(Shown(id) == "0 kept 1 hidden 0" && Status(Open().Undo(id)) == 409 && Marks(main, other) == "new new" && Kept(), $"what is played after it stays: {Shown(id)}");
 
+        // The access to the service expires while a batch waits, and the user authorizes the same account again.
+        var service = new ProviderAccount { Provider = 2, Name = "Test", Account = "77" };
+        sync.Update(user.Id, a => { a.Providers.Add(service); return true; });
+        Guid Bring()
+        {
+            states[plain[1].Id].Rating = null;
+            var batch = imports.Get(user.Id, Propose(By(plain[1], rating: 7)).GetProperty("Id").GetGuid())!;
+            imports.Save(user.Id, batch with { KeyId = Guid.Empty, ServiceAccount = service.Owner });
+            return batch.Id;
+        }
+        id = Bring();
+        sync.Update(user.Id, a => { a.Providers[0].Authorization = Guid.NewGuid(); return true; });
+        check(Status(Open().Confirm(id)) == 204 && states[plain[1].Id].Rating == 7, "what a service brought can be confirmed after authorizing it again");
+        id = Bring();
+        sync.Update(user.Id, a => { a.Providers[0].Account = "78"; return true; });
+        check(Status(Open().Confirm(id)) == 409, "but not with another account");
+        sync.Update(user.Id, a => { a.Providers.Clear(); return true; });
+        check(Status(Open().Confirm(id)) == 409 && states[plain[1].Id].Rating == null && Status(Open().Discard(id)) == 204, "nor once it is disconnected");
+
         // An agent can never confirm.
         id = Propose(By(plain[1], rating: 2)).GetProperty("Id").GetGuid();
         check(Status(Open(issued!.Key).Confirm(id)) == 403 && Status(Open(issued.Key).Undo(id)) == 403 && Status(Open(issued.Key).Discard(id)) == 403

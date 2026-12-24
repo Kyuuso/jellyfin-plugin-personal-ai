@@ -92,7 +92,7 @@ public sealed partial class PersonalAIController
             var recovering = batch.Status is "Applying" or "Undoing";
             var sync = HttpContext.RequestServices.GetRequiredService<Sync.SyncStore>();
             if (action == "Confirm" && (batch.Status != "Pending" ||
-                (batch.ServiceAuthorization == null && !(batch.OwnerFile && batch.KeyId == Guid.Empty)
+                (batch.ServiceAccount == null && !(batch.OwnerFile && batch.KeyId == Guid.Empty)
                     && !store.List(owner.Id).Any(k => k.Id == batch.KeyId)))) return Conflict();
             if (undo && batch.Status != "Applied" && !recovering) return Conflict();
 
@@ -116,9 +116,9 @@ public sealed partial class PersonalAIController
             else if (batch.Status == "Undone") rows = rows.Where(r => items.TryGetValue(r.Id, out var item) && ImportCatalog.SameItem(r, item)).ToArray();
             if (rows.Any(r => !items.TryGetValue(r.Id, out var item) || !ImportCatalog.SameItem(r, item)))
                 return Conflict("Library access or title changed.");
-            if (action == "Confirm" && batch.ServiceAuthorization is { } auth)
+            if (action == "Confirm" && batch.ServiceAccount is { } account)
             {
-                var provider = sync.Read(owner.Id, a => a.Providers.SingleOrDefault(p => p.Authorization == auth));
+                var provider = sync.Read(owner.Id, a => a.Providers.SingleOrDefault(p => p.Owner == account));
                 var libraries = HttpContext.RequestServices.GetRequiredService<Sync.SyncLibrary>();
                 if (provider == null || items.Values.Any(i => libraries.Excluded(i, provider.Exclude))) return Conflict();
             }

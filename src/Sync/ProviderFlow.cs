@@ -42,6 +42,8 @@ internal sealed class ProviderAccount : DeliveryLog
     public int Provider { get; set; }
     public string Name { get; set; } = "";
     public string Account { get; set; } = "";
+    // The same one after authorizing it again.
+    internal string Owner => Provider + "/" + Account;
     public string Encrypted { get; set; } = "";
     public int Mask { get; set; }
     public bool IncludeLinked { get; set; }

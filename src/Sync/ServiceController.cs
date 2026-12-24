@@ -67,7 +67,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                         Guid? batch = rows.Length > 0 ? Guid.NewGuid() : null;
                         if (batch.HasValue)
                             imports.Save(id, new(batch.Value, Guid.Empty, name, name + " · " + connection.Name,
-                                DateTimeOffset.UtcNow, skipped, rows, ServiceAuthorization: connection.Authorization));
+                                DateTimeOffset.UtcNow, skipped, rows, ServiceAccount: connection.Owner));
                         return Ok(new { Id = batch, Matched = rows.Length, Skipped = skipped, Received = entries.Length });
                     }
                 default: return BadRequest();
