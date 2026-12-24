@@ -59,12 +59,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             {
                 store.Expire(stoppingToken, ex =>
                     logger.LogWarning("Personal Sync deferred account cleanup ({Kind})", ex.GetType().Name));
-                try
-                {
-                    catalog.FollowLibraries();
-                    catalog.Remember();
-                }
-                catch (Exception ex) { logger.LogWarning("Personal Sync could not check the libraries ({Kind})", ex.GetType().Name); }
+                foreach (var check in new Action[] { catalog.FollowLibraries, () => catalog.Remember() })
+                    try { check(); }
+                    catch (Exception ex) { logger.LogWarning("Personal Sync could not check the libraries ({Kind})", ex.GetType().Name); }
                 polls.Start(store.Active(), stoppingToken);
             }
         }

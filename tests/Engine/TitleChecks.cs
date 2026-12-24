@@ -15,6 +15,7 @@ internal static class TitleChecks
         await Excluded(check);
         await Moved(check);
         await Early(check);
+        await Grouped(check);
         Remembered(check);
         await Chosen(check);
     }
@@ -486,6 +487,59 @@ internal static class TitleChecks
             }
     }
 
+    // One version in the excluded library is enough, whatever identifiers each file has.
+    private static async Task Grouped(Action<bool, string> check)
+    {
+        foreach (var how in new[] { "main", "all" })
+        {
+            var other = 0;
+            var (net, a, b, c, d) = await Four(2, s => s.Number(other = s.Version(1, kids: true), "Tmdb", null));
+            using var _ = net;
+            a.Age();
+            await net.Poll();
+            a.Number(1, "Tmdb", "102");
+            await net.Poll();
+            a.Delete(2);
+            if (how == "all") a.Delete(other); else a.Join(other, null);
+            a.Delete(1);
+            await net.Poll();
+            d.Play(2, 45);
+            await net.Poll(3);
+            check(c.Show(2) == "C=0" && b.Show(2) == "B=45", $"a version without identifiers, whose main one was corrected, after deleting {how}: {net.Row(2)}");
+        }
+        foreach (var deleted in new[] { false, true })
+        {
+            var other = 0;
+            var (net, a, b, c, d) = await Four(1, s => s.Number(other = s.Version(1, kids: true), "Tmdb", "999"));
+            using var _ = net;
+            a.Play(1, 30);
+            await net.Poll();
+            if (deleted) foreach (var file in new[] { 1, other }) a.Delete(file);
+            await net.Poll(3);
+            check(c.Show(1) == "C=0", $"a version with a wrong number, deleted {deleted}: {net.Row(1)}");
+            d.Play(1, 45);
+            await net.Poll(3);
+            check(c.Show(1) == "C=0" && b.Show(1) == "B=45", $"and what others play, deleted {deleted}: {net.Row(1)}");
+        }
+        foreach (var deleted in new[] { false, true })
+        {
+            var other = 0;
+            var (net, a, b, c, d) = await Four(1, s =>
+            {
+                s.Kids.Add(s.Films[0].Id);
+                s.Number(other = s.Version(1), "Tmdb", null);
+                s.Number(other, "Imdb", "tt0000101");
+            });
+            using var _ = net;
+            foreach (var s in new[] { b, c, d }) { s.Number(1, "Tmdb", null); s.Number(1, "Imdb", "tt0000101"); }
+            await net.Poll();
+            if (deleted) foreach (var file in new[] { 1, other }) a.Delete(file);
+            d.Play(1, 45);
+            await net.Poll(3);
+            check(c.Show(1) == "C=0" && b.Show(1) == "B=45", $"the main one is excluded and its version has other identifiers, deleted {deleted}: {net.Row(1)}");
+        }
+    }
+
     // The list itself, and what is left of an identification.
     private static void Remembered(Action<bool, string> check)
     {
@@ -498,7 +552,7 @@ internal static class TitleChecks
             var list = new ExcludedTitles(file);
             void Update(Guid? library, params Guid[] items) => list.Update(library is { } id ? new() { [id] = [owner] } : [],
                 (_, _) => items.Select(i => (i, new[] { library!.Value }, film)), _ => [], _ => []);
-            bool Has(Guid library, params Guid[] items) => list.Find([library], film.Keys(), []).Select(t => t.Item).ToHashSet().SetEquals(items);
+            bool Has(Guid library, params Guid[] items) => list.Find(owner, [library], film.Keys(), []).Select(t => t.Item).ToHashSet().SetEquals(items);
             Update(old, first);
             Update(old, second);
             list = new(file);
@@ -509,8 +563,31 @@ internal static class TitleChecks
             list.Follow(ids => [.. ids.Select(id => id == old ? next : id)]);
             Update(next);
             check(Has(next, first, second) && Has(old) && !list.Knows(owner, [old]), "and then only with the new one");
+            // Another account excludes it too, and knew a title that was already deleted. Nobody can tell where it was.
+            var (someone, third) = (Guid.NewGuid(), Guid.NewGuid());
+            var deleted = film with { Ids = new() { ["Tmdb"] = "102" } };
+            void Both() => list.Update(new() { [next] = [owner, someone] }, (_, _) => [], o => o == someone ? [(third, deleted)] : [], _ => []);
+            bool Doubts(Guid who, Guid library) => list.Find(who, [library], deleted.Keys(), []).Any(t => t.Item == third);
+            Both();
+            check(Doubts(someone, next) && !Doubts(owner, next), "what one account does not know is no doubt of another");
+            list = new(file);
+            list.Follow(ids => [.. ids.Select(id => id == next ? old : id)]);
+            check(Doubts(someone, old) && Doubts(someone, next) && !Doubts(owner, old), "also once the library has another ID");
+            Update(next);
+            check(!Doubts(someone, next) && Has(next, first, second), "and it ends with the exclusion of that account");
+            // An antivirus or a copy may have the file open while Jellyfin starts.
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                list = new(file);
+                var refused = false;
+                try { Update(next); }
+                catch (IOException) { refused = true; }
+                check(refused && !list.Knows(owner, [next]), "a list that cannot be read is not an empty one");
+            }
+            Update(next);
+            check(Has(next, first, second), "and it is read later");
             var text = File.ReadAllText(file);
-            foreach (var bad in new[] { text.Replace("\"Ids\":{", "\"Ids\":null,\"No\":{"), text.Replace("\"Media\":{", "\"Media\":null,\"No\":{"), "null", "{" })
+            foreach (var bad in new[] { text.Replace("\"Ids\":{", "\"Ids\":null,\"No\":{"), text.Replace("\"Media\":{", "\"Media\":null,\"No\":{"), text.Replace("\"Doubts\":null", "\"Doubts\":[null]"), "null", "{" })
             {
                 File.WriteAllText(file, bad);
                 list = new(file);

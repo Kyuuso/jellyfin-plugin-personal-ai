@@ -128,7 +128,7 @@ internal sealed class Site
         var first = _dates.Count == 0;
         foreach (var item in Films.Concat<BaseItem>(_shows))
         {
-            var now = $"{item.IndexNumber} {string.Join(" ", item.ProviderIds.OrderBy(i => i.Key))}";
+            var now = $"{(item as Video)?.PrimaryVersionId} {item.IndexNumber} {string.Join(" ", item.ProviderIds.OrderBy(i => i.Key))}";
             if (_dates.TryGetValue(item.Id, out var last) && last == now) continue;
             item.DateLastSaved = first ? DateTime.UnixEpoch : DateTime.UtcNow;
             _dates[item.Id] = now;
@@ -137,6 +137,18 @@ internal sealed class Site
             && (query.MinDateLastSaved is not { } since || i.DateLastSaved >= since)
             && (query.ParentId == default || Kid(i.Id) == (query.ParentId == KidsLibrary))
             && (query.AncestorIds.Length == 0 || (i is Episode e && query.AncestorIds.Contains(e.SeriesId))))];
+    }
+    // Some hours later, nothing of what there is has been saved recently.
+    internal void Age()
+    {
+        Query(new());
+        foreach (var item in Films.Concat<BaseItem>(_shows)) item.DateLastSaved = DateTime.UnixEpoch;
+    }
+    // An administrator groups a file with another one, or takes it out of its group.
+    internal void Join(int film, int? main)
+    {
+        Films[film - 1].PrimaryVersionId = main is { } m ? Films[m - 1].Id : null;
+        _database.Group(Films[film - 1].Id, Films[film - 1].PrimaryVersionId);
     }
     private static Guid Group(BaseItem item) => (item as Video)?.PrimaryVersionId ?? item.Id;
     // As Jellyfin does, the version played last speaks for the title.
@@ -453,6 +465,12 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
     }
 
     // Without a value, the service does not know it any more.
+    internal void Group(Guid title, Guid? main)
+    {
+        using var db = CreateDbContext();
+        db.Set<BaseItemEntity>().Where(e => e.Id == title).ExecuteUpdate(e => e.SetProperty(i => i.PrimaryVersionId, main));
+    }
+
     internal void Identify(Guid title, string provider, string? value)
     {
         using var open = new SqliteConnection(_connection);

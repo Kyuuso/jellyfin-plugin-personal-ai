@@ -434,6 +434,25 @@ internal static class EdgeChecks
             check(c.Show(2) == "C=5", "and the rest goes on");
         }
 
+        // Nor does the choice of B say that A did what C played, which the Trakt of A would receive.
+        foreach (var honest in new[] { true, false })
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            foreach (var other in new[] { b, c }) await net.Link(a, other, new(Services: 7), new(Services: 7));
+            a.Connect(false);
+            c.Play(1, -1);
+            await net.Poll();
+            var real = a.Account.Applied.Values.Single();
+            var by = honest ? c.Node : a.Node;
+            var choice = ProgressPoint.New(b.Node, 500, real.Media, real.Position, real.Played, DateTimeOffset.UtcNow, [real]) with
+                { DecisionOrigin = by, Chosen = new(real.Id, by, real.Sequence, real.At), Services = 7 };
+            b.Lies = (action, reply) => action != "Read" || reply.Frame is not { } frame ? reply : reply with
+                { Digest = null, Frame = frame with { Points = [.. frame.Points, choice], Revisions = new(frame.Revisions!) { [b.Node] = 1000 } } };
+            await net.Poll(3);
+            check(a.Show(1) == "A=seen" && a.Trakt.Count == 0, $"what C did is not sent as something of A, honest {honest}: {string.Join(" ", a.Trakt)}");
+        }
+
         // Nor when the user of A chooses that event.
         using (var net = new Network(3, "A", "B", "C"))
         {

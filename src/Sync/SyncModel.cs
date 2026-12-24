@@ -430,7 +430,7 @@ internal sealed record SyncAccount
     internal Func<ProgressPoint, bool> Chosen(ILookup<Guid, ProgressPoint>? offered = null)
     {
         var known = new Lazy<ILookup<Guid, ProgressPoint>>(() => Events().Where(p => !p.Unproven).ToLookup(p => p.Delivery.Id));
-        return p => p.Chosen is { } c && known.Value[c.Id].Concat(offered?[c.Id].Where(e => e.Origin == c.Origin) ?? []).Any(e => e.Delivery.Sequence == c.Sequence && e.Value == p.Value
+        return p => p.Chosen is { } c && known.Value[c.Id].Concat(offered?[c.Id].Where(e => e.Origin == c.Origin) ?? []).Any(e => e.Delivery.Origin == c.Origin && e.Delivery.Sequence == c.Sequence && e.Value == p.Value
             && e.ClearedCategory == p.ClearedCategory && e.Media.Compatible(p.Media));
     }
     internal IEnumerable<ProgressPoint> Events() => Local.Values.Concat(Applied.Values).Concat(Pending)

@@ -288,11 +288,12 @@
             // The whole panel can be hidden now.
             if (lost()) node.querySelector('summary').focus({ preventScroll: true });
         }
-        // Only the last of several reads of a list is drawn, since the answer of an older one can arrive later.
-        const turns = {};
+        // The answer of an older read of a list can arrive later, and it does not take the place of a newer one. One that
+        // fails is not drawn, and then the older one is better than nothing.
+        const turns = {}, drawn = {};
         function turn(name) {
             const mine = turns[name] = (turns[name] || 0) + 1;
-            return () => mine === turns[name];
+            return () => mine > (drawn[name] || 0) && !!(drawn[name] = mine);
         }
         function button(parent, text, run, errors = feedback) {
             const el = line(parent, 'button', text);
@@ -1028,8 +1029,10 @@
         get('.ai-reload').onclick = () => { status.textContent = ''; return refreshImports().catch(report); };
         async function refresh() {
             // Seerr or another server can take long, and none of these depends on the others.
-            await Promise.all([refreshKeys(), refreshImports().catch(report), refreshRequests().catch(report),
+            const parts = await Promise.allSettled([refreshKeys(), refreshImports().catch(report), refreshRequests().catch(report),
                 refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; }), refreshSync()]);
+            const failed = parts.find(part => part.status === 'rejected');
+            if (failed) throw failed.reason;
         }
         async function refreshKeys() {
             const fresh = turn('Keys');
@@ -1057,7 +1060,7 @@
                     // A key that was just made to take the place of this one stays, to be copied.
                     if (!shown || shown === normalized(t(entry, 'Id'))) clear();
                     status.textContent = 'Clave revocada.';
-                    await refresh();
+                    await refresh().catch(error => { status.textContent = 'Clave revocada. ' + error.message; });
                 }, status);
             }
         }

@@ -236,10 +236,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         if (rules.Exclude is not { Length: > 0 } excluded || frame.Points.Length == 0) return frame;
         Learn(user, excluded);
         var ids = Known(frame.Points.Select(p => p.Media).ToArray());
-        // What is played in any version of a title is recorded under the main one, which may be in another library.
+        // What is played in any version of a title is recorded under the main one, and each file may be in another library and
+        // have other identifiers.
         if (ids.Length > 0) using (var db = database.CreateDbContext())
-            ids = ids.Union(db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(ids.Select(i => (Guid?)i).ToArray(), e => e.PrimaryVersionId)
-                .Select(e => e.Id).ToArray()).ToArray();
+        {
+            var files = db.Set<BaseItemEntity>().AsNoTracking();
+            ids = [.. ids.Union(files.WhereOneOrMany(ids, e => e.Id).Where(e => e.PrimaryVersionId != null).Select(e => e.PrimaryVersionId!.Value))];
+            ids = [.. ids.Union(files.WhereOneOrMany(ids.Select(i => (Guid?)i).ToArray(), e => e.PrimaryVersionId).Select(e => e.Id))];
+        }
         // Without the user's own filter, since an excluded library stays excluded when its owner stops seeing it.
         var items = ids.Length == 0 ? [] : library.GetItemList(new InternalItemsQuery
             {
@@ -247,20 +251,20 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
             });
         var closed = items.Where(item => Excluded(item, excluded)).Select(ImportCatalog.Group).ToHashSet();
-        var blocked = items.Where(i => closed.Contains(ImportCatalog.Group(i))).Concat(closed.Select(library.GetItemById).OfType<BaseItem>())
-            .Select(Identify).OfType<MediaKey>().SelectMany(k => k.AllKeys()).ToHashSet();
+        var found = items.ToDictionary(i => i.Id);
+        var blocked = items.Where(i => closed.Contains(ImportCatalog.Group(i))).Select(Identify).OfType<MediaKey>().SelectMany(k => k.AllKeys()).ToHashSet();
         // The same goes for a title that has lost identifiers while it was there, and for one that was deleted, unless it is in
         // another library now. Another server may have more identifiers of what is played in one of them, and what is played
         // here has the ones of that moment.
         var offered = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
         var account = store.Read(user.Id, a => a);
         var known = account.Local.Where(l => !account.Renamed.Contains(l.Value.Id)).Concat(account.Applied).Where(p => p.Value.Media.Keys().Any(offered.Contains)).ToDictionary(p => p.Key, p => p.Value.Media);
-        var kept = store.Excluded.Find(excluded, offered, known.Keys);
+        var kept = store.Excluded.Find(user.Id, excluded, offered, known.Keys);
         var stored = Stored(kept.Select(t => t.Item).ToArray());
         var gone = new HashSet<string>();
         foreach (var (item, media) in kept)
         {
-            var file = stored.Contains(item) ? library.GetItemById(item) : null;
+            var file = stored.Contains(item) ? found.GetValueOrDefault(item) ?? library.GetItemById(item) : null;
             // Its library may be another one now.
             if (file != null && !Excluded(file, excluded) && !closed.Contains(ImportCatalog.Group(file))) continue;
             var keys = stored.Contains(item) ? blocked : gone;
@@ -310,13 +314,20 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var items = Read(q => { if (from == null) q.MinDateLastSaved = since == default ? null : since; else if (library.GetItemById(from.Value) != null) q.ParentId = from.Value; });
         // Jellyfin does not save the episodes again when the identifiers of their series change.
         if (since != default) items = [.. items, .. items.OfType<Series>().Where(s => Excluded(s, excluded)).SelectMany(s => Read(q => q.AncestorIds = [s.Id]))];
-        foreach (var item in items.DistinctBy(i => i.Id))
+        if (items.Count == 0) yield break;
+        ILookup<Guid, Guid> versions;
+        using (var db = database.CreateDbContext())
+            versions = db.Set<BaseItemEntity>().AsNoTracking().Where(e => e.PrimaryVersionId != null).Select(e => new { e.Id, Main = e.PrimaryVersionId!.Value })
+                .AsEnumerable().ToLookup(e => e.Main, e => e.Id);
+        var read = items.DistinctBy(i => i.Id).ToDictionary(i => i.Id);
+        // One version in an excluded library is enough for all of them, and Jellyfin only saves the one that changes.
+        foreach (var main in read.Values.Select(ImportCatalog.Group).Distinct())
         {
-            Guid[] libraries = [.. excluded.Where(l => Excluded(item, [l]))];
+            var files = versions[main].Prepend(main).Select(id => read.GetValueOrDefault(id) ?? library.GetItemById(id)).OfType<BaseItem>().ToArray();
+            Guid[] libraries = [.. excluded.Where(l => files.Any(f => Excluded(f, [l])))];
             if (libraries.Length == 0) continue;
-            // What is played in a version is recorded under the main one.
-            var main = item is Video { PrimaryVersionId: { } id } && library.GetItemById(id) is { } first ? Identify(first) : null;
-            if ((Identify(item) is { } own ? main == null ? own : own.After(main) : main) is { } media) yield return (item.Id, libraries, media);
+            foreach (var file in files)
+                if (Identify(file) is { } media) yield return (file.Id, libraries, media);
         }
     }
 
@@ -371,8 +382,13 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var titles = visible.ToDictionary(v => v.Key, v => Describe(v.Value));
         var hidden = account.Local.Keys.Where(id => !visible.ContainsKey(id)).ToArray();
         var present = Stored(hidden);
+        var kept = present.Count == 0 ? [] : library.GetItemList(new InternalItemsQuery
+            {
+                ItemIds = [.. present], EnableTotalRecordCount = false, IncludeOwnedItems = true, GroupByPresentationUniqueKey = false,
+                IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode]
+            }).ToDictionary(i => i.Id, Describe);
         // One without identifiers now does not say which title it is.
-        var renamed = account.Local.Where(l => (titles.GetValueOrDefault(l.Key) ?? (present.Contains(l.Key) && library.GetItemById(l.Key) is { } item ? Describe(item) : null)) is { } key ? !key.SameTitle(l.Value.Media) : account.Renamed.Contains(l.Value.Id))
+        var renamed = account.Local.Where(l => (titles.GetValueOrDefault(l.Key) ?? kept.GetValueOrDefault(l.Key)) is { } key ? !key.SameTitle(l.Value.Media) : account.Renamed.Contains(l.Value.Id))
             .Select(l => l.Value.Id).ToHashSet();
         if (!renamed.SetEquals(account.Renamed))
             store.UpdateExisting(user.Id, a =>

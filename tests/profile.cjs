@@ -679,6 +679,20 @@ async function run() {
     await go();
     assert.ok(!find('Desvincular'), 'an older answer does not take the place of a newer one');
     linked = true;
+    go = slow('GET Sync');
+    panel.open = false;
+    await tick();
+    panel.open = true;
+    await tick();
+    refused['GET Sync'] = 500;
+    form.elements.agent.value = 'Demo';
+    form.elements.History.checked = true;
+    form.requestSubmit();
+    await tick();
+    delete refused['GET Sync'];
+    assert.ok(!find('Desvincular'));
+    await go();
+    assert.ok(find('Desvincular'), 'unless the newer one has failed');
     for (const [path, reload, area] of [['GET Imports','Actualizar','.ai-batches'], ['GET Requests','Actualizar peticiones','.ai-tickets']]) {
         go = slow(path);
         const button = area === '.ai-batches' ? panel.querySelector('.ai-reload') : find(reload);
@@ -713,6 +727,16 @@ async function run() {
     assert.ok(find('Revocar').disabled, 'a key is revoked once');
     await go();
     assert.ok(keys.length === 1 && doc.activeElement === panel.querySelector('.ai-saved'), 'and the focus does not go to another key');
+    refused['GET Sync'] = 500;
+    go = slow('GET Keys');
+    find('Revocar').focus();
+    find('Revocar').click();
+    await tick();
+    assert.ok(find('Revocar').disabled, 'nor can it be pressed again until the list arrives, although something else has failed');
+    await go();
+    delete refused['GET Sync'];
+    assert.ok(keys.length === 0 && doc.activeElement === panel.querySelector('.ai-saved'));
+    assert.match(panel.querySelector('[role=alert]').textContent, /^Clave revocada\. ./, 'and it says both things');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }
