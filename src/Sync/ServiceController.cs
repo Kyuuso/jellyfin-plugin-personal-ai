@@ -74,6 +74,7 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
             }
         }
         catch (HttpRequestException e) when ((int?)e.StatusCode == 429) { return StatusCode(429); }
+        catch (InvalidOperationException e) when (e.Message == ProviderHub.OtherAccount) { return StatusCode(422); }
         catch (Exception e) when (e is InvalidOperationException or InvalidDataException or HttpRequestException
             or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
             or KeyNotFoundException or FormatException or TaskCanceledException)

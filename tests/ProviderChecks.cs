@@ -73,6 +73,9 @@ internal static class ProviderChecks
         check(!binding.Allowed(owner, offlinePoint) &&
             binding.Allowed(owner, ProgressPoint.New(offline, 13, movie, 0, true, played.At.AddHours(-1), [])),
             "first observed revision is durable and never advances on routine polls");
+        for (var i = 0; i < 20; i++) ProviderFlow.Observe(sender, Enumerable.Range(0, 119).Select(_ => Guid.NewGuid()).Append(offline).Concat(i > 0 ? [] : [owner]).ToDictionary(n => n, _ => 40L));
+        check(binding.Starts.Count <= ProviderFlow.MaxStarts + 121 && binding.Starts[offline] == 12 && binding.Starts[owner] == 40,
+            "accounts that do not exist any more do not add up, and the others keep their start");
         binding.Starts[owner] = binding.Starts[local.Node] = 0;
         foreach (var bit in new[] { 1, 2, 4 })
         {
@@ -111,6 +114,9 @@ internal static class ProviderChecks
         binding.Finish(rejected.Id, "Retry", played.At);
         check(binding.Claim(rejected, played.At.AddSeconds(1)) == null &&
             binding.Claim(rejected, played.At.AddMinutes(16)) == "Send", "known rejection retries after cooldown");
+        foreach (var (code, state) in new[] { (400, "Retry"), (401, "Retry"), (403, "Retry"), (412, "Retry"), (420, "Retry"), (423, "Retry"), (426, "Retry"), (429, "Retry"), (503, "Retry"),
+            (404, "Skipped"), (422, "Skipped"), (408, null), (409, null), (500, null), (502, null), (504, (string?)null) })
+            check(ProviderFlow.Refused(new HttpRequestException(null, null, (HttpStatusCode)code)) == state, "what a write that fails with " + code + " means");
         check(binding.Claim(played, played.At) == "Send" && binding.Claim(played, played.At) == null, "single sender");
         var restarted = JsonSerializer.Deserialize<ProviderAccount>(JsonSerializer.Serialize(binding))!;
         check(restarted.Claim(played, played.At.AddMinutes(20)) == "Check", "unconfirmed write only reconciled after restart");
@@ -157,6 +163,8 @@ internal static class ProviderChecks
             await CheckMissing(check, store, hub, fake, tok, ct);
             await CheckGap(check, store, hub, fake, tok, ct);
             await CheckRenewal(check, store, hub, fake, vault, tok, ct);
+            await CheckAgain(check, store, hub, fake, vault, tok, movie, ct);
+            await CheckByHand(check, store, hub, fake, tok, ct);
             await CheckOutage(check, store, hub, fake, vault, tok, ct);
             await CheckQueue(check, store, hub, fake, tok, ct);
             await CheckHeads(check, store, hub, fake, tok, movie, ct);
@@ -364,15 +372,31 @@ internal static class ProviderChecks
             {
                 Watch(number);
                 await Cycle();
+                await Cycle();
             }
+            reads = fake.Reads;
+            await Cycle();
+            check(fake.Reads == reads, "and nothing is asked again");
             check(fake.Listed == 6 && All("Gap", 8, 9, 10, 11, 12), "each one waits for its turn");
             Watch(7);
             await Cycle();
             check(fake.Listed == 11 && All("Confirmed", 7, 8, 9, 10, 11) && State(12) == "Gap", "five go in one cycle");
             await Cycle();
             check(fake.Listed == 12 && State(12) == "Confirmed", "and the one that did not fit goes in the next one");
+            // The user corrects the list there, and no earlier episode is ever going to be sent from here.
+            fake.Episodes = 24;
+            Watch(20);
+            await Cycle();
+            fake.Listed = 19;
+            await Cycle();
+            check(State(20) == "Gap", "nothing says that the list has changed");
+            Watch(21);
+            await Cycle();
+            await Cycle();
+            await Cycle();
+            check(fake.Listed == 21 && All("Confirmed", 20, 21), "the next one that cannot go makes the first one be asked about again");
         }
-        finally { fake.Listed = null; }
+        finally { (fake.Listed, fake.Episodes) = (null, 12); }
     }
 
     // A token is renewed while the one that renews it is still good, also with nothing to send.
@@ -410,11 +434,34 @@ internal static class ProviderChecks
             "one saved without its date is renewed only when it expires");
         hub.Configure(owner, 1, session, 1, false, 0, []);
         check(await Idle(token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) }) == 1, "also when it only sends by hand");
+        string? Notice() => JsonSerializer.SerializeToElement(hub.Status(store.Read(owner, a => a))).GetProperty("Connections")[0].GetProperty("Error").GetString();
+        void Later() => store.Update(owner, a => { var p = a.Providers.Single(); p.RenewAfter = p.RenewAfter.AddMinutes(-16); return true; });
+        // The renewal fails while the token still works.
+        var held = token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) };
+        hub.Configure(owner, 1, session, 1, false, 15, []);
+        foreach (var refused in new[] { false, true })
+        {
+            if (refused) fake.BadRequest = """{"error":"invalid_grant"}""";
+            else fake.Fail = new HttpRequestException(null, null, HttpStatusCode.BadGateway);
+            var (count, writes) = (fake.Renewals, fake.Writes);
+            var film = ProgressPoint.New(node, store.Read(owner, a => a.Revision) + (refused ? 2 : 1), new("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, ""), 0, true, DateTimeOffset.UtcNow, []);
+            store.Update(owner, a => { var p = a.Providers.Single(); p.Encrypted = vault.Lock(owner, 1, held); p.RetryAfter = p.Next = p.RenewAfter = default; return true; });
+            for (var i = 0; i < 2; i++) await hub.Dispatch(owner, new([node], [film], []), store.Read(owner, a => a.PolicyRevision), true, (_, f) => f, ct);
+            check(fake.Writes == writes + 1 && store.Read(owner, a => a.Providers.Single().Deliveries[film.Id].State) == "Confirmed", "it is still used to send");
+            check(fake.Renewals == count, "and the renewal waits");
+            check(Notice() == (refused ? "Vuelve a autorizar la cuenta." : null), "a renewal that is refused says what to do, although the deliveries go");
+            if (!refused) Later();
+            await hub.Dispatch(owner, new([node], [], []), store.Read(owner, a => a.PolicyRevision), true, (_, f) => f, ct);
+            check(fake.Renewals == count + (refused ? 0 : 1), "later it is tried again, unless it was refused");
+        }
+        store.Update(owner, a => { var p = a.Providers.Single(); p.Encrypted = vault.Lock(owner, 1, token with { Expires = now.AddMinutes(4), Issued = now.AddDays(-7) }); return true; });
+        await hub.Dispatch(owner, new([node], [], []), store.Read(owner, a => a.PolicyRevision), true, (_, f) => f, ct);
+        check(Notice() == null && store.Read(owner, a => a.Providers.Single().RenewAfter) == default, "when it is about to expire it is tried anyway, and the notice goes");
         fake.BadRequest = """{"error":"invalid_grant"}""";
-        await Idle(token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) });
-        check(store.Read(owner, a => a.Providers.Single().Error) == "Vuelve a autorizar la cuenta.", "a renewal that is refused says what to do");
+        await Idle(token with { Expires = now.AddMinutes(4), Issued = now.AddDays(-4) });
+        check(store.Read(owner, a => a.Providers.Single().Error) == "Vuelve a autorizar la cuenta.", "with one that is about to expire, a refused renewal stops the deliveries");
         fake.Fail = new HttpRequestException(HttpRequestError.ConnectionError);
-        await Idle(token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) });
+        await Idle(token with { Expires = now.AddMinutes(4), Issued = now.AddDays(-4) });
         var after = store.Read(owner, a => a.Providers.Single());
         check(after.Error == "No se pudo renovar la autorización. Se reintentará en 15 minutos." && after.RetryAfter > now,
             "one that could not be asked for says so, and not that a delivery failed");
@@ -423,6 +470,102 @@ internal static class ProviderChecks
         await hub.Dispatch(owner, new([node], [], []), store.Read(owner, a => a.PolicyRevision), false, (_, f) => f, ct);
         check(fake.Renewals == renewed + 1 && store.Read(owner, a => a.Providers.Single().Error) == null, "and the notice goes when it is renewed");
         await hub.Remove(owner, 1, session);
+    }
+
+    // The access expired or was revoked, and the user authorizes the same account again.
+    private static async Task CheckAgain(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake, ProviderVault vault,
+        ProviderToken token, MediaKey movie, CancellationToken ct)
+    {
+        var owner = Guid.NewGuid();
+        await hub.Connect(owner, 1, token, ct);
+        var folder = Guid.NewGuid();
+        hub.Configure(owner, 1, store.Read(owner, a => a.Providers.Single().Authorization), 3, true, 60, [folder], new() { [Guid.NewGuid()] = 3 });
+        var before = store.Read(owner, a => a.Providers.Single());
+        var node = store.Read(owner, a => a.Node);
+        ProgressPoint Film(int n) => ProgressPoint.New(node, n, movie, 0, true, DateTimeOffset.UtcNow.AddSeconds(n), []);
+        Task Send(params ProgressPoint[] points) => hub.Dispatch(owner, new([node], points, []), store.Read(owner, a => a.PolicyRevision), true, (_, f) => f, ct);
+        var (first, second) = (Film(1), Film(2));
+        await Send(first);
+        fake.DenyNext = true;
+        await Send(first, second);
+        check(store.Read(owner, a => a.Providers.Single()) is { Error: "Vuelve a autorizar la cuenta." } denied && denied.RetryAfter > DateTimeOffset.UtcNow, "the access does not work any more");
+        await hub.Connect(owner, 1, token with { Refresh = "another" }, ct);
+        var after = store.Read(owner, a => a.Providers.Single());
+        check(after.Error == null && after.RetryAfter == default && after.Authorization != before.Authorization && vault.Unlock(owner, 1, after.Encrypted).Refresh == "another",
+            "the new one takes its place, and a page with the old one cannot change it");
+        check(after.Id == before.Id && after.Mask == 3 && after.IncludeLinked && after.Minutes == 60 && after.Exclude.SequenceEqual([folder])
+            && after.Starts.OrderBy(s => s.Key).SequenceEqual(before.Starts.OrderBy(s => s.Key)) && after.Deliveries[first.Id].State == "Confirmed", "with the same settings and receipts");
+        store.Update(owner, a => { var p = a.Providers.Single(); p.Deliveries[second.Id] = p.Deliveries[second.Id] with { At = DateTimeOffset.UtcNow.AddMinutes(-16) }; return true; });
+        var writes = fake.Writes;
+        await Send(first, second);
+        check(fake.Writes == writes + 1 && store.Read(owner, a => a.Providers.Single().Deliveries[second.Id].State) == "Confirmed", "what was waiting is sent, and only that");
+        store.Update(owner, a => { a.Providers.Single().Account = "somebody else"; return true; });
+        var other = "";
+        try { await hub.Connect(owner, 1, token, ct); } catch (InvalidOperationException ex) { other = ex.Message; }
+        check(other == ProviderHub.OtherAccount && store.Read(owner, a => a.Providers.Single().Authorization) == after.Authorization, "another account does not take its place");
+        await hub.Remove(owner, 1, after.Authorization);
+    }
+
+    // With no frequency, one click sends everything that there was at that moment.
+    private static async Task CheckByHand(Action<bool,string> check, SyncStore store, ProviderHub hub, Mock fake, ProviderToken token, CancellationToken ct)
+    {
+        var owner = Guid.NewGuid();
+        await hub.Connect(owner, 1, token, ct);
+        check(store.Active().Contains(owner), "an account with a service is looked at, so that its token is renewed");
+        hub.Configure(owner, 1, store.Read(owner, a => a.Providers.Single().Authorization), 1, false, 0, []);
+        var node = store.Read(owner, a => a.Node);
+        var points = Enumerable.Range(1, 12).Select(n => ProgressPoint.New(node, n, new("Movie", new() { ["Tmdb"] = "900" + n }, null, null, null, 60000000000, ""),
+            0, true, DateTimeOffset.UtcNow, [])).ToList();
+        int Sent() => store.Read(owner, a => a.Providers.Single().Deliveries.Values.Count(d => d.State == "Confirmed"));
+        Task Cycle(bool manual = false) => hub.Dispatch(owner, new([node], [.. points], []), store.Read(owner, a => a.PolicyRevision), manual, (_, f) => f, ct);
+        await Cycle();
+        check(Sent() == 0, "nothing goes by itself");
+        await Cycle(manual: true);
+        check(Sent() == 5, "a click sends the first ones");
+        await Task.Delay(20);
+        points.Add(ProgressPoint.New(node, 13, new("Movie", new() { ["Tmdb"] = "90013" }, null, null, null, 60000000000, ""), 0, true, DateTimeOffset.UtcNow, []));
+        fake.RejectNext = true;
+        await Cycle();
+        check(Sent() == 5 && store.Read(owner, a => a.Providers.Single()) is { Until: not null } left && left.RetryAfter > DateTimeOffset.UtcNow, "a failure is tried again later");
+        // The next cycles, with the waits over.
+        async Task Later()
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                store.Update(owner, a =>
+                {
+                    var p = a.Providers.Single();
+                    (p.RetryAfter, p.Next) = (default, default);
+                    foreach (var (id, d) in p.Deliveries.Where(d => d.Value.State != "Confirmed").ToArray()) p.Deliveries[id] = d with { At = DateTimeOffset.UtcNow.AddMinutes(-16) };
+                    return true;
+                });
+                await Cycle();
+            }
+        }
+        await Later();
+        check(Sent() == 12 && store.Read(owner, a => a.Providers.Single().Until) == null, "the others follow in the next cycles, but not what is watched after the click");
+        await Cycle(manual: true);
+        check(Sent() == 13, "until the next one");
+        void Add(int from, int count) => points.AddRange(Enumerable.Range(from, count).Select(n => ProgressPoint.New(node, n,
+            new("Movie", new() { ["Tmdb"] = "900" + n }, null, null, null, 60000000000, ""), 0, true, DateTimeOffset.UtcNow, [])));
+        // Also when everything fitted in one time, and the service refused it for now or did not answer.
+        foreach (var (from, broken) in new[] { (14, false), (16, true) })
+        {
+            Add(from, 2);
+            fake.RejectNext = !broken;
+            if (broken) fake.OnRequest = () => throw new HttpRequestException();
+            await Cycle(manual: true);
+            fake.OnRequest = null;
+            check(Sent() == from - 1, "a service that fails receives nothing");
+            await Later();
+            check(Sent() == from + 1, "the click still counts after a failure");
+        }
+        Add(18, 7);
+        await Cycle(manual: true);
+        hub.Configure(owner, 1, store.Read(owner, a => a.Providers.Single().Authorization), 1, false, 0, []);
+        await Cycle();
+        check(Sent() == 22, "changing the settings ends what a click had begun");
+        await hub.Remove(owner, 1, store.Read(owner, a => a.Providers.Single().Authorization));
     }
 
     // The service hands over a token only once, so it is either saved or revoked.

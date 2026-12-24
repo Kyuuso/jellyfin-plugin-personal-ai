@@ -60,7 +60,8 @@ internal sealed class ProviderHub : IDisposable
         Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null,
         Connections = a.Providers.Select(p => new
         {
-            p.Provider, Session = p.Authorization, p.Name, p.Mask, p.IncludeLinked, p.Minutes, p.Exclude, p.Error, Ready = Ready(p.Provider),
+            p.Provider, Session = p.Authorization, p.Name, p.Mask, p.IncludeLinked, p.Minutes, p.Exclude,
+            Error = p.Error ?? (p.RenewAfter == DateTimeOffset.MaxValue ? Unauthorized : null), Ready = Ready(p.Provider),
             Confirmed = p.Deliveries.Count(d => d.Value.State == "Confirmed"),
             Uncertain = p.Deliveries.Count(d => d.Value.State == "Uncertain"),
             Skipped = p.Deliveries.Count(d => d.Value.State is "Skipped" or "Gap")
@@ -115,6 +116,7 @@ internal sealed class ProviderHub : IDisposable
         }
     }
 
+    internal const string OtherAccount = "OtherAccount";
     internal async Task Connect(Guid owner, int provider, ProviderToken token, CancellationToken ct)
     {
         if (!Ready(provider) || token.Access.Length is < 8 or > 8192 || token.Access.Any(char.IsWhiteSpace))
@@ -123,10 +125,15 @@ internal sealed class ProviderHub : IDisposable
         if (string.IsNullOrWhiteSpace(profile.Name) || string.IsNullOrWhiteSpace(profile.Id)) throw new InvalidDataException();
         _store.Update(owner, a =>
         {
-            if (a.Providers.Any(p => p.Provider == provider))
-                throw new InvalidOperationException();
-            a.Providers.Add(new() { Provider = provider, Account = profile.Id, Name = profile.Name,
-                Encrypted = _vault!.Lock(owner, provider, token) });
+            var encrypted = _vault!.Lock(owner, provider, token);
+            if (a.Providers.Find(p => p.Provider == provider) is { } known)
+            {
+                // The same account, authorized again. Its settings and what is still to be sent stay.
+                if (known.Account != profile.Id) throw new InvalidOperationException(OtherAccount);
+                (known.Authorization, known.Name, known.Encrypted, known.Error) = (Guid.NewGuid(), profile.Name, encrypted, null);
+                known.Next = known.RetryAfter = known.RenewAfter = default;
+            }
+            else a.Providers.Add(new() { Provider = provider, Account = profile.Id, Name = profile.Name, Encrypted = encrypted });
             a.PolicyRevision++;
             return true;
         });
@@ -151,6 +158,7 @@ internal sealed class ProviderHub : IDisposable
             connection.Minutes = minutes;
             connection.Exclude = excluded;
             connection.Next = default;
+            connection.Until = null;
             a.PolicyRevision++;
             return true;
         });
@@ -184,7 +192,8 @@ internal sealed class ProviderHub : IDisposable
         // that, since each renewal replaces both tokens and an answer that is lost leaves none.
         var now = DateTimeOffset.UtcNow;
         var halfway = token.Issued is { } issued && now - issued >= (token.Expires - issued) / 2;
-        if (p.Provider is not (1 or 4) || (token.Expires > now.AddMinutes(5) && !halfway)) return token;
+        var early = token.Expires > now.AddMinutes(5);
+        if (p.Provider is not (1 or 4) || (early && (!halfway || p.RenewAfter > now))) return token;
         ProviderToken next;
         ct.ThrowIfCancellationRequested();
         try
@@ -193,15 +202,28 @@ internal sealed class ProviderHub : IDisposable
             next = p.Provider == 4 ? await _api.MalToken(null, null, token.Refresh, CancellationToken.None)
                 : await _api.Refresh(token, CancellationToken.None);
         }
+        // OAuth answers 400 when the refresh token is no longer valid.
+        catch (Exception ex) when (early)
+        {
+            // This one still works. The profile asks for another authorization if it cannot be renewed any more.
+            var refused = ex is HttpRequestException { StatusCode: HttpStatusCode.BadRequest };
+            _store.UpdateExisting(owner, a =>
+            {
+                if (a.Providers.SingleOrDefault(c => c.Authorization == p.Authorization) is not { } current) return false;
+                current.RenewAfter = refused ? DateTimeOffset.MaxValue : now.AddMinutes(15);
+                return true;
+            });
+            return token;
+        }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.BadRequest)
         {
-            // OAuth answers 400 when the refresh token is no longer valid.
             throw new HttpRequestException(null, ex, HttpStatusCode.Unauthorized);
         }
         if (_store.Keep(owner, a =>
         {
             if (a.Providers.SingleOrDefault(c => c.Authorization == p.Authorization) is not { } current) return false;
             current.Encrypted = _vault.Lock(owner, p.Provider, next);
+            current.RenewAfter = default;
             return true;
         })) return next;
         // The user disconnected the service meanwhile. Nobody else knows this token.
@@ -222,6 +244,7 @@ internal sealed class ProviderHub : IDisposable
     }
 
     private const int BatchSize = 5;
+    private const string Unauthorized = "Vuelve a autorizar la cuenta.";
     private const string Unrenewed = "No se pudo renovar la autorización. Se reintentará en 15 minutos.";
     // Trakt accepts one write per second and account, whichever cycle it comes from.
     internal TimeSpan TraktPause { get; init; } = TimeSpan.FromSeconds(1.1);
@@ -240,9 +263,18 @@ internal sealed class ProviderHub : IDisposable
             {
                 var now = DateTimeOffset.UtcNow;
                 if (!Ready(p.Provider) || p.RetryAfter > now) continue;
-                var waiting = p.Mask == 0 || (!manual && (p.Minutes == 0 || p.Next > now));
+                // Sending by hand goes on in the next cycles until nothing is left of what there was at that moment.
+                var until = p.Minutes > 0 ? DateTimeOffset.MaxValue : manual ? now : p.Until;
+                var waiting = p.Mask == 0 || until == null || (!manual && p.Next > now);
                 var jobs = waiting ? [] : ProviderFlow.Queue(p, restrict(new(Exclude: p.Exclude),
-                    ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame))).Points, now, BatchSize);
+                    ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame))).Points.Where(e => e.At <= until), now, BatchSize);
+                bool Leave(DateTimeOffset? left) => p.Minutes == 0 && _store.UpdateExisting(owner, a =>
+                {
+                    if (a.PolicyRevision != revision || a.Providers.SingleOrDefault(x => x.Id == p.Id) is not { } current || current.Until == left) return false;
+                    current.Until = left;
+                    return true;
+                });
+                if (!waiting) Leave(jobs.Length < BatchSize ? null : until);
                 // With nothing to send, a token that can be renewed is still looked at, so that it is renewed in time.
                 if (jobs.Length == 0 && p.Provider is not (1 or 4)) continue;
                 string? held = null;
@@ -294,24 +326,25 @@ internal sealed class ProviderHub : IDisposable
                             var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                             if (current == null) return false;
                             current.Finish(point.Id, result, DateTimeOffset.UtcNow);
-                            current.Error = result != "Retry" ? null : denied ? "Vuelve a autorizar la cuenta."
+                            current.Error = result != "Retry" ? null : denied ? Unauthorized
                                 : "Envío aplazado. Se reintentará en 15 minutos.";
                             if (result == "Retry") current.Next = current.RetryAfter = now.AddMinutes(15);
                             return true;
                         });
-                        if (result == "Retry") break;
+                        if (result == "Retry") { Leave(until); break; }
                         // The later episodes of a series cannot go before this one.
                         if (result is "Uncertain" or "Gap") held = ProviderFlow.Title(p.Provider, point);
                     }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
+                    if (jobs.Length > 0) Leave(until);
                     _store.UpdateExisting(owner, a =>
                     {
                         var current = a.Providers.SingleOrDefault(x => x.Id == p.Id && x.Authorization == p.Authorization);
                         if (current == null) return false;
                         // Nothing was being sent when only the token was looked at.
-                        current.Error = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } ? "Vuelve a autorizar la cuenta."
+                        current.Error = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } ? Unauthorized
                             : jobs.Length > 0 ? "No se pudo verificar el envío. Se comprobará más tarde." : Unrenewed;
                         current.RetryAfter = now.AddMinutes(15);
                         return true;

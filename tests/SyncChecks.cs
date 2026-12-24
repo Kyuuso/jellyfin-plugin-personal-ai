@@ -59,6 +59,132 @@ internal static class SyncChecks
 
     // Two servers can hold the same playback as events that do not know each other: they used the same plain Jellyfin before
     // they were linked, or one of them was linked again. Going on from it is not a second opinion.
+    // What an account says after each start of its server, and what the others do with it.
+    internal static void Restored(Action<bool,string> check)
+    {
+        MediaKey Film(int n) => new("Movie", new() { ["Tmdb"] = n.ToString() }, null, null, null, 60000000000, "");
+        SyncLink To(Guid other) => new(Guid.NewGuid(), "P", "", other, DateTimeOffset.UnixEpoch, []);
+        var (b, c) = (To(Guid.NewGuid()), To(Guid.NewGuid()));
+        var account = new SyncAccount { Links = [b, c] };
+        var item = Enumerable.Range(0, 9).Select(n => new Guid(n, 1, 1, new byte[8])).ToArray();
+        ProgressPoint Play(int n, long seconds = 100)
+        {
+            account.Track(item[n], Film(n), new(false, seconds * TimeSpan.TicksPerSecond, null), false);
+            return account.Local[item[n]];
+        }
+        bool Knows(SyncLink link, ProgressPoint p) => account.Claim(link.Id)!.Knows(p);
+        void Told(params SyncLink[] links) { foreach (var link in links) account.Untold.Remove(link.Id); }
+
+        account.Begin(11);
+        var first = Play(1);
+        Told(b, c);
+        check(first.Run == 11 && account.Claim(b.Id) == null, "each link is told once");
+        account.Choose(new(item[1], "", [first, first with { Id = Guid.NewGuid(), Origin = b.Other }]), first);
+        check(account.Local[item[1]].Run == 11, "a choice is marked too");
+        first = account.Local[item[1]];
+        account.Begin(12);
+        check(account.Runs.Keys.SequenceEqual([12]) && Knows(b, first), "after a normal start there is nothing else to remember");
+        // Only B answers during this run. The next one starts from the last thing that was saved.
+        Told(b);
+        var second = Play(2);
+        var saved = System.Text.Json.JsonSerializer.Serialize(account);
+        var lost = Play(3);
+        account = System.Text.Json.JsonSerializer.Deserialize<SyncAccount>(saved)!;
+        account.Begin(13);
+        var third = Play(4);
+        check(third.Sequence == lost.Sequence && third.Run == 13, "the same counter can be two events");
+        foreach (var link in new[] { b, c })
+            check(Knows(link, first) && Knows(link, second) && !Knows(link, lost) && Knows(link, third), "what was lost is told from what was played later");
+        check(!Knows(b, third with { Run = 0 }) && !Knows(b, third with { Run = 12 }) && Knows(b, first with { Run = 7 }), "by its counter, and its run after that");
+        // C has been off since the second start, and that is still what it is told.
+        Told(b);
+        var late = Play(5);
+        account.Begin(14);
+        check(account.Untold[c.Id] < account.Untold[b.Id] && !Knows(c, lost) && Knows(c, late), "a link that was off is told about all the starts");
+        for (var run = 100; run < 300; run++) account.Begin(run);
+        check(SyncClaim.Valid(new() { [account.Node] = account.Claim(c.Id)! }) && Knows(c, late), "after many of them it is still a message that the other side accepts");
+        var claim = new SyncClaim(3, new() { [1] = 2 });
+        check(SyncClaim.Valid(null) && SyncClaim.Valid(new() { [item[1]] = claim }) && !SyncClaim.Valid(new() { [item[1]] = claim with { Known = -1 } })
+            && !SyncClaim.Valid(new() { [item[1]] = null! }) && !SyncClaim.Valid(new() { [item[1]] = claim with { Runs = null! } })
+            && !SyncClaim.Valid(new() { [item[1]] = claim with { Runs = Enumerable.Range(0, 65).ToDictionary(n => n, _ => 1L) } })
+            && !SyncClaim.Valid(item.ToDictionary(n => n, _ => claim)), "one that is too long, or makes no sense, is refused");
+
+        // B holds two events of this account, and one of them covers a copy.
+        var copy = ProgressPoint.New(Guid.NewGuid(), 5, Film(3), lost.Position, false, DateTimeOffset.UtcNow, []);
+        var other = new SyncAccount { Applied = new() { [item[2]] = second, [item[3]] = lost }, Covered = new() { [item[3]] = [copy] } };
+        other.Begin(50);
+        Dictionary<Guid, SyncClaim> Claims() => new() { [account.Node] = new(second.Sequence, new() { [13] = long.MaxValue }) };
+        check(!other.Lost(new Dictionary<Guid, SyncClaim>()) && other.Lost(Claims()) && other.Reclaim(Claims()) && !other.Lost(Claims()) && !other.Reclaim(Claims()), "what the origin lost is taken over once");
+        var kept = other.Local.Single().Value;
+        check(other.Applied.Keys.SequenceEqual([item[2]]) && kept.Dominates(lost) && kept.Dominates(copy) && kept.Value == lost.Value && kept.Run == 50
+            && kept.Delivery.Id == lost.Id && kept.PlayedAt == lost.PlayedAt, "as the same playback, with its date and its receipts");
+        check(other.Adopt([]) && other.Local.Values.All(p => p.Run == 50), "what it inherits is marked with its own run too");
+
+        // The origin played film 4 before it was told. The clock of an event that it lost looks later.
+        var asked = new SyncClaim(second.Sequence, []);
+        ProgressPoint Back(long seconds, long counter, double hours = -1) => ProgressPoint.New(other.Node, 9, Film(4), seconds * TimeSpan.TicksPerSecond, false,
+            DateTimeOffset.UtcNow.AddHours(hours), []) with { Clock = new() { [other.Node] = 9, [account.Node] = counter } };
+        var ahead = Back(300, third.Sequence + 4);
+        var mine = account.Local[item[4]];
+        check(!account.Fork([Back(300, third.Sequence - 1)], asked) && !account.Fork([Back(100, third.Sequence + 4)], asked)
+            && !account.Fork([Back(300, third.Sequence + 4, 1)], asked) && !account.Fork([ahead with { Origin = account.Node }], asked)
+            && !account.Fork([ahead with { Chosen = new(Guid.NewGuid(), other.Node, 3, DateTimeOffset.UtcNow.AddHours(-1)) }], asked)
+            && !account.Fork([ahead], new(third.Sequence + 4, [])) && account.Local[item[4]] == mine,
+            "one that does not include it, says the same, is later, was chosen there or knew nothing new changes nothing");
+        check(account.Fork([ahead], asked) && !ahead.Dominates(account.Local[item[4]]) && !account.Local[item[4]].Dominates(ahead)
+            && account.Local[item[4]] with { Clock = mine.Clock } == mine, "but the two become independent");
+        var decided = ProgressPoint.Decide(other.Node, 10, ahead, [ahead, account.Local[item[4]]]) with { Chosen = null };
+        check(!account.Fork([ahead, decided], asked) && decided.Dominates(account.Local[item[4]]), "until somebody chooses");
+    }
+
+    // What a linked server says, seen by the account that asked.
+    internal static void Trusted(Action<bool,string> check)
+    {
+        MediaKey Film(int n) => new("Movie", new() { ["Tmdb"] = n.ToString() }, null, null, null, 60000000000, "");
+        var (a, b, c, d) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var now = DateTimeOffset.UtcNow;
+        ProgressPoint At(Guid node, long sequence, int film, long seconds = 100, params ProgressPoint[] after) =>
+            ProgressPoint.New(node, sequence, Film(film), Math.Max(seconds, 0) * TimeSpan.TicksPerSecond, seconds < 0, now, after);
+        var mine = At(a, 7, 1);
+        var account = new SyncAccount { Node = a, Local = new() { [Guid.NewGuid()] = mine } };
+        // This account is linked with B, which answers, and with C. D is behind B.
+        var counters = new Dictionary<Guid, long> { [a] = 20, [b] = 30, [c] = 40 };
+        SyncFrame From(params ProgressPoint[] points) => new([a, b, c, d], points, [], new() { [a] = 20, [b] = 30, [c] = 40, [d] = 50 },
+            new[] { a, c, d }.ToDictionary(n => n, _ => new string('0', 64)), new() { [a] = b, [c] = b, [d] = d });
+        (SyncFrame Frame, bool Rejected) Read(params ProgressPoint[] points) => From(points).Trusted(account, b, counters);
+        var clean = Read(At(b, 1, 2), At(d, 50, 3));
+        check(clean.Frame.Points.Length == 2 && !clean.Rejected && clean.Frame.Nodes.SequenceEqual([b, d]) && clean.Frame.Revisions!.Keys.SequenceEqual([b, d])
+            && clean.Frame.Plain!.Keys.SequenceEqual([d]) && clean.Frame.Holders!.Keys.SequenceEqual([d]), "a server speaks for itself and for the ones behind it");
+        check((From() with { Plain = new() { [a] = "x" }, Holders = new() { [c] = b } }).Trusted(account, b, counters).Frame is { Plain: null, Holders: null }, "and for nobody else");
+        foreach (var bad in new[] { At(a, 1, 2), At(c, 1, 2), At(b, 31, 2), At(Guid.NewGuid(), 1, 2), At(b, 1, 2) with { Media = Film(2) with { Ids = [] } },
+            At(b, 1, 2) with { Clock = new() { [b] = 1, [c] = 40 + ProgressPoint.MaxGap + 1 } }, At(b, 1, 2) with { Clock = new() { [b] = 1, [d] = 50 + ProgressPoint.MaxGap + 1 } }, null! })
+            check(Read(bad, At(b, 2, 3)) is { Rejected: true, Frame.Points: [var rest] } && rest.Media.SameTitle(Film(3)), "one event that is not valid does not stop the others");
+        check(!Read(At(b, 1, 2) with { Clock = new() { [b] = 1, [c] = 45, [a] = 25, [Guid.NewGuid()] = 3 } }).Rejected, "a counter can be a little ahead, or of an account that is gone");
+        var old = At(b, 1, 2);
+        check(Read(old, At(b, 9, 2, 200, old) with { Clock = new() { [b] = 9, [d] = 50 + ProgressPoint.MaxGap + 1 } }).Frame.Points.Length == 0, "what the rejected one had replaced is not true either");
+        // The user of B chose what was played here.
+        var chosen = ProgressPoint.Decide(b, 5, mine, [mine, At(b, 3, 1, 30)]);
+        check(chosen.DecisionOrigin == a && Read(chosen).Frame.Points.Single() == chosen, "a real choice stays as it is");
+        foreach (var lie in new[] { chosen with { Chosen = chosen.Chosen! with { Sequence = 19 } }, chosen with { Position = 5 }, chosen with { Media = Film(2) },
+            chosen with { Chosen = chosen.Chosen! with { Id = Guid.NewGuid() } }, chosen with { Position = 0, ClearedCategory = 2 }, chosen with { Chosen = null } })
+            check(lie.Valid() && Read(lie) is { Rejected: false, Frame.Points: [var said] } && said.DecisionOrigin == b && said.Chosen == null && said.PlayedAt == lie.PlayedAt && said.Id == lie.Id,
+                "one about something that was not played here is only an opinion of B");
+        var cleared = new SyncAccount { Node = a, Local = new() { [Guid.NewGuid()] = mine with { Position = 0, ClearedCategory = 1 } } };
+        var unmark = chosen with { Position = 0, ClearedCategory = 1 };
+        check(From(unmark).Trusted(cleared, b, counters).Frame.Points.Single() == unmark
+            && From(unmark with { ClearedCategory = 2 }).Trusted(cleared, b, counters).Frame.Points.Single().Chosen == null, "the category that was removed counts too");
+        // The form of the message.
+        var good = From(At(b, 1, 2));
+        check(SyncFrame.Shaped(good) && SyncFrame.Valid(good) && !SyncFrame.Shaped(null) && SyncFrame.Valid(null), "a normal answer");
+        foreach (var wrong in new[] { good with { Nodes = null! }, good with { Points = null! }, good with { Offline = null! }, good with { Revisions = null },
+            good with { Offline = [new string('x', 257)] }, good with { Offline = [null!] }, good with { Offline = Enumerable.Repeat("x", 257).ToArray() },
+            good with { Nodes = [b] }, good with { Revisions = new() { [b] = -1 } }, good with { Revisions = new() { [b] = ProgressPoint.MaxRevision + 1 } },
+            good with { Nodes = [Guid.Empty], Revisions = new() { [Guid.Empty] = 1 } }, good with { Plain = new() { [d] = "x" } },
+            good with { Nodes = Enumerable.Range(0, 257).Select(_ => Guid.NewGuid()).ToArray(), Revisions = [] } })
+            check(!SyncFrame.Shaped(wrong), "a message without the right form is refused");
+        check(SyncFrame.Shaped(good) && !SyncFrame.Shaped(good, 3) && SyncFrame.Shaped(new([a], [], [])), "with the limit of nodes of each case");
+    }
+
     internal static void Copies(Action<bool,string> check)
     {
         MediaKey Film(int n) => new("Movie", new() { ["Tmdb"] = n.ToString() }, null, null, null, 60000000000, "");
@@ -66,7 +192,7 @@ internal static class SyncChecks
         var (a, b, c) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         var turn = 0;
         ProgressPoint At(Guid node, long seconds, params ProgressPoint[] after) => ProgressPoint.New(node, ++turn, after.Length > 0 ? after[0].Media : movie,
-            Math.Max(seconds, 0) * TimeSpan.TicksPerSecond, seconds < 0, DateTimeOffset.UtcNow, after);
+            Math.Max(seconds, 0) * TimeSpan.TicksPerSecond, seconds < 0, DateTimeOffset.UtcNow.AddTicks(turn), after);
         Guid[] Heads(params ProgressPoint[] points) => ProgressPoint.Heads(points).Select(p => p.Id).ToArray();
         bool Only(ProgressPoint p, params ProgressPoint[] points) => Heads(points).SequenceEqual([p.Id]);
         ProgressPoint Cleared(ProgressPoint p) => At(p.Origin, 0, p) with { ClearedCategory = p.Category };
@@ -81,6 +207,8 @@ internal static class SyncChecks
         check(Heads(here, there, more, rival).ToHashSet().SetEquals([more.Id, rival.Id]), "playing on from both copies is still a question");
         var (seen, alsoSeen) = (At(a, -1), At(c, -1));
         check(Heads(seen, alsoSeen, Cleared(seen)).Length == 2, "a mark of another server has its own playback behind it");
+        var copied = seen with { Id = Guid.NewGuid(), Origin = c, Clock = new() { [c] = 1 } };
+        check(Heads(seen, copied, Cleared(seen)).Length == 1 && Heads(seen, copied).Length == 2, "unless it is the same one, with the same date");
         var again = ProgressPoint.Decide(b, ++turn, here, [here, end]);
         check(Only(again, here, there, end, again),
             "choosing the position again goes after the mark that had replaced it");
@@ -110,6 +238,15 @@ internal static class SyncChecks
         fresh.Accept(item, rival);
         check(fresh.Covered.Count == 0, "and forgotten with an event that has nothing to do with it");
         check(Holding(seen).Weigh(item, movie, [alsoSeen]) is { Head: not null, Covered.Length: 0 }, "a mark never covers another mark");
+        check(Holding(seen).Weigh(item, movie, [copied]) is { Head: not null, Covered: [var twin] } && twin.Id == copied.Id, "unless it is a copy of it");
+        var replayed = At(a, 20, seen);
+        check(Holding(seen).Weigh(item, movie, [copied, replayed]) is { Head: { } newest, Covered: [var older2] } && newest.Id == replayed.Id && older2.Id == copied.Id,
+            "or of something that the new event replaces");
+        var later2 = Holding(replayed);
+        later2.Cover(item, [copied]);
+        check(later2.Weigh(item, movie, []).Covered.Single().Id == copied.Id, "and it is still remembered when nobody offers it");
+        var (undated, alsoUndated) = (seen with { At = DateTimeOffset.UnixEpoch }, copied with { At = DateTimeOffset.UnixEpoch });
+        check(Heads(undated, alsoUndated, Cleared(undated)).Length == 2, "without a date nothing says that it is the same one");
         // Both had 43 minutes, D and A went to 45, and D went on.
         var (d43, a45, d45) = (At(Guid.NewGuid(), 43), At(a, 45, here), At(b, 45));
         check(Holding(At(b, 52, d45)).Weigh(item, movie, [d43, here, there, a45, d45]).Covered.Select(p => p.Id).ToHashSet().SetEquals([d43.Id, there.Id, a45.Id]),
@@ -206,7 +343,8 @@ internal static class SyncChecks
             check(turns.Weigh(item, movie, [At(Guid.NewGuid(), 20)]) is { Head: null, Heads.Length: 2 }, "an event of somebody else still is");
         }
         var marked = new SyncAccount { Node = b, Applied = new() { [item] = At(c, -1) with { Adopted = 0, Reread = true } } };
-        check(marked.Adopt([a]) && marked.Covered.Count == 0, "a mark is not remembered that way");
+        check(marked.Adopt([a]) && marked.Covered[item].Single() is { Played: true, Reread: false }, "the reading of a mark is remembered too");
+        check(marked.Track(item, movie, new(false, 0, null), false, true) && marked.Local[item].Dominates(At(c, -1) with { Clock = new() { [c] = 1 } }), "so removing it is no question there");
         // The two cases of the review: both had the same position before they were linked, or they were linked, unlinked and linked again.
         foreach (var relinked in new[] { false, true })
             foreach (var goes in new[] { 70, -1 })
@@ -242,7 +380,7 @@ internal static class SyncChecks
             File.WriteAllText(Path.Combine(root.FullName, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, "A",
                 [new("B", "https://b.test/", Convert.ToBase64String(new byte[32]))])));
             var folder = root.CreateSubdirectory("sync").FullName;
-            var owners = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToArray();
+            var owners = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
             string Saved(Guid owner) => Path.Combine(folder, owner.ToString("N") + ".json");
             var text = JsonSerializer.Serialize(account);
             var node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
@@ -251,8 +389,14 @@ internal static class SyncChecks
             File.WriteAllText(Saved(owners[1]), node.ToJsonString());
             node["Covered"] = null;
             File.WriteAllText(Saved(owners[2]), node.ToJsonString());
+            foreach (var (owner, name) in new[] { (owners[3], "Untold"), (owners[4], "Runs") })
+            {
+                node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
+                node[name] = null;
+                File.WriteAllText(Saved(owner), node.ToJsonString());
+            }
             var store = new SyncStore(root.FullName);
-            check(owners.Select(store.Unavailable).SequenceEqual([false, true, true]), "a damaged list only stops its own account");
+            check(owners.Select(store.Unavailable).SequenceEqual([false, true, true, true, true]), "a damaged list only stops its own account");
             var before = store.Read(owners[0], x => x);
             store.Progress(owners[0], x => x.Track(item, movie, new(false, 58 * TimeSpan.TicksPerSecond, DateTimeOffset.UtcNow), false));
             check(before.Covered.Count == 1 && store.Read(owners[0], x => x.Covered.Count) == 0, "playback does not change an account that is being read");
@@ -369,7 +513,7 @@ internal static class SyncChecks
                     var (theirs, mine) = (rules[(target, node)], rules[(node, target)]);
                     var answer = Pull(target, path, links, order);
                     frames.Add(mine.Inbound(theirs.Outbound(answer, target, mine.Receive, mine.Services)));
-                    walk.Reach(answer.Nodes);
+                    walk.Reach(target, answer.Nodes);
                 }
                 return SyncFrame.Join(frames);
             }
@@ -683,6 +827,16 @@ internal static class SyncChecks
         check(choice.Filter(merged).Points.Length == 1 && choice.Points[0].Dominates(pastB), "a decision about merged history reaches the other side");
         check(choice.Filter(merged with { MergeNodes = null }).Points.Length == 0, "a decision about old history does not cross a future-only link");
         check(choice.Filter(merged with { Floors = new() { [a] = 2 } }).Points.Length == 0, "a decision left out of the review stays out");
+        // The other side of a link that does not relay does not get the names of the others, but it knows that one is missing.
+        var away = new SyncFrame([a], [], ["X"]);
+        foreach (var rule in new[] { new LinkRules(Relay: false), new(Send: 0) })
+            check(new LinkRules().Inbound(rule.Outbound(away, a)) is { Offline: [], Partial: true, Complete: false } hidden && !SyncFrame.Join([hidden, choice]).Complete
+                && new LinkRules().Outbound(hidden, b).Partial && new LinkRules().Outbound(SyncFrame.Join([choice, choice]), b).Complete, "an answer without names is still not complete");
+        check(new LinkRules().Outbound(away, a).Offline.SequenceEqual(["X"]), "one that relays says which one");
+        var pendingOption = ProgressPoint.New(c, 9, movie, 700, false, t, []);
+        var unsettled = new SyncAccount { Node = b, Conflicts = [new(Guid.NewGuid(), "", [pendingOption, pastA])] };
+        check(unsettled.Recall(new([a], [], [], Partial: true)).Points.Single().Id == pendingOption.Id && unsettled.Recall(new([a], [], [])).Points.Length == 0,
+            "the options of a server that does not answer still count, also without its name");
         var before = new SyncAccount { Node = a, Revision = 30 };
         var witness = new SyncAccount { Node = b, Applied = new() { [Guid.NewGuid()] = ProgressPoint.New(a, 50, movie, 100, false, t, []) } };
         var ignored = ProgressPoint.New(a, before.Revision + 1, movie, 300, false, t, []);

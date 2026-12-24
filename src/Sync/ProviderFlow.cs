@@ -50,6 +50,11 @@ internal sealed class ProviderAccount : DeliveryLog
     public Dictionary<Guid, long> Starts { get; set; } = [];
     public DateTimeOffset Next { get; set; }
     public DateTimeOffset RetryAfter { get; set; }
+    // A renewal that failed while the token still works is not tried again before this. The last date means that the
+    // service refused it, so the user has to authorize the account again.
+    public DateTimeOffset RenewAfter { get; set; }
+    // With no frequency, the moment when the user asked to send, while there is something left. See ProviderHub.Dispatch.
+    public DateTimeOffset? Until { get; set; }
     public string? Error { get; set; }
 
     internal bool Allowed(Guid node, ProgressPoint point) =>
@@ -98,8 +103,10 @@ internal static class ProviderFlow
     {
         // The service does not know this title. Retrying would not help.
         HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity } => "Skipped",
-        HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-            or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable } => "Retry",
+        // Any other answer of this kind also comes before the write, such as a locked account. A conflict may be a write that
+        // had arrived, and with a timeout nobody knows.
+        HttpRequestException { StatusCode: (>= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError
+            and not HttpStatusCode.RequestTimeout and not HttpStatusCode.Conflict) or HttpStatusCode.ServiceUnavailable } => "Retry",
         HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
             or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError } => "Retry",
         _ => null
@@ -118,7 +125,8 @@ internal static class ProviderFlow
         DeliveryState? State(ProgressPoint p) => account.Deliveries.GetValueOrDefault(p.Id);
         bool Due(ProgressPoint p) => State(p) is not { } s || s.State == "Gap" || s.At.AddMinutes(s.State == "Retry" ? 15 : 10) <= now;
         // An episode waits for the earlier ones of its series. Sent before them, the service leaves it out ("Gap"), and it
-        // is not asked about again until an earlier one of that series is still to be sent, or has been sent since.
+        // is not asked about again until an earlier one of that series is still to be sent, or has been sent since. If a later
+        // one is left out too, the first of them is asked about once more, since the user may have changed the list there.
         // Titles that already failed go last, so one that always fails cannot hold back the others.
         bool Filled(ProgressPoint gap, DeliveryState left, IEnumerable<ProgressPoint> series) => series.Any(p =>
             p.Media.Episode < gap.Media.Episode && State(p) switch
@@ -126,7 +134,8 @@ internal static class ProviderFlow
                 null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 } => true,
                 { State: "Confirmed" } sent => sent.At > left.At,
                 _ => false
-            });
+            }) || (series.Any(p => p.Media.Episode > gap.Media.Episode && State(p) is { State: "Gap" } later && later.At > left.At)
+                && !series.Any(p => p.Media.Episode < gap.Media.Episode && State(p)?.State == "Gap"));
         return points.DistinctBy(p => p.Id).GroupBy(p => Title(account.Provider, p))
             .Select(g => g.Where(p => State(p) is null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 }
                     || (State(p) is { State: "Gap" } left && Filled(p, left, g)))
@@ -136,14 +145,20 @@ internal static class ProviderFlow
             .SelectMany(g => g).Take(size).ToArray();
     }
 
+    internal const int MaxStarts = 4 * SyncFrame.MaxNodes;
     // An origin missing at authorization (or from a pre-revision account file) needs a
     // baseline before we can distinguish new activity from its existing history.
     internal static void Observe(SyncAccount account, Dictionary<Guid, long>? revisions)
     {
         if (revisions == null) return;
         foreach (var service in account.Providers.Where(p => p.Mask != 0))
+        {
+            // An account that is linked again has another ID. Forget the old ones before the list grows without end.
+            if (service.Starts.Count > MaxStarts)
+                service.Starts = service.Starts.Where(s => s.Key == account.Node || revisions.ContainsKey(s.Key)).ToDictionary();
             foreach (var (node, revision) in revisions)
                 if (node == account.Node || service.IncludeLinked) service.Starts.TryAdd(node, revision);
+        }
     }
 
     // Resolve the complete title before filtering permissions or receipts. Stored

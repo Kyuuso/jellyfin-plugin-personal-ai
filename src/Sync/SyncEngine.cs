@@ -111,7 +111,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 if (!response.IsSuccessStatusCode || packet == null) return new(Error: "Offline");
                 var encrypted = await response.Content.ReadFromJsonAsync<PeerPacket>(JsonSerializerOptions.Default, ct).ConfigureAwait(false);
                 var reply = encrypted == null ? null : channel.ReadReply(action, session, packet, encrypted);
-                if (reply == null || !Valid(reply.Frame) || !Valid(reply.Offer?.Frame)) return new(Error: "Invalid");
+                // One event that is not valid does not stop the others of a poll. See SyncFrame.Trusted.
+                if (reply == null || !(action == "Read" ? reply.Frame == null || SyncFrame.Shaped(reply.Frame, SyncFrame.MaxBehind) : SyncFrame.Valid(reply.Frame))
+                    || !SyncFrame.Valid(reply.Offer?.Frame)) return new(Error: "Invalid");
                 return reply;
             }
             return new(Error: "Offline");
@@ -122,15 +124,6 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             return new(Error: "Offline");
         }
     }
-
-    private static bool Valid(SyncFrame? frame) => frame == null || (frame.Nodes is { Length: <= SyncFrame.MaxNodes }
-        && (frame.Revisions == null || (frame.Revisions.Count <= SyncFrame.MaxNodes && frame.Revisions.All(r =>
-            r.Key != Guid.Empty && frame.Nodes.Contains(r.Key) && r.Value is >= 0 and <= ProgressPoint.MaxRevision)))
-        && (frame.Plain == null || (frame.Plain.Count <= SyncFrame.MaxNodes && frame.Plain.Values.All(v => v is { Length: 64 })))
-        && (frame.Holders == null || frame.Holders.Count <= SyncFrame.MaxNodes)
-        && frame.Offline is { Length: <= SyncFrame.MaxNodes } && frame.Points is { Length: <= SyncFrame.Limit }
-        && frame.Points.All(p => p != null && p.Valid() && frame.Nodes.Contains(p.Origin)
-            && (frame.Revisions == null || p.Sequence <= frame.Revisions.GetValueOrDefault(p.Origin))));
 
     internal void Configure(User user, Guid link, LinkRules rules)
     {
@@ -151,8 +144,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         });
     }
 
-    private SyncFrame Out(User user, LinkRules rules, Guid node, SyncFrame frame, int wanted = 15, int services = 0, bool clears = false) =>
-        catalog.Restrict(user, rules, rules.Outbound(frame, node, wanted, services, clears));
+    private SyncFrame Out(User user, LinkRules rules, Guid node, SyncFrame frame, int wanted = 15, int services = 0, bool clears = false, Guid? to = null) =>
+        catalog.Restrict(user, rules, rules.Outbound(frame, node, wanted, services, clears, to));
 
     private SyncFrame In(User user, LinkRules rules, SyncFrame frame) =>
         catalog.Restrict(user, rules, rules.Inbound(frame));
@@ -174,10 +167,11 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     private async Task<SyncFrame> Gather(User user, Guid[] visited, bool metadataOnly, CancellationToken ct,
         int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, Dictionary<Guid, long>? counters = null,
-        Guid[]? sessions = null)
+        Guid[]? sessions = null, Dictionary<Guid, SyncClaim>? claims = null)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return new([], [], []);
+        claims ??= [];
         counters ??= [];
         // Each Quick Connect session has its own counter. Only the server that holds it asks for it.
         if (visited.Length == 0) sessions = account.Jellyfin.Select(c => c.Node).ToArray();
@@ -189,18 +183,21 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             frames.Add(new([], [], [], Plain: plain, Holders: plain.Keys.ToDictionary(s => s, _ => account.Node)));
         if (account.Jellyfin.Count > 0) frames.Add(compat.Export(account, metadataOnly, (rules, data) => catalog.Restrict(user, rules, data)));
         var slow = false;
+        var answers = new List<(SyncLink Link, SyncFrame Frame, SyncClaim? Told)>();
+        var asking = new Dictionary<Guid, SyncClaim>(claims);
         foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)).OrderBy(l => _pace.Of(l.Id)))
         {
             if (!walk.TryVisit(link.Other, out var path)) { frames.Add(new([], [], [link.Peer])); continue; }
             var held = metadataOnly ? null : _frames.Find(link.Id, path);
+            var told = account.Claim(link.Id);
+            var all = told == null ? asking : new(asking) { [account.Node] = told };
             var start = _pace.Start();
             var answer = _frames.Restore(link.Id, path, held, await WalkCall(walk, link.Peer, "Read", new(link.Id, link.Token, account.Node, path,
                 MetadataOnly: metadataOnly, Wanted: link.Policy.Receive, Services: link.Policy.Services, Clears: link.Policy.Clears,
-                Known: held?.Digest, Sessions: sessions), ct));
+                Known: held?.Digest, Sessions: sessions, Claims: all.Count > 0 ? all : null), ct));
             slow |= _pace.Stop(link.Id, start, answer.Error == null, !slow || walk.ChildBudget > 0);
             if (answer.Error == "Removed") { store.Unlink(user.Id, link.Id); continue; }
-            if (answer.Frame is not { } remote || !remote.Nodes.Contains(link.Other)
-                || remote.Points.Any(p => p.Clock.GetValueOrDefault(account.Node) > account.Revision + 10_000_000))
+            if (answer.Frame is not { } remote || !remote.Nodes.Contains(link.Other))
             {
                 frames.Add(new([], [], [answer.Error == "TooLarge" ? SyncFrame.TooLarge(link.Peer) : link.Peer]));
                 continue;
@@ -209,13 +206,37 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 if (answer.Counters?.GetValueOrDefault(node) is > 0 and <= ProgressPoint.MaxRevision and var seenThere)
                     counters[node] = Math.Max(counters.GetValueOrDefault(node), seenThere);
             // Frame nodes also list Quick Connect sessions, which must not use up the account limit.
-            walk.Reach(answer.Seen is { Length: > 0 and <= 8 } seen && seen.Contains(link.Other) ? seen : remote.Nodes);
-            if (store.Read(user.Id, a => a.Links.Any(l => l.Id == link.Id))) frames.Add(In(user, link.Policy, remote.Filter(link)));
+            walk.Reach(link.Other, answer.Seen is { Length: > 0 and <= 8 } seen && seen.Contains(link.Other) ? seen : remote.Nodes);
+            if (!store.Read(user.Id, a => a.Links.Any(l => l.Id == link.Id))) continue;
+            answers.Add((link, remote, told));
+            // It started a moment ago, or an account behind it did.
+            if (SyncClaim.Valid(answer.Claims))
+                foreach (var (node, claim) in answer.Claims ?? [])
+                    if (node == link.Other || (node != account.Node && account.Links.All(l => l.Other != node))) claims.TryAdd(node, claim);
         }
+        // One of the accounts that ask, or that have answered, may have lost what this one still has.
+        var again = account.Lost(claims) && store.UpdateExisting(user.Id, a => a.Reclaim(claims));
+        // The counters of the direct neighbors come from themselves. One that does not answer has at least the one known here.
+        var last = account.Jellyfin.ToDictionary(c => c.Node, c => c.Revision);
+        last[account.Node] = account.Revision;
+        foreach (var link in account.Links) last[link.Other] = account.Highest(link.Other);
+        foreach (var (link, remote, _) in answers) last[link.Other] = Math.Max(last[link.Other], remote.Revisions?.GetValueOrDefault(link.Other) ?? 0);
+        foreach (var (link, remote, told) in answers)
+        {
+            var (trusted, rejected) = remote.Trusted(account, link.Other, last);
+            var shared = In(user, link.Policy, trusted.Filter(link));
+            frames.Add(shared);
+            if (rejected) frames.Add(new([], [], [SyncFrame.Rejected(link.Peer)]));
+            if (told != null) again |= store.UpdateExisting(user.Id, a => a.Fork(shared.Points, told));
+        }
+        if (again) frames[0] = catalog.Export(user, store.Read(user.Id, a => a), metadataOnly);
         if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Node == account.Node))
             throw new InvalidOperationException("Rules changed");
         // After restoring a backup, continue from the counter the others know. They would ignore lower ones.
         if (counters.Remove(account.Node, out var own) && own > account.Revision) store.UpdateExisting(user.Id, a => a.CatchUp(own));
+        // The links that did not answer, or not for everyone behind them, are told the next time.
+        var informed = answers.Where(a => a.Told != null && a.Frame.Complete).Select(a => a.Link.Id).ToHashSet();
+        if (informed.Count > 0) store.UpdateExisting(user.Id, a => { foreach (var id in informed) a.Untold.Remove(id); return true; });
         foreach (var c in account.Jellyfin)
             if (counters.Remove(c.Node, out var known) && known > c.Revision)
                 store.UpdateExisting(user.Id, a => a.Jellyfin.FirstOrDefault(s => s.Node == c.Node) is { } session
@@ -254,7 +275,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 offline.Add(link.Peer);
                 continue;
             }
-            walk.Reach(reply.Seen);
+            walk.Reach(link.Other, reply.Seen);
             counts.AddRange(reply.Counts);
         }
         reached?.UnionWith(walk.Reached);
@@ -279,13 +300,13 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         catch (Exception) when (c.LastSync != null && !ct.IsCancellationRequested) { return ([], [server]); }
         var offline = new List<string>();
         c.Observe(items,c.LastSync == null,account.Conflicts);
-        var imported = In(user,rules,new([c.Node],c.Points().ToArray(),[]));
+        var imported = In(user,rules,new([c.Node],c.Points().ToArray(),[],new() { [c.Node] = c.Revision }));
         var counts = await Compare(user,imported,[],ct,offline: offline);
         var frame = await Gather(user,[],false,ct);
         if (rules.Send != 0 && c.Mode == "Merge")
         {
             catalog.Prepare(user,true,account);
-            if (frame.Offline.Length == 0 && rules.Relay) account.Adopt(frame.Nodes);
+            if (frame.Complete && rules.Relay) account.Adopt(frame.Nodes);
             frame = SyncFrame.Join([frame,catalog.Export(user,account,false)]);
         }
         if (!store.Read(user.Id,a => a.PolicyRevision == account.PolicyRevision))
@@ -298,7 +319,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     // Only with an answer from every server. One that is off has not retired. A link that must not relay what comes from
     // other servers does not receive it as history of this one either.
     private SyncFrame Adopt(User user, LinkRules rules, SyncFrame frame, params Guid[] others) =>
-        rules.Relay && frame.Offline.Length == 0 && store.UpdateExisting(user.Id, a => a.Adopt(frame.Nodes.Concat(others)))
+        rules.Relay && frame.Complete && store.UpdateExisting(user.Id, a => a.Adopt(frame.Nodes.Concat(others)))
             ? SyncFrame.Join([frame, catalog.Export(user, store.Read(user.Id, a => a), false)]) : frame;
 
     // Before a Quick Connect session starts to read or to write.
@@ -334,7 +355,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var frame = await Gather(user, [], false, ct);
         ct.ThrowIfCancellationRequested();
         frame = compat.Yield(user.Id, frame);
-        var result = store.Reconcile(user.Id, snapshot, current => catalog.Apply(user, current, frame));
+        var result = store.Reconcile(user.Id, snapshot, current => catalog.Apply(user, current, frame, ct));
         if (snapshot.Providers.Count > 0)
             await providers.Dispatch(user.Id, frame, snapshot.PolicyRevision, manual,
                 (rules, data) => catalog.Restrict(user, rules, data), ct);
@@ -402,6 +423,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var (peer, mode, node, rules) = (pending.Peer, pending.Mode, account.Node, pending.Rules ?? new());
         var wire = new SyncWire(id, pending.Token, node, MetadataOnly: mode == "Future", Wanted: rules.Receive);
         var claim = await Call(peer, "Offer", wire, ct);
+        static string[] Missing(SyncFrame frame, string server) => frame.Offline.Length > 0 ? frame.Offline : frame.Partial ? [SyncFrame.Behind(server)] : [];
         static object Oversized(string server) => new { Partial = true, Offline = new[] { SyncFrame.TooLarge(server) }, Counts = Array.Empty<SyncPreview>() };
         if (claim.Error == "TooLarge") return Oversized(peer);
         var offer = claim.Offer ?? throw new InvalidOperationException(claim.Error ?? "Invalid");
@@ -411,10 +433,10 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var local = Out(user, rules, node, gathered, offer.Wanted);
         if (local.Points.Length > SyncFrame.Limit) return Oversized(store.Config.Name);
         accounts.UnionWith(claim.Seen ?? offer.Frame.Nodes);
-        if (local.Offline.Length > 0 || offer.Frame.Offline.Length > 0)
-            return new { Partial = true, Offline = local.Offline.Union(offer.Frame.Offline).ToArray(),
+        if (!local.Complete || !offer.Frame.Complete)
+            return new { Partial = true, Offline = Missing(gathered, store.Config.Name).Union(Missing(offer.Frame, peer)).ToArray(),
                 Counts = new[] { catalog.Inspect(user, account, In(user, rules, offer.Frame)).Preview } };
-        if (offer.Node == node || offer.Mode != mode || accounts.Count > 8)
+        if (offer.Node == node || offer.Mode != mode || accounts.Count > 8 || (mode == "Future" && offer.Frame.Points.Length > 0))
             throw new InvalidOperationException("Invalid");
         var walk = Guid.NewGuid();
         var counts = await Compare(user, In(user, rules, offer.Frame), claim.Near ?? [], ct, id: walk);
@@ -453,11 +475,11 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         }
         var rules = draft.Rules ?? new();
         var local = Out(user, rules, account.Node, await Gather(user, [], draft.Mode == "Future", ct), draft.Wanted);
-        if (local.Offline.Length > 0 || !draft.Stamp.StartsWith(local.Stamp(), StringComparison.Ordinal))
+        if (!local.Complete || !draft.Stamp.StartsWith(local.Stamp(), StringComparison.Ordinal))
             throw new InvalidOperationException("Changed");
         var walk = Guid.NewGuid();
         var recheck = await Call(draft.Peer, "Plan", new(id, draft.Token, account.Node, Near(account), Incoming: local, Walk: walk), ct);
-        if (recheck.Frame == null || recheck.Counts == null || recheck.Frame.Offline.Length > 0
+        if (recheck.Frame == null || recheck.Counts == null || !recheck.Frame.Complete
             || local.Stamp() + recheck.Frame.Stamp() != draft.Stamp) throw new InvalidOperationException("Changed");
         var review = await Compare(user, In(user, rules, recheck.Frame), recheck.Near ?? [], ct, id: walk);
         if (SyncPreview.Stamp(SyncPreview.Merge(recheck.Counts.Concat(review))) != draft.Plan)
@@ -541,7 +563,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     {
         if (wire.Token is not { Length: 43 } || wire.Link == Guid.Empty || wire.Node == Guid.Empty
             || wire.Wanted is < 0 or > 15 || wire.Services is < 0 or > 7 || wire.BudgetMs is <= 0 or > SyncWalk.Budget
-            || wire.Visited?.Length > 8 || wire.Sessions?.Length > 16 || !Valid(wire.Incoming)) return new(Error: "Invalid");
+            || wire.Visited?.Length > 8 || wire.Sessions?.Length > 16 || !SyncFrame.Valid(wire.Incoming)
+            || !SyncClaim.Valid(wire.Claims) || wire.Claims?.Keys.Any(n => wire.Visited?.Contains(n) != true) == true) return new(Error: "Invalid");
         bool Pending(SyncInvite i) => i.Peer == peer && i.Expires > DateTimeOffset.UtcNow
             && (action == "Claim" ? i.ClaimedBy == null && (i.Mode == "Future") == wire.MetadataOnly && SyncStore.Equal(i.Code, wire.Code)
                 : i.ClaimedBy == wire.Node && i.Link == wire.Link && SyncStore.Equal(i.Token, wire.Token));
@@ -591,7 +614,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             var current = Out(user, rules, account.Node, await Gather(user, [], invite.Mode == "Future", ct, wire.BudgetMs), invite.Wanted);
             if (action == "Plan") return new(Frame: current, Counts: await Compare(user, In(user, rules, wire.Incoming), wire.Visited ?? [], ct,
                 wire.BudgetMs - (int)timer.ElapsedMilliseconds, id: wire.Walk), Near: Near(account));
-            if (current.Offline.Length > 0 || wire.Stamp != wire.Incoming.Stamp() + current.Stamp()
+            if (!current.Complete || wire.Stamp != wire.Incoming.Stamp() + current.Stamp()
                 || wire.Start == null || (DateTimeOffset.UtcNow - wire.Start.Value).Duration() > TimeSpan.FromMinutes(10))
                 return new(Error: "Changed");
             store.Update(user.Id, a =>
@@ -641,14 +664,16 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (action != "Read") return new(Error: "Invalid");
         var visited = new HashSet<Guid>();
         var counters = new Dictionary<Guid, long>();
-        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters, wire.Sessions);
+        var claims = wire.Claims ?? [];
+        var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters, wire.Sessions, claims);
         var source = store.Read(target.Value, a => a);
+        if (source.Claim(edge.Id) is { } claim) claims[source.Node] = claim;
         if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
-        var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears),
+        var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears, active.Other),
             (r, f) => catalog.Restrict(local, r, f), providers.Ready);
         if (result.Points.Length > SyncFrame.Limit) return new(Error: "TooLarge");
         var digest = wire.MetadataOnly ? null : FrameCache.Digest(result);
         return new(Frame: digest != null && wire.Known == digest ? null : result, Seen: visited.ToArray(), Digest: digest,
-            Counters: counters);
+            Counters: counters, Claims: claims.Count > 0 ? claims : null);
     }
 }

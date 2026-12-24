@@ -220,6 +220,8 @@ try
     CompatChecks.Shared(Check);
     SyncChecks.Retired(Check);
     SyncChecks.Copies(Check);
+    SyncChecks.Restored(Check);
+    SyncChecks.Trusted(Check);
     SyncChecks.Secret(Check);
     await CompatChecks.Lookups(Check);
     await CompatChecks.Writes(Check);

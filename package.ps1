@@ -28,6 +28,10 @@ try {
     if ($LASTEXITCODE) { throw 'Test build failed' }
     dotnet tests/bin/Debug/net10.0/Tests.dll
     if ($LASTEXITCODE) { throw 'Tests failed' }
+    dotnet build tests/Engine/Engine.csproj -v q /clp:ErrorsOnly -p:UseSharedCompilation=false
+    if ($LASTEXITCODE) { throw 'Engine test build failed' }
+    dotnet tests/Engine/bin/Debug/net10.0/Engine.dll
+    if ($LASTEXITCODE) { throw 'Engine tests failed' }
     node --check src/Web/profile.js
     if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
     node --check src/Web/wrapped.js

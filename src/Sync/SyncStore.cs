@@ -28,6 +28,7 @@ internal sealed class SyncStore
         Config = SyncConfig.Load(folder);
         Libraries = new(Path.Combine(folder, "libraries.json"));
         if (!(Config.Enabled || Config.Broken) || !Directory.Exists(_folder)) return;
+        var run = RandomNumberGenerator.GetInt32(1, int.MaxValue);
         foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
@@ -38,7 +39,7 @@ internal sealed class SyncStore
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
                     Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
-                    Covered: not null, Imported: not null, Baseline: not null, Restarted: not null, Titles: not null, Plain: not null, Pending: not null, Offline: not null }
+                    Covered: not null, Untold: not null, Runs: not null, Imported: not null, Baseline: not null, Restarted: not null, Titles: not null, Plain: not null, Pending: not null, Offline: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
@@ -46,6 +47,7 @@ internal sealed class SyncStore
                     account.PastDeliveries.Any(p => p.Key is not (1 or 2 or 4) || p.Value?.Deliveries == null) ||
                     account.Conflicts.Any(c => c?.Options == null) || account.Covered.Values.Contains(null!)) throw new InvalidDataException();
                 account.ObserveClocks(account.Events());
+                account.Begin(run);
                 _accounts[id] = account;
                 // The server may have stopped before the first connection was saved. Expire removes the accounts without one.
                 _cleanup[id] = 0;
@@ -72,7 +74,8 @@ internal sealed class SyncStore
     internal Guid[] Active()
     {
         return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
-            || e.Value.Drafts.Any(d => d.Prepared != null) || e.Value.Providers.Any(p => p.Mask != 0 && p.Minutes > 0))
+            // A service with nothing to send, or that only sends by hand, still has a token to renew.
+            || e.Value.Drafts.Any(d => d.Prepared != null) || e.Value.Providers.Count > 0)
             .Select(e => e.Key).ToArray();
     }
 
@@ -176,7 +179,8 @@ internal sealed class SyncStore
 
     // A concurrent poll or new local playback can replace the snapshot without invalidating the gathered
     // frame, since apply compares it with the current clocks.
-    // Only the pre-commit guard can request another scan, before any Jellyfin writes.
+    // Only the guard of each commit can request another scan, before the titles of that commit are written. A long merge
+    // has many commits, and something can be played during any of them.
     internal T Reconcile<T>(Guid owner, SyncAccount source, Func<SyncAccount, T> apply)
     {
         for (var attempt = 0; ; attempt++)
@@ -186,7 +190,7 @@ internal sealed class SyncStore
                 !current.Links.Select(l => l.Id).SequenceEqual(source.Links.Select(l => l.Id)))
                 throw new InvalidOperationException("Changed");
             try { return apply(current); }
-            catch (StaleSnapshot) when (attempt < 2) { }
+            catch (StaleSnapshot) when (attempt < 10) { }
         }
     }
 
@@ -311,6 +315,7 @@ internal sealed class SyncStore
         {
             var closed = account.Links.Find(l => l.Id == link)?.Other;
             account.Links.RemoveAll(l => l.Id == link);
+            account.Untold.Remove(link);
             account.PolicyRevision++;
             account.Pending = [];
             account.Reconsider(p => p.Origin != closed);

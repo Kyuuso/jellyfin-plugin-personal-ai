@@ -29,6 +29,7 @@ async function run() {
     const draft = {Peer:'B',Id:'456',Mode:'Merge',Expires:new Date(Date.now()+300000).toISOString()};
     let prompt;
     const last = new Date().getFullYear() - 1;
+    let another = false;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
     let people = [], guests = [], down = false;
     let full = false, removed = false, hold, keys = [], listed = false;
@@ -119,8 +120,12 @@ async function run() {
         }
         else if (path === 'POST Sync/Rules') rules = JSON.parse(opts.body).Rules;
         else if (path === 'POST Sync/Services/Start') {
-            assert.equal(JSON.parse(opts.body).Provider, 4);
-            body = {Url:'https://myanimelist.net/v1/oauth2/authorize?state=fixture'};
+            options = JSON.parse(opts.body);
+            body = options.Provider === 1 ? {Url:'https://trakt.tv/activate', UserCode:'TRAKT-CODE'} : {Url:'https://myanimelist.net/v1/oauth2/authorize?state=fixture'};
+        } else if (path === 'POST Sync/Services/Poll') {
+            options = JSON.parse(opts.body);
+            if (another) return {ok:false,status:422};
+            body = {Connected:true};
         } else if (path === 'POST Sync/Services/Connect') options = JSON.parse(opts.body);
         else if (path === 'POST Sync/Services/Settings') options = JSON.parse(opts.body);
         else if (path === 'DELETE Imports/123') removed = true;
@@ -256,6 +261,17 @@ async function run() {
     importsFail = false;
     panel.querySelector('.ai-reload').click(); await tick();
     assert.ok(panel.textContent.includes('Trakt') && panel.textContent.includes('AniList'));
+    // An authorization that is over is done again without losing the settings.
+    assert.ok(!find('Conectar Trakt') && find('Guardar Trakt'));
+    await click('Volver a autorizar Trakt');
+    assert.deepEqual([options.Provider, options.Session], [1, 'trakt-1']);
+    assert.ok(panel.querySelector('.sync-provider-again').textContent.includes('TRAKT-CODE'));
+    another = true;
+    await click('Comprobar autorización');
+    assert.match(panel.textContent, /Esa es otra cuenta/, 'another account does not take the place of this one');
+    another = false;
+    await click('Comprobar autorización');
+    assert.ok(!panel.textContent.includes('TRAKT-CODE') && !/Esa es otra cuenta/.test(panel.textContent) && find('Guardar Trakt'));
     await click('Conectar MyAnimeList');
     const mal = panel.querySelector('a[href^="https://myanimelist.net/"]').parentNode.querySelector('input');
     assert.equal(mal.type,'password');
@@ -461,14 +477,17 @@ async function run() {
     await tick();
     assert.equal(opened.length, 5);
     yearly = {...yearly, Administrator:true, Years:[last - 1]};
-    people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]}];
+    people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]},{Id:'busy',Name:'Ocupada',Years:null}];
     guests = [{Id:'g1',Name:'Ana',Years:[last]}];
     await reopen();
     const pick = block.querySelector('select');
-    assert.deepEqual([...pick.options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new', '/Guests/g1'], 'an administrator can choose another user');
+    assert.deepEqual([...pick.options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new', '/Users/busy', '/Guests/g1'], 'an administrator can choose another user');
     assert.equal(block.querySelector('img'), null);
     const choose = async value => { pick.value = value; pick.onchange(); await tick(); };
-    assert.equal(pick.options[4].textContent, 'Ana (sin cuenta)');
+    assert.equal(pick.options[5].textContent, 'Ana (sin cuenta)');
+    await choose('/Users/busy');
+    assert.match(block.textContent, /no se puede leer ahora/, 'it does not look like an empty history');
+    assert.ok(!find('Ver el Wrapped de ' + last));
     await choose('/Guests/g1');
     await click('Ver el Wrapped de ' + last);
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Guests/g1/' + last);
@@ -482,7 +501,7 @@ async function run() {
     guests = null;
     await reopen();
     assert.ok(block.querySelector('input[type=checkbox]').checked && find('Borrar mis datos'), 'its own Wrapped does not depend on the others');
-    assert.deepEqual([...block.querySelector('select').options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new']);
+    assert.deepEqual([...block.querySelector('select').options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new', '/Users/busy']);
     assert.match(block.textContent, /No se pudo leer la lista de otras personas/);
     guests = [];
     await reopen();

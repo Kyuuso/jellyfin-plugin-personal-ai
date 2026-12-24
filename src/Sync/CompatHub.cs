@@ -154,7 +154,7 @@ internal sealed class CompatAccount
 
 internal sealed class CompatHub(SyncStore store) : IDisposable
 {
-    private sealed record Ticket(string Url, string Secret, Guid Device, DateTimeOffset Expires, string Mode);
+    private sealed record Ticket(string Url, string Secret, Guid Device, DateTimeOffset Expires, string Mode, string Code);
     private readonly ConcurrentDictionary<(Guid, string), Ticket> _pending = new();
     internal HttpClient Http { get; init; } = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 8 * 1024 * 1024 };
@@ -198,10 +198,13 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         if (store.Read(owner, a => a.Jellyfin.Any(c => c.Server == server))) throw new InvalidOperationException();
         foreach (var pair in _pending)
             if (pair.Value.Expires <= DateTimeOffset.UtcNow) _pending.TryRemove(pair);
+        // A second click, or another tab, gets the same code. With another, the first one could be entered there for nothing.
+        if (_pending.TryGetValue((owner, server), out var open) && open.Expires > DateTimeOffset.UtcNow.AddMinutes(1)
+            && (open.Mode == mode || _pending.TryUpdate((owner, server), open with { Mode = mode }, open))) return new { open.Code, open.Expires };
         var device = Guid.NewGuid();
         var (code, secret) = await new CompatApi(Http, host.Url, device).Start(ct);
         var expires = DateTimeOffset.UtcNow.AddMinutes(5);
-        _pending[(owner, server)] = new(host.Url, secret, device, expires, mode);
+        _pending[(owner, server)] = new(host.Url, secret, device, expires, mode, code);
         return new { Code = code, Expires = expires };
     }
 
@@ -212,7 +215,14 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
         {
             if (!_pending.TryGetValue((owner,server), out var t) || t.Expires <= DateTimeOffset.UtcNow ||
                 Find(server)?.Url != t.Url) throw new InvalidOperationException();
-            var result = await new CompatApi(Http, t.Url, t.Device).Poll(t.Secret, ct);
+            (string, Guid, string)? result;
+            try { result = await new CompatApi(Http, t.Url, t.Device).Poll(t.Secret, ct); }
+            catch (HttpRequestException ex) when (ex.StatusCode is >= System.Net.HttpStatusCode.BadRequest and < System.Net.HttpStatusCode.InternalServerError)
+            {
+                // The code is not valid there any more. Asking again must bring another one.
+                _pending.TryRemove(new((owner, server), t));
+                throw;
+            }
             if (result == null) return new { Connected = false };
             var (token, user, name) = result.Value;
             var link = new CompatAccount { Node = t.Device, Server = server, Url = t.Url, Mode = t.Mode, User = user, Name = name, Revision = 1 };
@@ -288,7 +298,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             && (c.Elsewhere || c.Node == opening || (Open(c) && p.Key.CompareTo(c.Node) < 0))).Select(p => p.Key).Order()];
         bool? Taken(SyncAccount a, CompatAccount c) => Others(a, c).Length > 0 ? true
             // The other connection may be on a server that does not answer now. Any other server that is off does not matter.
-            : frame.Offline.Length == 0 || (c.Holder is { } holder && frame.Nodes.Contains(holder)) ? false : null;
+            : frame.Complete || (c.Holder is { } holder && frame.Nodes.Contains(holder)) ? false : null;
         bool Changes(SyncAccount a, CompatAccount c) => Taken(a, c) is { } taken && taken != c.Elsewhere;
         if (store.Read(owner, a => a.Jellyfin.Any(c => Changes(a, c)))) store.UpdateExisting(owner, a =>
         {

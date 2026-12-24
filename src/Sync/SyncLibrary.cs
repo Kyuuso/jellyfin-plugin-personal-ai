@@ -392,17 +392,40 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest, account.Node), conflicts, pending, writes, known);
     }
 
-    internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame)
+    internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame, CancellationToken ct = default)
     {
         var plan = Inspect(user, snapshot, snapshot.Recall(frame), preview: false);
         var live = frame.Points.Select(p => p.Id).ToHashSet();
         if (Owner(user.Id) == null) throw new InvalidOperationException("Changed");
+        // The players of this user wait while titles are written, and a first merge can have thousands of them.
+        // Something played between two parts replaces the snapshot, and then what is left is planned again.
+        var current = snapshot;
+        foreach (var part in plan.Writes.Chunk(WritesAtOnce).SkipLast(1))
+        {
+            ct.ThrowIfCancellationRequested();
+            current = store.Update(user.Id, account =>
+            {
+                Commit(account, part);
+                return account;
+            }, current);
+        }
+        ct.ThrowIfCancellationRequested();
         return store.Update(user.Id, account =>
+        {
+            Commit(account, plan.Writes.Skip((plan.Writes.Count - 1) / WritesAtOnce * WritesAtOnce));
+            foreach (var (item, covered) in plan.Covered) account.Cover(item, covered);
+            account.Pending = plan.Pending.ToArray();
+            account.Conflicts = plan.Conflicts;
+            account.Offline = frame.Offline;
+            account.LastSync = DateTimeOffset.UtcNow;
+            return plan.Preview;
+        }, current);
+
+        void Commit(SyncAccount account, IEnumerable<(BaseItem Item, ProgressPoint Point, LocalPlayback Before, ProgressPoint[] Covered)> part)
         {
             account.ObserveClocks(frame.Points.Where(p => p.Origin != account.Node));
             ProviderFlow.Observe(account, frame.Revisions);
-            foreach (var (item, covered) in plan.Covered) account.Cover(item, covered);
-            foreach (var (item, point, before, covered) in plan.Writes)
+            foreach (var (item, point, before, covered) in part)
             {
                 // A recalled option only keeps the question open. Without its server it is not applied.
                 if (!live.Contains(point.Id))
@@ -419,13 +442,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 }
                 account.Accept(item.Id, point, covered);
             }
-            account.Pending = plan.Pending.ToArray();
-            account.Conflicts = plan.Conflicts;
-            account.Offline = frame.Offline;
-            account.LastSync = DateTimeOffset.UtcNow;
-            return plan.Preview;
-        }, snapshot);
+        }
     }
+
+    internal const int WritesAtOnce = 50;
 
     internal bool CanSee(User user, Guid item) => library.GetItemById(item)?.IsVisibleStandalone(user) == true;
 

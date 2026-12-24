@@ -44,8 +44,9 @@ internal sealed class SyncWalk
     }
 
     // The next routes ask these accounts again, since the rules of each route let different activity through.
-    // A direct neighbor is still asked only once, so eight accounts need at most 22 requests.
-    internal void Reach(IEnumerable<Guid> nodes) => _reached.UnionWith(nodes);
+    // A direct neighbor is still asked only once, so eight accounts need at most 22 requests. Only its own link can say that
+    // it was asked.
+    internal void Reach(Guid from, IEnumerable<Guid> nodes) => _reached.UnionWith(nodes.Where(n => !Targets.Contains(n)).Append(from));
 }
 
 // The preview of a link can reach an account through several routes, each with part of the activity. This joins the
@@ -65,6 +66,8 @@ internal sealed class PreviewParts(TimeProvider? clock = null)
             if (i >= 0)
             {
                 part = SyncFrame.Join([_rows[i].Frame, part]);
+                // By all the routes together, only what each side of the new link has.
+                if (part.Points.Length > 2 * SyncFrame.Limit || part.Nodes.Length > 2 * SyncFrame.MaxNodes) throw new InvalidOperationException("TooLarge");
                 _rows.RemoveAt(i);
             }
             else if (_rows.Count == Limit) _rows.RemoveAt(0);

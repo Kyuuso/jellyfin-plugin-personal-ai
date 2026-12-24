@@ -47,7 +47,7 @@ Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se puede
 - **Dónde:** en `DataPath/personal-ai/wrapped/<id del usuario>/<año>.jsonl`, y las preferencias en `settings.json`. Nada sale del servidor.
 - **Cuándo se ve:** el de cada año aparece cuando termina. Los anteriores están en **Años anteriores**.
 - **Clasificación:** muestra las horas de vídeo de quienes lo tienen activado, sin nombres. Con menos de tres personas no sale. En un grupo pequeño, alguien podría adivinar de quién son.
-- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer. Desmarcar la casilla deja de apuntar y oculta el Wrapped, también al administrador, hasta que se vuelva a marcar. Lo guardado se conserva. Al eliminar una cuenta de Jellyfin también se borra lo suyo.
+- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer. Desmarcar la casilla deja de apuntar y oculta el Wrapped, también al administrador, hasta que se vuelva a marcar. Lo guardado se conserva. Al eliminar una cuenta de Jellyfin también se borra lo suyo. Si el plugin estaba apagado, se borra cuando vuelve a arrancar.
 
 ### Importar un historial anterior
 
@@ -57,7 +57,7 @@ El administrador puede dejar un archivo en `DataPath/personal-ai/wrapped/import.
 {"User":"00000000000000000000000000000000","Id":"origen:1","Group":"origen:1","Item":null,"Type":"Movie","Title":"Ejemplo","Series":null,"SeriesItem":null,"Season":null,"Episode":null,"Year":2023,"Genres":["Drama"],"ProviderIds":{"Imdb":"tt0000000"},"Start":"2025-03-01T20:00:00Z","Seconds":4500,"Runtime":5400,"Finished":false,"Device":"TV"}
 ```
 
-- `User` es el id de la cuenta de Jellyfin, no su nombre. `Id` evita importar dos veces una fila y `Group` une los trozos de una misma reproducción.
+- `User` es el id de la cuenta de Jellyfin, no su nombre. `Id` evita importar dos veces una fila y `Group` une los trozos de una misma reproducción. Si entre todos suman menos del tiempo mínimo, no se importan.
 - `Type` es `Movie`, `Episode` o `Audio`. En un episodio, `ProviderIds` son los de la serie. Una canción lleva además `Artist` y `Album`.
 - `Start` necesita zona horaria. `Runtime` puede ser `null`, y entonces `Seconds` no puede pasar de cuatro horas.
 
@@ -165,6 +165,8 @@ Ejecuta estos comandos con el SDK .NET 10 desde la raíz del proyecto.
 dotnet build src/Jellyfin.Plugin.PersonalAI.csproj -c Release -v q /clp:ErrorsOnly
 dotnet build tests/Tests.csproj -v q /clp:ErrorsOnly
 dotnet tests/bin/Debug/net10.0/Tests.dll
+dotnet build tests/Engine/Engine.csproj -v q /clp:ErrorsOnly
+dotnet tests/Engine/bin/Debug/net10.0/Engine.dll
 node --check src/Web/profile.js
 node --check src/Web/wrapped.js
 ```

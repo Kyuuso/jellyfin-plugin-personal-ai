@@ -1,0 +1,413 @@
+using Jellyfin.Plugin.PersonalAI.Sync;
+
+var count = 0;
+void Check(bool ok, string why)
+{
+    if (!ok) throw new Exception(why);
+    count++;
+}
+void Shows(Network net, int film, string expected, string why) => Check(net.Row(film) == expected, $"{why}: {net.Row(film)}");
+
+await Restored();
+await Unsaved();
+await Forged();
+await Broken();
+await Hidden();
+await Long();
+VersionChecks.Run(Check);
+Console.WriteLine($"{count} checks passed");
+
+// A returns to a state in which it does not know what it had already shared.
+async Task Restored()
+{
+    foreach (var links in new[] { "both", "sends", "alone", "relayed" })
+    {
+        using var net = new Network(3, "A", "B", "C");
+        var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+        // A only sends, or B must not relay what it receives from A.
+        await net.Link(a, b, links == "sends" ? new(Receive: 0) : links == "alone" ? new(Forward: false) : null, links == "alone" ? new(Relay: false) : null);
+        if (links == "relayed") await net.Link(b, c);
+        a.Connect(linked: true);
+        b.Connect(linked: false);
+        a.Play(1, 10);
+        await net.Poll();
+        a.Backup();
+        a.Play(1, 80);
+        a.Play(2, -1);
+        await net.Poll();
+        var sent = a.Trakt.Count;
+        Check(sent > 0 && a.Trakt.Any(t => t.Contains("/sync/history")), "what A plays reaches its Trakt");
+        a.Restore();
+        var behind = links == "relayed" ? " C=80" : " C=0";
+        Shows(net, 1, "A=10 B=80" + behind, "restored");
+        await net.Poll(3);
+        if (links == "sends")
+        {
+            Shows(net, 1, "A=10 B=80 C=0", "a server that only sends does not take anything back");
+            a.Play(1, 12);
+            await net.Poll();
+            Shows(net, 1, "A=12 B=80? C=0", "but the other one does not go back without asking");
+            continue;
+        }
+        Shows(net, 1, "A=80 B=80" + behind, "A recovers its progress from the other server");
+        Shows(net, 2, "A=seen B=seen" + (links == "relayed" ? " C=seen" : " C=0"), "and what it had finished");
+        Check(a.Trakt.Count == sent && b.Trakt.Count == 0, "nothing of that is a new view for the services");
+        Check(a.Account.Untold.Count == 0 && a.Account.Offline.Length == 0, "the other server is told only once");
+        a.Play(1, 12);
+        await net.Poll(3);
+        Shows(net, 1, "A=12 B=12" + (links == "relayed" ? " C=12" : " C=0"), "it already knows it when it is played again");
+        Check(b.Trakt.Count == 0, "the services of B still receive only what is played on B");
+        b.Play(1, 30);
+        await net.Poll(3);
+        Shows(net, 1, "A=30 B=30" + (links == "relayed" ? " C=30" : " C=0"), "and everything goes on as before");
+    }
+
+    // One question to B is enough, and B can be the first one to ask.
+    foreach (var first in new[] { "A", "B" })
+    {
+        using var net = new Network(3, "A", "B");
+        var (a, b) = (net.Sites["A"], net.Sites["B"]);
+        await net.Link(a, b, new(Clears: true), new(Clears: true));
+        a.Play(1, 10);
+        await net.Poll();
+        a.Backup();
+        a.Play(1, 80);
+        a.Play(2, -1);
+        await net.Poll();
+        a.Restore();
+        if (first == "A")
+        {
+            await a.Poll();
+            Shows(net, 1, "A=80 B=80", "the answer already brings what was lost");
+            continue;
+        }
+        foreach (var minutes in new[] { 1, 2, 3, 4, 5 }) a.Play(3, minutes);
+        a.Play(1, 12);
+        a.Play(2, -1);
+        await b.Poll();
+        Shows(net, 1, "A=12 B=80?", "what it plays now does not replace what it does not know, although its counter is higher");
+        await net.Poll(3);
+        Shows(net, 1, "A=12? B=80?", "and both ask");
+        Shows(net, 2, "A=seen B=seen", "the same state is no question");
+        Check(b.Account.Applied.Values.Count(p => p.Origin == a.Node) > 0, "what was played after the restore is still of A");
+    }
+
+    // B does not have the film and C is off, so nobody can say yet what is missing.
+    {
+        using var net = new Network(2, "A", "B", "C");
+        var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+        b.Gone.Add(b.Films[0].Id);
+        await net.Link(a, b);
+        await net.Link(b, c);
+        a.Play(1, 10);
+        await net.Poll();
+        a.Backup();
+        a.Play(1, 80);
+        await net.Poll();
+        Shows(net, 1, "A=80 B=0 C=80", "C receives it through B");
+        a.Restore();
+        a.Play(1, 12);
+        c.Online = false;
+        await net.Poll();
+        Shows(net, 1, "A=12 B=0 C=80", "C is off");
+        c.Online = true;
+        await net.Poll(3);
+        Shows(net, 1, "A=12? B=0 C=80?", "it says so when it returns");
+        // The answer of B is not complete while C is off, so this start is told again. The choice still counts.
+        await c.Choose(1, p => p.Position == TimeSpan.FromMinutes(80).Ticks);
+        await net.Poll(3);
+        Shows(net, 1, "A=80 B=0 C=80", "and the choice settles it");
+    }
+    {
+        using var net = new Network(2, "A", "B", "C");
+        var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+        await net.Link(a, b);
+        await net.Link(b, c);
+        a.Play(1, 10);
+        await net.Poll();
+        a.Backup();
+        a.Play(1, 80);
+        await net.Poll();
+        a.Restore();
+        a.Play(1, 12);
+        c.Online = false;
+        await net.Poll(3);
+        Shows(net, 1, "A=12? B=80? C=80", "B asks although C is off");
+        await b.Choose(1, p => p.Position == TimeSpan.FromMinutes(80).Ticks);
+        await net.Poll(3);
+        Check(a.Account.Untold.Count == 1, "the answer of B is not complete yet");
+        Shows(net, 1, "A=80 B=80 C=80", "but its choice is not asked again");
+        a.Start();
+        Check(a.Account.Untold.Count == 1 && a.Account.Runs.Count == 2, "several starts are told together");
+        b.Start();
+        var (gone, kept) = (b.Account.Links[0].Id, b.Account.Links[1].Id);
+        await b.Engine.Disconnect(b.User, gone, default);
+        Check(b.Account.Untold.Keys.Single() == kept, "a link that is removed has nothing to be told");
+    }
+
+    // Before the first contact, it plays the same title further back.
+    foreach (var minutes in new[] { 12, 90 })
+    {
+        using var net = new Network(3, "A", "B");
+        var (a, b) = (net.Sites["A"], net.Sites["B"]);
+        await net.Link(a, b);
+        a.Play(1, 10);
+        await net.Poll();
+        a.Backup();
+        a.Play(3, 5);
+        a.Play(3, 6);
+        a.Play(1, 80);
+        await net.Poll();
+        a.Restore();
+        b.Online = false;
+        a.Play(1, minutes);
+        await net.Poll();
+        b.Online = true;
+        await net.Poll(3);
+        Shows(net, 1, $"A={minutes}? B=80?", "two independent changes of the same server are a question");
+        await a.Choose(1, p => p.Position == TimeSpan.FromMinutes(minutes).Ticks);
+        await net.Poll(3);
+        Shows(net, 1, $"A={minutes} B={minutes}", "which is settled like any other");
+        Shows(net, 3, "A=6 B=6", "a title that was not played again is recovered");
+    }
+
+    // One of the others was off when A noticed.
+    foreach (var played in new[] { false, true })
+    {
+        using var net = new Network(3, "A", "B", "C");
+        var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+        await net.Link(a, b);
+        await net.Link(a, c);
+        a.Play(1, 10);
+        await net.Poll();
+        a.Backup();
+        a.Play(2, 40);
+        await net.Poll();
+        b.Online = false;
+        a.Play(1, 80);
+        await net.Poll();
+        a.Restore();
+        (b.Online, c.Online) = (true, false);
+        await net.Poll(3);
+        Shows(net, 2, "A=40 B=40 C=40", "B returns what it has");
+        Shows(net, 1, "A=10 B=10 C=80", "and does not have the rest");
+        Check(a.Account.Untold.Count == 1, "C has not been told yet");
+        foreach (var film in new[] { 3, 3, 3, 3 }) a.Play(film, 20);
+        if (played) a.Play(1, 15);
+        c.Online = true;
+        await net.Poll(3);
+        Shows(net, 1, played ? "A=15? B=10? C=80?" : "A=80 B=80 C=80", "C is told when it returns");
+        Check(a.Account.Untold.Count == 0, "then all of them know");
+        if (!played) continue;
+        await c.Choose(1, p => p.Position == TimeSpan.FromMinutes(80).Ticks);
+        await net.Poll(3);
+        Shows(net, 1, "A=80 B=80 C=80", "and the choice settles it everywhere");
+    }
+}
+
+// It stopped before saving the last seconds, but the others had already read them.
+async Task Unsaved()
+{
+    using var net = new Network(2, "A", "B");
+    var (a, b) = (net.Sites["A"], net.Sites["B"]);
+    await net.Link(a, b);
+    a.Play(1, 10);
+    await net.Poll();
+    a.Backup();
+    a.Play(1, 50);
+    await b.Poll();
+    Shows(net, 1, "A=50 B=50", "B reads it before it is saved");
+    a.Restore();
+    a.Play(2, 5);
+    await net.Poll(3);
+    Shows(net, 1, "A=50 B=50", "it returns");
+    Shows(net, 2, "A=5 B=5", "with what was played after that");
+    Check(b.Account.Applied.Values.Single(p => p.Media.Ids["Tmdb"] == "102").Origin == a.Node, "which is still of A");
+    // A wrong claim, about B or about somebody that is not asking.
+    var link = a.Account.Links.Single();
+    foreach (var claims in new Dictionary<Guid, SyncClaim>[] { new() { [Guid.NewGuid()] = new(1, []) }, new() { [a.Node] = new(-1, []) }, new() { [a.Node] = null! } })
+        Check((await b.Engine.Receive("A", "Read", new(link.Id, link.Token, a.Node, [a.Node], Claims: claims), default)).Error == "Invalid", "a claim has to be valid, and of an account that asks");
+    Check((await b.Engine.Receive("A", "Read", new(link.Id, link.Token, a.Node, [a.Node], Claims: new() { [a.Node] = new(1, []) }), default)).Error == null, "one that is right is accepted");
+}
+
+// B speaks for A.
+async Task Forged()
+{
+    foreach (var lie in new[] { "", "origin", "decision", "decision without event", "another film", "another counter", "neighbor", "claim" })
+    {
+        using var net = new Network(5, "A", "B", "C");
+        var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+        await net.Link(a, b);
+        await net.Link(a, c, new(Relay: false));
+        // Played before the service was connected.
+        a.Play(4, 15);
+        a.Connect(linked: false);
+        a.Play(2, 40);
+        c.Play(5, 12);
+        await net.Poll();
+        a.Trakt.Clear();
+        var (real, earlier) = (a.Account.Local.Values.Single(p => p.Media.Ids["Tmdb"] == "102"), a.Account.Local.Values.Single(p => p.Media.Ids["Tmdb"] == "104"));
+        b.Lies = (action, reply) =>
+        {
+            if (action != "Read" || reply.Frame is not { } frame || lie == "") return reply;
+            if (lie == "claim") return reply with { Claims = new() { [c.Node] = new(0, []), [a.Node] = new(0, []) } };
+            var media = new MediaKey("Movie", new() { ["Tmdb"] = "101" }, null, null, null, TimeSpan.FromMinutes(100).Ticks, "");
+            var point = ProgressPoint.New(b.Node, 500, media, 0, true, DateTimeOffset.UtcNow, []);
+            point = lie switch
+            {
+                "origin" => ProgressPoint.New(a.Node, 500, media, 0, true, DateTimeOffset.UtcNow, []),
+                "neighbor" => ProgressPoint.New(c.Node, 500, media, 0, true, DateTimeOffset.UtcNow, []),
+                "decision" => point with { DecisionOrigin = a.Node, Chosen = new(Guid.NewGuid(), a.Node, 7, DateTimeOffset.UtcNow) },
+                "decision without event" => point with { DecisionOrigin = a.Node },
+                "another counter" => ProgressPoint.New(b.Node, 500, earlier.Media, earlier.Position, false, DateTimeOffset.UtcNow, [earlier]) with { DecisionOrigin = a.Node, Chosen = new(earlier.Id, a.Node, 700, DateTimeOffset.UtcNow) },
+                _ => point with { DecisionOrigin = a.Node, Chosen = new(real.Id, a.Node, real.Sequence, real.At) }
+            };
+            return reply with { Digest = null, Frame = frame with { Nodes = [.. frame.Nodes.Union([point.Origin])], Points = [.. frame.Points, point],
+                Revisions = new(frame.Revisions!) { [point.Origin] = 1000 } } };
+        };
+        await net.Poll(3);
+        Check(a.Trakt.Count == 0, $"it does not reach the services of A ({lie}): {string.Join(" ", a.Trakt)}");
+        // B can still say what it has seen. It is an event of B, so this link takes it and the other one does not relay it.
+        Shows(net, 1, lie is "" or "origin" or "neighbor" or "another counter" or "claim" ? "A=0 B=0 C=0" : "A=seen B=0 C=0", $"nor C as something of A ({lie})");
+        Check(a.Account.Offline.Length == (lie is "origin" or "neighbor" ? 1 : 0), $"the profile names the server that sends it ({lie}): {string.Join(", ", a.Account.Offline)}");
+        Check(a.Account.Offline.All(s => s.StartsWith("B (")) && c.Account.Offline.Length == 0, "and only that one");
+        Shows(net, 5, "A=12 B=12 C=12", "what C plays is there");
+        Check(a.Account.Applied.Values.Any(p => p.Origin == c.Node && p.Media.Ids["Tmdb"] == "105"), "and is still of C, whatever B says about it");
+        a.Play(3, 25);
+        await net.Poll();
+        Shows(net, 3, "A=25 B=25 C=25", "the rest goes on");
+        Check(a.Trakt.Count == 1, "and what is played on A does reach its Trakt");
+    }
+
+    // The user of B chooses what was really played on A.
+    using (var net = new Network(2, "A", "B"))
+    {
+        var (a, b) = (net.Sites["A"], net.Sites["B"]);
+        // B does not relay, but what A did is not something else for A.
+        await net.Link(a, b, theirs: new(Relay: false));
+        a.Connect(linked: false);
+        a.Play(1, 60);
+        b.Play(1, 30);
+        await net.Poll();
+        Shows(net, 1, "A=60? B=30?", "independent changes");
+        Check(a.Trakt.Count == 0, "nothing is sent while it is a question");
+        await b.Choose(1, p => p.Origin == a.Node);
+        await net.Poll(3);
+        Shows(net, 1, "A=60 B=60", "the choice reaches its origin");
+        Check(a.Trakt.Count == 1, "and its services receive it once: " + string.Join(" ", a.Trakt));
+    }
+}
+
+// What B sends is not valid. The others must not notice.
+async Task Broken()
+{
+    foreach (var fault in new[] { "counter of C", "counter of A", "claims", "far future", "nodes", "no revisions", "null", "names", "seen", "copies" })
+    {
+        using var net = new Network(3, "A", "B", "C");
+        var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+        await net.Link(a, b);
+        await net.Link(a, c);
+        b.Play(2, 20);
+        await net.Poll();
+        ProgressPoint Bad(int film) => ProgressPoint.New(b.Node, 500, new("Movie", new() { ["Tmdb"] = (100 + film).ToString() }, null, null, null,
+            TimeSpan.FromMinutes(100).Ticks, ""), 0, true, DateTimeOffset.UtcNow, []);
+        b.Lies = (action, reply) =>
+        {
+            if (action != "Read" || reply.Frame is not { } frame) return reply;
+            frame = frame with { Revisions = new(frame.Revisions!) { [b.Node] = 1000 } };
+            var points = fault switch
+            {
+                "counter of C" => [Bad(1) with { Clock = new() { [b.Node] = 500, [c.Node] = ProgressPoint.MaxRevision } }],
+                "counter of A" => [Bad(1) with { Clock = new() { [b.Node] = 500, [a.Node] = ProgressPoint.MaxRevision } }],
+                "far future" => [Bad(1) with { At = DateTimeOffset.UtcNow.AddHours(1) }],
+                "null" => [null!, Bad(1) with { Media = null! }, Bad(1) with { Clock = null! }],
+                "copies" => Enumerable.Range(0, 5000).Select(_ => Bad(1) with { Id = Guid.NewGuid() }).ToArray(),
+                _ => Array.Empty<ProgressPoint>()
+            };
+            return reply with
+            {
+                Digest = null, Claims = fault == "claims" ? new() { [b.Node] = null! } : reply.Claims, Seen = fault == "seen" ? [b.Node, c.Node] : reply.Seen,
+                Frame = frame with
+                {
+                    Points = [.. frame.Points, .. points],
+                    Nodes = fault == "nodes" ? [.. frame.Nodes, .. Enumerable.Range(0, 255).Select(_ => Guid.NewGuid())] : frame.Nodes,
+                    Revisions = fault == "no revisions" ? null : frame.Revisions,
+                    Offline = fault == "names" ? [new string('x', 100_000)] : frame.Offline
+                }
+            };
+        };
+        a.Play(3, 45);
+        a.Asked.Clear();
+        await net.Poll(3);
+        Shows(net, 3, "A=45 B=45 C=45", $"the others go on ({fault})");
+        Check(a.Asked.Contains("C/Read"), $"C is asked ({fault})");
+        Check(a.Account.Offline.All(s => s.StartsWith("B")) && a.Account.Offline.Length == (fault is "seen" or "claims" ? 0 : 1), $"A names B ({fault}): {string.Join(", ", a.Account.Offline)}");
+        Check(c.Account.Offline.All(s => s.StartsWith("B")), $"C does not blame A ({fault}): {string.Join(", ", c.Account.Offline)}");
+        if (fault != "copies") Shows(net, 1, "A=0 B=0 C=0", $"what is not valid is not applied ({fault})");
+        if (fault is not ("nodes" or "no revisions" or "names")) Shows(net, 2, "A=20 B=20 C=20", $"and the rest of B is ({fault})");
+        b.Lies = null;
+        await net.Poll(2);
+        Check(a.Account.Offline.Length == 0 && c.Account.Offline.Length == 0, $"it is over when B is right again ({fault})");
+        c.Play(1, 33);
+        await net.Poll(3);
+        Shows(net, 1, fault == "copies" ? net.Row(1) : "A=33 B=33 C=33", $"and nothing stays blocked ({fault})");
+    }
+}
+
+// A first merge with many titles, while somebody plays on that server.
+async Task Long()
+{
+    using var net = new Network(130, "A", "B");
+    var (a, b) = (net.Sites["A"], net.Sites["B"]);
+    for (var film = 2; film <= 130; film++) a.Play(film, -1);
+    var (written, seen) = (0, 0);
+    Task? playing = null;
+    b.Writing = () =>
+    {
+        written++;
+        Thread.Sleep(3);
+        // The notice of the player has to wait for the titles that are being written now, but not for all of them.
+        playing ??= Task.Run(() => { b.Play(1, 25); seen = written; });
+    };
+    await net.Link(a, b);
+    await net.Poll();
+    await playing!;
+    Check(seen is > 0 and <= 2 * SyncLibrary.WritesAtOnce, $"a player does not wait for the whole merge: {seen}");
+    Check(written == 129, $"each title is written once: {written}");
+    Check(b.Account.Applied.Count == 129 && b.Account.Conflicts.Count == 0 && b.Account.Pending.Length == 0, "nothing is left out");
+    await net.Poll();
+    Shows(net, 1, "A=25 B=25", "what was played meanwhile is shared");
+    Shows(net, 130, "A=seen B=seen", "as the last title is");
+
+    // Stopping Jellyfin in the middle keeps what was written, and the rest comes later.
+    using var again = new Network(130, "A", "B");
+    (a, b) = (again.Sites["A"], again.Sites["B"]);
+    await again.Link(a, b);
+    for (var film = 1; film <= 130; film++) a.Play(film, 30);
+    using var stop = new CancellationTokenSource();
+    written = 0;
+    b.Writing = () => { if (++written == 60) stop.Cancel(); };
+    var stopped = false;
+    try { await b.Engine.Refresh(b.User, stop.Token, manual: true); } catch (OperationCanceledException) { stopped = true; }
+    Check(stopped && written == 2 * SyncLibrary.WritesAtOnce, $"it stops between two parts: {written}");
+    b.Start();
+    Check(b.Account.Applied.Count == written, "what was written is known");
+    await again.Poll();
+    Check(written == 130 && Enumerable.Range(1, 130).All(film => again.Row(film) == "A=30 B=30"), $"and it goes on after starting again: {written}");
+}
+
+// The names of the other servers of A.
+async Task Hidden()
+{
+    foreach (var rules in new[] { new LinkRules(), new(Relay: false), new(Send: 0) })
+    {
+        using var net = new Network(2, "A", "B", "C");
+        var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+        await net.Link(a, b);
+        await net.Link(a, c, rules);
+        b.Online = false;
+        await net.Poll();
+        Check(a.Account.Offline.SequenceEqual(["B"]), "A says which server is off");
+        Check(c.Account.Offline.SequenceEqual(rules is { Relay: true, Send: not 0 } ? ["B"] : []), "C only knows it if A relays what B shares");
+    }
+}

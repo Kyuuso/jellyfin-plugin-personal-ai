@@ -378,8 +378,17 @@ internal static class CompatChecks
             var stock = new Stock(1, _ => null) { OnSignIn = closed.Cancel };
             using var hub = new CompatHub(store) { Http = new HttpClient(stock), Vault = new ProviderVault(new byte[32]) };
             var owner = Guid.NewGuid();
+            static string Shown(object ticket) => System.Text.Json.JsonSerializer.Serialize(ticket);
+            var first = Shown(await hub.Start(owner, "D", "Future", default));
+            check(Shown(await hub.Start(owner, "D", "Merge", default)) == first, "a second click shows the same code");
+            stock.Unknown = true;
+            var refused = false;
+            try { await hub.Poll(owner, "D", default); } catch (HttpRequestException) { refused = true; }
+            stock.Unknown = false;
+            check(refused && Shown(await hub.Start(owner, "D", "Future", default)) != first, "one that is not valid there any more is replaced");
             await hub.Start(owner, "D", "Merge", default);
             try { await hub.Poll(owner, "D", closed.Token); } catch (OperationCanceledException) { }
+            check(store.Read(owner, a => a.Jellyfin.Single().Mode) == "Merge", "with what was chosen the last time");
             check(store.Read(owner, a => a.Jellyfin.SingleOrDefault()?.User) == stock.User, "closing the page does not leave an unknown session open");
         }
         finally { root.Delete(true); }
@@ -415,6 +424,8 @@ internal static class CompatChecks
                 hub.Status(store.Read(owner, a => a))).Contains("\"Elsewhere\""), "it is not announced and the profile says why");
             hub.Yield(owner, new([], [], ["A"]));
             check(C().Elsewhere, "it keeps waiting while the other server does not answer");
+            hub.Yield(owner, new([], [], [], Partial: true));
+            check(C().Elsewhere, "also when nobody says which one it is");
             var resumed = hub.Yield(owner, new([], [], []));
             check(C() is { Elsewhere: false, Rejoined: true } && resumed.Offline.SequenceEqual(["D"]), "it resumes when the other one closes, and still has to read D");
             // A uses D and X is off. Only A matters, once it is known that A has it.
@@ -795,8 +806,9 @@ internal static class CompatChecks
         internal const long Hour = 36000000000;
         internal readonly Guid User = Guid.NewGuid();
         internal readonly HashSet<int> Played = [];
-        internal int Posts, PageDelay, WriteDelay, Pages, Closed;
+        internal int Posts, PageDelay, WriteDelay, Pages, Closed, Codes;
         internal Action? OnSignIn;
+        internal bool Unknown;
         private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -805,7 +817,8 @@ internal static class CompatChecks
             object? body = null;
             if (path == "/Users/Me") body = new { Id = User };
             else if (path == "/Sessions/Logout") Closed++;
-            else if (path == "/QuickConnect/Initiate") body = new { Code = "123456", Secret = "test-secret" };
+            else if (path == "/QuickConnect/Initiate") body = new { Code = (123456 + Codes++).ToString(), Secret = "test-secret" };
+            else if (path == "/QuickConnect/Connect" && Unknown) return new HttpResponseMessage(HttpStatusCode.NotFound);
             else if (path == "/QuickConnect/Connect") body = new { Authenticated = true };
             else if (path == "/Users/AuthenticateWithQuickConnect")
             {

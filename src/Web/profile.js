@@ -230,6 +230,7 @@
                 'Comprueba la conexión, la cuenta vinculada en Seerr y el estado de la petición.');
             if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
+                : response.status === 422 ? 'Esa es otra cuenta. Entra con la que ya está conectada o desconéctala antes.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
             if (!response.ok && section === 'Wrapped') throw Error('No se pudo completar la operación del Wrapped. Vuelve a intentarlo.');
             if (section === 'Letterboxd' && response.status === 429)
@@ -299,6 +300,7 @@
         }
         // A year appears when it has ended.
         function yearButtons(parent, years, user) {
+            if (!years) return line(parent, 'p', 'Su historial no se puede leer ahora. Vuelve a intentarlo más tarde.');
             const last = new Date().getFullYear() - 1;
             const old = years.filter(year => year < last).sort((a, b) => b - a);
             const view = (where, text, year) => {
@@ -467,6 +469,53 @@
                 Availability: availability.checked,
                 Services: (trakt.checked ? 1 : 0) | (ani.checked ? 2 : 0) | (mal.checked ? 4 : 0) });
         }
+        const signIn = (panel, control, errors, provider, name, enabled, post, verb) => {
+            if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
+                line(panel,'small','Entra en Jellyfin por HTTPS para autorizar tu cuenta.');
+                return;
+            }
+            if (provider === 4) {
+                const authorization = line(panel,'div','');
+                control(panel, verb + name,async () => {
+                    const ticket = await post('Start');
+                    const url = new URL(t(ticket,'Url'));
+                    if (url.origin !== 'https://myanimelist.net' || url.pathname !== '/v1/oauth2/authorize') throw Error('URL inválida');
+                    authorization.replaceChildren();
+                    const link = line(authorization,'a','Autorizar en MyAnimeList');
+                    link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+                    line(authorization,'p','Tras autorizar, copia la URL completa de la barra de direcciones, aunque localhost no responda. Es privada y caduca en 10 minutos.');
+                    const value = line(line(authorization,'label','URL de respuesta de MyAnimeList'),'input','');
+                    value.type = 'password'; value.autocomplete = 'off'; value.maxLength = 8192;
+                    control(authorization,'Validar MyAnimeList',async () => {
+                        const token = value.value.trim(); value.value = '';
+                        await post('Connect',{ Token: token }); await refreshSync();
+                    });
+                });
+            } else if (provider === 1) {
+                const authorization = line(panel, 'div', '');
+                control(panel, verb + name, async () => {
+                    const ticket = await post('Start');
+                    authorization.replaceChildren();
+                    const link = line(authorization,'a','Autorizar en Trakt');
+                    link.href = t(ticket,'Url'); link.target = '_blank'; link.rel = 'noopener noreferrer';
+                    line(authorization,'p','Código privado · ' + t(ticket,'UserCode'));
+                    control(authorization,'Comprobar autorización', async () => {
+                        if (t(await post('Poll'),'Connected')) await refreshSync();
+                        else errors.textContent = 'Autorización pendiente. Comprueba el código y espera unos segundos.';
+                    });
+                });
+            } else {
+                const link = line(panel,'a','Autorizar en AniList');
+                link.href = 'https://anilist.co/api/v2/oauth/authorize?client_id=' + encodeURIComponent(enabled) + '&response_type=token';
+                link.target = '_blank'; link.rel = 'noopener noreferrer';
+                const value = line(line(panel, 'label','Token privado de AniList'), 'input', '');
+                value.type = 'password'; value.autocomplete = 'off'; value.maxLength = 8192;
+                control(panel, verb + name, async () => {
+                    const token = value.value.trim(); value.value = '';
+                    await post('Connect', { Token: token }); await refreshSync();
+                });
+            }
+        };
         function renderServices(info, control, errors, folders) {
             const data = t(info, 'Services');
             if (!data) return;
@@ -506,6 +555,9 @@
                             errors.textContent = t(result,'Matched') + ' cambios para revisar · ' + t(result,'Skipped') + ' omitidos. Consulta Importaciones e historial.';
                             await refreshImports();
                         });
+                        const again = fold(panel, 'Volver a autorizar', 'sync-provider-again');
+                        line(again, 'small', 'Úsalo si el acceso ha caducado, con la misma cuenta. Se conservan los ajustes y lo que falta por enviar.');
+                        signIn(again, control, errors, provider, name, enabled, post, 'Volver a autorizar ');
                     } else line(panel, 'small', 'El administrador ha desactivado esta conexión.');
                     control(panel, 'Desconectar ' + name, async () => {
                         if (!confirm('¿Retirar el acceso a ' + name + ' en este servidor?')) return;
@@ -515,51 +567,7 @@
                     });
                     continue;
                 }
-                if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
-                    line(panel,'small','Entra en Jellyfin por HTTPS para autorizar tu cuenta.');
-                    continue;
-                }
-                if (provider === 4) {
-                    const authorization = line(panel,'div','');
-                    control(panel,'Conectar MyAnimeList',async () => {
-                        const ticket = await post('Start');
-                        const url = new URL(t(ticket,'Url'));
-                        if (url.origin !== 'https://myanimelist.net' || url.pathname !== '/v1/oauth2/authorize') throw Error('URL inválida');
-                        authorization.replaceChildren();
-                        const link = line(authorization,'a','Autorizar en MyAnimeList');
-                        link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
-                        line(authorization,'p','Tras autorizar, copia la URL completa de la barra de direcciones, aunque localhost no responda. Es privada y caduca en 10 minutos.');
-                        const value = line(line(authorization,'label','URL de respuesta de MyAnimeList'),'input','');
-                        value.type = 'password'; value.autocomplete = 'off'; value.maxLength = 8192;
-                        control(authorization,'Validar MyAnimeList',async () => {
-                            const token = value.value.trim(); value.value = '';
-                            await post('Connect',{ Token: token }); await refreshSync();
-                        });
-                    });
-                } else if (provider === 1) {
-                    const authorization = line(panel, 'div', '');
-                    control(panel, 'Conectar Trakt', async () => {
-                        const ticket = await post('Start');
-                        authorization.replaceChildren();
-                        const link = line(authorization,'a','Autorizar en Trakt');
-                        link.href = t(ticket,'Url'); link.target = '_blank'; link.rel = 'noopener noreferrer';
-                        line(authorization,'p','Código privado · ' + t(ticket,'UserCode'));
-                        control(authorization,'Comprobar autorización', async () => {
-                            if (t(await post('Poll'),'Connected')) await refreshSync();
-                            else errors.textContent = 'Autorización pendiente. Comprueba el código y espera unos segundos.';
-                        });
-                    });
-                } else {
-                    const link = line(panel,'a','Autorizar en AniList');
-                    link.href = 'https://anilist.co/api/v2/oauth/authorize?client_id=' + encodeURIComponent(enabled) + '&response_type=token';
-                    link.target = '_blank'; link.rel = 'noopener noreferrer';
-                    const value = line(line(panel, 'label','Token privado de AniList'), 'input', '');
-                    value.type = 'password'; value.autocomplete = 'off'; value.maxLength = 8192;
-                    control(panel, 'Conectar AniList', async () => {
-                        const token = value.value.trim(); value.value = '';
-                        await post('Connect', { Token: token }); await refreshSync();
-                    });
-                }
+                signIn(panel, control, errors, provider, name, enabled, post, 'Conectar ');
             }
         }
         function renderJellyfin(info, control, errors, folders) {
