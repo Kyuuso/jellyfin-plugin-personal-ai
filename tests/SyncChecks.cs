@@ -99,10 +99,16 @@ internal static class SyncChecks
         // C has been off since the second start, and that is still what it is told.
         Told(b);
         var late = Play(5);
+        account.Told.Add(b.Other);
         account.Begin(14);
+        check(account.Told.Count == 0, "what was compared before a start says nothing about the next one");
         check(account.Untold[c.Id] < account.Untold[b.Id] && !Knows(c, lost) && Knows(c, late), "a link that was off is told about all the starts");
         for (var run = 100; run < 300; run++) account.Begin(run);
         check(SyncClaim.Valid(new() { [account.Node] = account.Claim(c.Id)! }) && Knows(c, late), "after many of them it is still a message that the other side accepts");
+        // What B said when it was linked, about itself, about C and about somebody behind it.
+        var behind = Guid.NewGuid();
+        var floors = new SyncAccount { Links = [b with { Floors = new() { [b.Other] = 5, [c.Other] = 700, [behind] = 9 } }, c with { Floors = new() { [c.Other] = 7 } }] };
+        check(floors.Highest(b.Other) == 5 && floors.Highest(c.Other) == 7 && floors.Highest(behind) == 9, "only a direct neighbor says which counter it has");
         var claim = new SyncClaim(3, new() { [1] = 2 });
         check(SyncClaim.Valid(null) && SyncClaim.Valid(new() { [item[1]] = claim }) && !SyncClaim.Valid(new() { [item[1]] = claim with { Known = -1 } })
             && !SyncClaim.Valid(new() { [item[1]] = null! }) && !SyncClaim.Valid(new() { [item[1]] = claim with { Runs = null! } })
@@ -126,11 +132,16 @@ internal static class SyncChecks
             DateTimeOffset.UtcNow.AddHours(hours), []) with { Clock = new() { [other.Node] = 9, [account.Node] = counter } };
         var ahead = Back(300, third.Sequence + 4);
         var mine = account.Local[item[4]];
+        ProgressPoint Chosen(double hours) => ahead with { At = DateTimeOffset.UtcNow.AddHours(hours), Chosen = new(Guid.NewGuid(), other.Node, 3, DateTimeOffset.UtcNow.AddHours(-2)) };
         check(!account.Fork([Back(300, third.Sequence - 1)], asked) && !account.Fork([Back(100, third.Sequence + 4)], asked)
             && !account.Fork([Back(300, third.Sequence + 4, 1)], asked) && !account.Fork([ahead with { Origin = account.Node }], asked)
-            && !account.Fork([ahead with { Chosen = new(Guid.NewGuid(), other.Node, 3, DateTimeOffset.UtcNow.AddHours(-1)) }], asked)
+            && !account.Fork([Chosen(1)], asked)
             && !account.Fork([ahead], new(third.Sequence + 4, [])) && account.Local[item[4]] == mine,
             "one that does not include it, says the same, is later, was chosen there or knew nothing new changes nothing");
+        account.Told.Add(other.Node);
+        check(!account.Fork([ahead], asked), "nor does what an account plays after it has answered");
+        account.Told.Clear();
+        check((account with { Local = new(account.Local) }).Fork([Chosen(-1)], asked), "a choice from before that playback does not know it");
         check(account.Fork([ahead], asked) && !ahead.Dominates(account.Local[item[4]]) && !account.Local[item[4]].Dominates(ahead)
             && account.Local[item[4]] with { Clock = mine.Clock } == mine, "but the two become independent");
         var decided = ProgressPoint.Decide(other.Node, 10, ahead, [ahead, account.Local[item[4]]]) with { Chosen = null };
@@ -1648,6 +1659,25 @@ internal static class SyncChecks
         store.Progress(healthy, a => { a.Revision++; return true; });
         check(store.Reconcile(healthy, basis, current => current.Revision) == basis.Revision + 1,
             "playback during a slow poll does not discard the poll and is part of the comparison");
+        // Something is played during each part of a very long merge.
+        var parts = 0;
+        SyncAccount Part(SyncAccount current) => store.Update(healthy, a => { a.Applied[Guid.NewGuid()] = a.Local.Values.Concat(a.Applied.Values).FirstOrDefault()!; return a; }, current);
+        void Meanwhile() => store.Update(healthy, a => a.LastSync = DateTimeOffset.UtcNow);
+        store.Reconcile(healthy, basis, current =>
+        {
+            if (parts == 30) return 0;
+            var next = Part(current);
+            parts++;
+            Meanwhile();
+            return store.Update(healthy, a => 0, next);
+        });
+        check(parts == 30, "titles that were written are progress");
+        parts = 0;
+        var gaveUp = false;
+        try { store.Reconcile(healthy, basis, current => { parts++; Meanwhile(); return store.Update(healthy, a => 0, current); }); }
+        catch (InvalidOperationException) { gaveUp = true; }
+        check(gaveUp && parts == 11, "without any, it leaves it for the next poll");
+        store.Update(healthy, a => { a.Applied.Clear(); return true; });
         store.Update(healthy, a => { a.Revision--; return ++a.PolicyRevision; });
         try { store.Reconcile(healthy, basis, current => ++commits); }
         catch (InvalidOperationException) { }

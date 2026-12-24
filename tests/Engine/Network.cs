@@ -77,6 +77,9 @@ internal sealed class Site
 
     internal readonly string Name;
     internal readonly User User = new("test", "a", "b");
+    // The films of a second library.
+    internal readonly HashSet<Guid> Kids = [];
+    internal static readonly Guid KidsLibrary = Guid.NewGuid(), MainLibrary = Guid.NewGuid();
     internal readonly Film[] Films;
     internal SyncStore Store = null!;
     internal SyncEngine Engine = null!;
@@ -133,6 +136,8 @@ internal sealed class Site
             ("SaveUserData", a => { if (a[3] is UserDataSaveReason.Import) Writing?.Invoke(); Save(((BaseItem)a[1]!).Id, (UserItemData)a[2]!, (UserDataSaveReason)a[3]!); return null; }));
         var library = Double.Of<ILibraryManager>(("GetItemById", a => Films.FirstOrDefault(f => f.Id == (Guid)a[0]!)),
             ("GetUserRootFolder", _ => new Library(this)),
+            ("GetCollectionFolders", a => new List<Folder> { new() { Id = Kids.Contains(((BaseItem)a[0]!).Id) ? KidsLibrary : MainLibrary } }),
+            ("GetItemList", a => Films.Where(f => !Gone.Contains(f.Id) && ((InternalItemsQuery)a[0]!).ItemIds.Contains(f.Id)).ToArray<BaseItem>()),
             ("ConfigureUserAccess", a => { ((InternalItemsQuery)a[0]!).TopParentIds = [Guid.NewGuid()]; return null; }));
         var catalog = new SyncLibrary(Double.Of<IUserManager>(("GetUserById", _ => User)), library, data, Double.Of<ISessionManager>(), _database, Store);
         var services = new HttpClient(new Wire(async request =>
@@ -217,6 +222,18 @@ internal sealed class Site
         if (!hide) _database.Delete(Films[film - 1].Id);
     }
 
+    // Its file comes back with another name, in the main library and without its state.
+    internal void Again(int film)
+    {
+        var old = Films[film - 1];
+        var next = new Film { Id = Guid.NewGuid(), Name = old.Name, RunTimeTicks = Length, Path = $"/media/again/{film}.mkv" };
+        next.ProviderIds["Tmdb"] = old.ProviderIds["Tmdb"];
+        Films[film - 1] = next;
+        _database.Add([next]);
+    }
+    // Another service gives this film the number that the other one has in Tmdb.
+    internal void SameNumber(int film, int other) => _database.Identify(Films[film - 1].Id, "Tvdb", Films[other - 1].ProviderIds["Tmdb"]);
+
     internal bool Asks(int film) => Store.Read(User.Id, a => a.Conflicts.Any(c => c.Item == Films[film - 1].Id));
     internal string Show(int film)
     {
@@ -230,11 +247,11 @@ internal sealed class Site
         if (!await Engine.Resolve(User, conflict.Item, conflict.Choices().Single(option).Id, conflict.Version, default)) throw new InvalidOperationException("Not resolved");
     }
 
-    internal void Connect(bool linked)
+    internal void Connect(bool linked, params Guid[] exclude)
     {
         Store.Update(User.Id, a =>
         {
-            a.Providers.Add(new() { Provider = 1, Name = "Test", Account = "test", Mask = 15, IncludeLinked = linked, Minutes = 1, Starts = new() { [a.Node] = a.Revision },
+            a.Providers.Add(new() { Provider = 1, Name = "Test", Account = "test", Mask = 15, IncludeLinked = linked, Minutes = 1, Exclude = exclude, Starts = new() { [a.Node] = a.Revision },
                 Encrypted = _vault.Lock(User.Id, 1, new("test-access-token", "test-refresh-token", DateTimeOffset.UtcNow.AddDays(60), DateTimeOffset.UtcNow)) });
             return true;
         });
@@ -271,22 +288,30 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
     internal Database(string path, IEnumerable<BaseItem> titles)
     {
         _connection = "Data Source=" + path;
+        using (var db = CreateDbContext()) db.Database.EnsureCreated();
+        Add(titles);
+    }
+
+    internal void Add(IEnumerable<BaseItem> titles)
+    {
         using (var db = CreateDbContext())
         {
-            db.Database.EnsureCreated();
             db.Set<BaseItemEntity>().AddRange(titles.Select(t => new BaseItemEntity { Id = t.Id, Type = "Movie" }));
             db.SaveChanges();
         }
+        foreach (var title in titles) Identify(title.Id, "Tmdb", title.ProviderIds["Tmdb"]);
+    }
+
+    internal void Identify(Guid title, string provider, string value)
+    {
         using var open = new SqliteConnection(_connection);
         open.Open();
-        foreach (var title in titles)
-        {
-            using var insert = open.CreateCommand();
-            insert.CommandText = "PRAGMA foreign_keys=OFF; INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ($item,'Tmdb',$value)";
-            insert.Parameters.AddWithValue("$item", title.Id.ToString().ToUpperInvariant());
-            insert.Parameters.AddWithValue("$value", title.ProviderIds["Tmdb"]);
-            insert.ExecuteNonQuery();
-        }
+        using var insert = open.CreateCommand();
+        insert.CommandText = "PRAGMA foreign_keys=OFF; INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ($item,$provider,$value)";
+        insert.Parameters.AddWithValue("$item", title.ToString().ToUpperInvariant());
+        insert.Parameters.AddWithValue("$provider", provider);
+        insert.Parameters.AddWithValue("$value", value);
+        insert.ExecuteNonQuery();
     }
 
     internal void Delete(Guid title)

@@ -442,12 +442,13 @@ internal static class ProviderChecks
         // The renewal fails while the token still works.
         var held = token with { Expires = now.AddDays(3), Issued = now.AddDays(-4) };
         hub.Configure(owner, 1, session, 1, false, 15, []);
-        foreach (var refused in new[] { false, true })
+        foreach (var (refused, denied) in new[] { (false, false), (true, false), (true, true) })
         {
-            if (refused) fake.BadRequest = """{"error":"invalid_grant"}""";
+            if (denied) fake.Fail = new HttpRequestException(null, null, HttpStatusCode.Unauthorized);
+            else if (refused) fake.BadRequest = """{"error":"invalid_grant"}""";
             else fake.Fail = new HttpRequestException(null, null, HttpStatusCode.BadGateway);
             var (count, writes) = (fake.Renewals, fake.Writes);
-            var film = ProgressPoint.New(node, store.Read(owner, a => a.Revision) + (refused ? 2 : 1), new("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, ""), 0, true, DateTimeOffset.UtcNow, []);
+            var film = ProgressPoint.New(node, store.Read(owner, a => a.Revision) + (denied ? 3 : refused ? 2 : 1), new("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, ""), 0, true, DateTimeOffset.UtcNow, []);
             store.Update(owner, a => { var p = a.Providers.Single(); p.Encrypted = vault.Lock(owner, 1, held); p.RetryAfter = p.Next = p.RenewAfter = default; return true; });
             for (var i = 0; i < 2; i++) await hub.Dispatch(owner, new([node], [film], []), store.Read(owner, a => a.PolicyRevision), true, (_, f) => f, ct);
             check(fake.Writes == writes + 1 && store.Read(owner, a => a.Providers.Single().Deliveries[film.Id].State) == "Confirmed", "it is still used to send");

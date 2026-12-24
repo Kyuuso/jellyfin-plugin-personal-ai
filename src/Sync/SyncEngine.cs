@@ -144,8 +144,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         });
     }
 
-    private SyncFrame Out(User user, LinkRules rules, Guid node, SyncFrame frame, int wanted = 15, int services = 0, bool clears = false, Guid? to = null) =>
-        catalog.Restrict(user, rules, rules.Outbound(frame, node, wanted, services, clears, to));
+    private SyncFrame Out(User user, LinkRules rules, Guid node, SyncFrame frame, int wanted = 15, int services = 0, bool clears = false, Guid? to = null,
+        Func<ProgressPoint, bool>? chosen = null) => catalog.Restrict(user, rules, rules.Outbound(frame, node, wanted, services, clears, to, chosen));
 
     private SyncFrame In(User user, LinkRules rules, SyncFrame frame) =>
         catalog.Restrict(user, rules, rules.Inbound(frame));
@@ -214,6 +214,10 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 foreach (var (node, claim) in answer.Claims ?? [])
                     if (node == link.Other || (node != account.Node && account.Links.All(l => l.Other != node))) claims.TryAdd(node, claim);
         }
+        // After restoring a backup, continue from the counter the others know. They would ignore lower ones. Before anything
+        // else, so that what is played meanwhile already has a higher one.
+        if (counters.Remove(account.Node, out var own) && own > account.Revision)
+            store.UpdateExisting(user.Id, a => a.Node == account.Node && a.CatchUp(own));
         // One of the accounts that ask, or that have answered, may have lost what this one still has.
         var again = account.Lost(claims) && store.UpdateExisting(user.Id, a => a.Reclaim(claims));
         // The counters of the direct neighbors come from themselves. One that does not answer has at least the one known here.
@@ -221,22 +225,30 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         last[account.Node] = account.Revision;
         foreach (var link in account.Links) last[link.Other] = account.Highest(link.Other);
         foreach (var (link, remote, _) in answers) last[link.Other] = Math.Max(last[link.Other], remote.Revisions?.GetValueOrDefault(link.Other) ?? 0);
+        var heard = new HashSet<Guid>();
         foreach (var (link, remote, told) in answers)
         {
             var (trusted, rejected) = remote.Trusted(account, link.Other, last);
             var shared = In(user, link.Policy, trusted.Filter(link));
             frames.Add(shared);
             if (rejected) frames.Add(new([], [], [SyncFrame.Rejected(link.Peer)]));
-            if (told != null) again |= store.UpdateExisting(user.Id, a => a.Fork(shared.Points, told));
+            if (told == null) continue;
+            again |= store.UpdateExisting(user.Id, a => a.Fork(shared.Points, told));
+            heard.UnionWith(trusted.Nodes);
         }
         if (again) frames[0] = catalog.Export(user, store.Read(user.Id, a => a), metadataOnly);
         if (!store.Read(user.Id, a => a.PolicyRevision == account.PolicyRevision && a.Node == account.Node))
             throw new InvalidOperationException("Rules changed");
-        // After restoring a backup, continue from the counter the others know. They would ignore lower ones.
-        if (counters.Remove(account.Node, out var own) && own > account.Revision) store.UpdateExisting(user.Id, a => a.CatchUp(own));
-        // The links that did not answer, or not for everyone behind them, are told the next time.
-        var informed = answers.Where(a => a.Told != null && a.Frame.Complete).Select(a => a.Link.Id).ToHashSet();
-        if (informed.Count > 0) store.UpdateExisting(user.Id, a => { foreach (var id in informed) a.Untold.Remove(id); return true; });
+        // The links that did not answer, or not for everyone behind them, are told the next time. So are all of them when
+        // only the counters were asked for, since there was no event to compare.
+        if (!metadataOnly && heard.Count > 0)
+            store.UpdateExisting(user.Id, a =>
+            {
+                foreach (var (link, _, _) in answers.Where(x => x.Told != null && x.Frame.Complete)) a.Untold.Remove(link.Id);
+                if (a.Untold.Count == 0) a.Told.Clear();
+                else a.Told.UnionWith(heard);
+                return true;
+            });
         foreach (var c in account.Jellyfin)
             if (counters.Remove(c.Node, out var known) && known > c.Revision)
                 store.UpdateExisting(user.Id, a => a.Jellyfin.FirstOrDefault(s => s.Node == c.Node) is { } session
@@ -340,7 +352,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         foreach (var draft in pending) await Recover(user, draft, ct);
         catalog.FollowFiles(user);
         // After some time without reading a plain Jellyfin, another server may have been using it. Know that before reading it.
-        if (store.Read(user.Id, a => a.Links.Count > 0 && a.Jellyfin.Any(c => c.LastSync < DateTimeOffset.UtcNow.AddMinutes(-15))))
+        if (store.Read(user.Id, a => a.Links.Count > 0 && a.Jellyfin.Any(c => c.LastSync < DateTimeOffset.UtcNow.AddMinutes(-15)
+            && CompatHub.Due(c, manual))))
             compat.Yield(user.Id, await Gather(user, [], false, ct));
         return store.Read(user.Id, a => a.Jellyfin.Count > 0)
             ? await compat.Refresh(user.Id, manual, () => Inspect(user, ct, manual), (r, f) => catalog.Restrict(user, r, f), ct)
@@ -664,12 +677,13 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (action != "Read") return new(Error: "Invalid");
         var visited = new HashSet<Guid>();
         var counters = new Dictionary<Guid, long>();
-        var claims = wire.Claims ?? [];
+        // As in its answers, it says nothing about the other direct neighbors.
+        var claims = (wire.Claims ?? []).Where(c => c.Key == edge.Other || store.Read(target.Value, a => a.Links.All(l => l.Other != c.Key))).ToDictionary();
         var snapshot = await Gather(local, path, wire.MetadataOnly, ct, wire.BudgetMs, visited, counters, wire.Sessions, claims);
         var source = store.Read(target.Value, a => a);
         if (source.Claim(edge.Id) is { } claim) claims[source.Node] = claim;
         if (source.Links.FirstOrDefault(Matches) is not { } active) return new(Error: "Removed");
-        var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears, active.Other),
+        var result = ProviderFlow.Mark(source, Out(local, active.Policy, source.Node, snapshot.Filter(active), wire.Wanted, wire.Services, wire.Clears, active.Other, source.Chosen()),
             (r, f) => catalog.Restrict(local, r, f), providers.Ready);
         if (result.Points.Length > SyncFrame.Limit) return new(Error: "TooLarge");
         var digest = wire.MetadataOnly ? null : FrameCache.Digest(result);

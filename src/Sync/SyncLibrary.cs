@@ -208,24 +208,43 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // Nobody knows any more in which library a deleted title was.
         var account = store.Read(user.Id, a => a);
         var offered = frame.Points.Select(p => p.Id).ToHashSet();
-        var deleted = Deleted(account, account.Local.Where(l => offered.Contains(l.Value.Id)).Select(l => l.Key)).Select(p => p.Id).ToHashSet();
-        if (deleted.Count > 0) frame = frame with { Points = frame.Points.Where(p => !deleted.Contains(p.Id)).ToArray() };
+        // The services have the chosen event instead of the decision.
+        var deleted = Deleted(account, account.Local.Where(l => offered.Contains(l.Value.Id) || offered.Contains(l.Value.Delivery.Id)).Select(l => l.Key))
+            .SelectMany(p => new[] { p.Id, p.Delivery.Id }).ToHashSet();
+        if (deleted.Count > 0) frame = frame.Only(p => !deleted.Contains(p.Id));
         var ids = Known(frame.Points.Select(p => p.Media).ToArray());
-        if (ids.Length == 0) return frame;
         // What is played in any version of a title is recorded under the main one, which may be in another library.
-        using (var db = database.CreateDbContext())
+        if (ids.Length > 0) using (var db = database.CreateDbContext())
             ids = ids.Union(db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(ids.Select(i => (Guid?)i).ToArray(), e => e.PrimaryVersionId)
                 .Select(e => e.Id).ToArray()).ToArray();
         // Without the user's own filter, since an excluded library stays excluded when its owner stops seeing it.
-        var blocked = library.GetItemList(new InternalItemsQuery
+        var items = ids.Length == 0 ? [] : library.GetItemList(new InternalItemsQuery
             {
                 ItemIds = ids, IsVirtualItem = false, EnableTotalRecordCount = false, IncludeOwnedItems = true,
                 IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode]
-            })
-            .Where(item => Excluded(item, excluded))
+            });
+        var blocked = items.Where(item => Excluded(item, excluded))
             .SelectMany(item => item is Video { PrimaryVersionId: { } main } ? new[] { item, library.GetItemById(main) } : [item])
             .OfType<BaseItem>().Select(Identify).OfType<MediaKey>().SelectMany(k => k.Keys()).ToHashSet();
-        return frame with { Points = frame.Points.Where(p => !p.Media.Keys().Any(blocked.Contains)).ToArray() };
+        // The same goes for what others did with a title that was here, unless it is here again with another file.
+        var offers = frame.Points.SelectMany(p => p.Media.Keys()).ToHashSet();
+        var here = Index(items.Select(Identify).OfType<MediaKey>());
+        var absent = account.Local.Where(l => !account.Renamed.Contains(l.Value.Id)).Concat(account.Applied)
+            .Where(r => r.Value.Media.Keys().Any(offers.Contains) && !Has(here, r.Value.Media)).ToArray();
+        var stored = Stored(absent.Select(r => r.Key).ToArray());
+        var gone = Index(absent.Where(r => !stored.Contains(r.Key)).Select(r => r.Value.Media));
+        return frame.Only(p => !p.Media.Keys().Any(blocked.Contains) && !Has(gone, p.Media));
+    }
+
+    private static ILookup<string, MediaKey> Index(IEnumerable<MediaKey> titles) => titles.SelectMany(t => t.Keys().Select(k => (k, t))).ToLookup(e => e.k, e => e.t);
+    private static bool Has(ILookup<string, MediaKey> titles, MediaKey title) => title.Keys().SelectMany(k => titles[k]).Any(title.SameTitle);
+
+    // One that is hidden from the user, or in a library that is not available now, is still in the database.
+    private HashSet<Guid> Stored(Guid[] items)
+    {
+        if (items.Length == 0) return [];
+        using var db = database.CreateDbContext();
+        return db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(items, e => e.Id).Select(e => e.Id).ToHashSet();
     }
 
     // Call it again once the connection is saved. Until then playback goes on and nothing is recorded.
@@ -265,23 +284,24 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var revisions = new Dictionary<Guid, long> { [account.Node] = account.Revision };
         if (metadataOnly || account.Local.Count == 0) return new([account.Node], [], [], revisions);
         var visible = Catalog(user).Visible(account.Local.Keys.ToArray());
-        var points = account.Local.Where(pair => !account.Imported.ContainsKey(pair.Key) && visible.TryGetValue(pair.Key, out var item)
-            && Describe(item) is { } key && key.Compatible(pair.Value.Media)).Select(pair => pair.Value)
+        var titles = visible.ToDictionary(v => v.Key, v => Describe(v.Value));
+        var renamed = account.Local.Where(l => titles.TryGetValue(l.Key, out var key) ? key?.SameTitle(l.Value.Media) == false : account.Renamed.Contains(l.Value.Id))
+            .Select(l => l.Value.Id).ToHashSet();
+        if (!renamed.SetEquals(account.Renamed)) store.UpdateExisting(user.Id, a => { a.Renamed = renamed; return true; });
+        var points = account.Local.Where(pair => !account.Imported.ContainsKey(pair.Key) && titles.TryGetValue(pair.Key, out var key)
+            && key != null && key.Compatible(pair.Value.Media)).Select(pair => pair.Value)
             .Concat(Deleted(account, account.Local.Keys.Where(id => !visible.ContainsKey(id)))).ToArray();
         return new([account.Node], points, [], revisions);
     }
 
     // What the user played here is still true after deleting the file, which many do as soon as they have seen it. The other
-    // servers may not have asked yet. When its title came back with another ID, only the last event counts.
+    // servers may not have asked yet. When its title came back with another ID, only the last event counts. One that was
+    // identified as another title before is not about this one.
     private ProgressPoint[] Deleted(SyncAccount account, IEnumerable<Guid> items)
     {
         var missing = items.Where(id => !account.Imported.ContainsKey(id)).ToArray();
-        if (missing.Length == 0) return [];
-        HashSet<Guid> present;
-        // One that is hidden from the user, or in a library that is not available now, is still in the database.
-        using (var db = database.CreateDbContext())
-            present = db.Set<BaseItemEntity>().AsNoTracking().WhereOneOrMany(missing, e => e.Id).Select(e => e.Id).ToHashSet();
-        var deleted = missing.Where(id => !present.Contains(id)).Select(id => account.Local[id]).ToArray();
+        var present = Stored(missing);
+        var deleted = missing.Where(id => !present.Contains(id)).Select(id => account.Local[id]).Where(p => !account.Renamed.Contains(p.Id)).ToArray();
         if (deleted.Length == 0) return [];
         var index = account.Local.Values.SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
         return deleted.Where(p => !p.Media.Keys().SelectMany(k => index[k]).Any(q => q.Sequence > p.Sequence && q.Media.SameTitle(p.Media))).ToArray();

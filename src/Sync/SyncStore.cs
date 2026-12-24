@@ -182,15 +182,16 @@ internal sealed class SyncStore
     // A concurrent poll or new local playback can replace the snapshot without invalidating the gathered
     // frame, since apply compares it with the current clocks.
     // Only the guard of each commit can request another scan, before the titles of that commit are written. A long merge
-    // has many commits, and something can be played during any of them.
+    // has many commits, and something can be played during any of them. Titles that were written are progress, not an attempt.
     internal T Reconcile<T>(Guid owner, SyncAccount source, Func<SyncAccount, T> apply)
     {
-        for (var attempt = 0; ; attempt++)
+        for (var (attempt, written) = (0, -1); ; attempt++)
         {
             if (!_accounts.TryGetValue(owner, out var current) || current.Node != source.Node ||
                 current.PolicyRevision != source.PolicyRevision ||
                 !current.Links.Select(l => l.Id).SequenceEqual(source.Links.Select(l => l.Id)))
                 throw new InvalidOperationException("Changed");
+            if (current.Applied.Count > written) (attempt, written) = (0, current.Applied.Count);
             try { return apply(current); }
             catch (StaleSnapshot) when (attempt < 10) { }
         }

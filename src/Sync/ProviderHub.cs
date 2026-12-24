@@ -202,11 +202,11 @@ internal sealed class ProviderHub : IDisposable
             next = p.Provider == 4 ? await _api.MalToken(null, null, token.Refresh, CancellationToken.None)
                 : await _api.Refresh(token, CancellationToken.None);
         }
-        // OAuth answers 400 when the refresh token is no longer valid.
+        // OAuth answers 400 when the refresh token is no longer valid, and some services 401.
         catch (Exception ex) when (early)
         {
             // This one still works. The profile asks for another authorization if it cannot be renewed any more.
-            var refused = ex is HttpRequestException { StatusCode: HttpStatusCode.BadRequest };
+            var refused = ex is HttpRequestException { StatusCode: HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized };
             _store.UpdateExisting(owner, a =>
             {
                 if (a.Providers.SingleOrDefault(c => c.Authorization == p.Authorization) is not { } current) return false;

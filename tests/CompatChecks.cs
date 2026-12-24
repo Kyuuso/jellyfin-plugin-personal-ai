@@ -443,6 +443,15 @@ internal static class CompatChecks
             hub.Yield(waits, new([Id(70)], [], ["X"]));
             check(W() is { Elsewhere: false, Rejoined: true, Holder: null }, "but not for the ones that have nothing to do with it");
             check(hub.Announced(store.Read(waits, a => a)).Count == 1 && hub.Announced(new() { Jellyfin = [Session(5)] }).Count == 1, "a session that works is announced");
+            // It was closed on D here, and a server with a higher ID uses the same account.
+            var closed = Guid.NewGuid();
+            store.Update(closed, a => { a.Jellyfin.Add(Session(5)); return true; });
+            hub.Yield(closed, From(9));
+            check(!store.Read(closed, a => a.Jellyfin.Single().Elsewhere), "the one with the lowest ID keeps it");
+            store.Update(closed, a => { a.Jellyfin.Single().Error = "Authorization"; return true; });
+            hub.Yield(closed, From(9));
+            check(store.Read(closed, a => a.Jellyfin.Single().Elsewhere) && store.Read(closed, a => hub.Export(a, false, (_, f) => f)).Offline.Length == 0,
+                "unless it cannot use it any more, and then nobody is told that D does not answer");
             var gone = Session(5);
             gone.Url = "https://old.test";
             check(hub.Announced(new() { Jellyfin = [gone] }).Count == 0, "one whose server was removed from the configuration is not");

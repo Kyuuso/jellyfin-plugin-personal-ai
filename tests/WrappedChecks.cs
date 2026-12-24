@@ -242,7 +242,12 @@ internal static class WrappedChecks
         check(store.Read(user, 2027).Length == 0, "wrapped: it cannot be written yet");
         tracker.Sweep();
         tracker.Sweep();
-        check(store.Read(user, 2027) is [{ Seconds: 100 }] && store.Read(friend, 2027).Length == 1, "wrapped: it is written, once, as soon as it can be");
+        var written = Path.Combine(folder, user.ToString("N"), "2027.jsonl");
+        check(store.Read(user, 2027) is [{ Seconds: 100 }] && store.Read(friend, 2027).Length == 1 && File.ReadAllLines(written).Length == 1,
+            "wrapped: it is written, once, as soon as it can be");
+        // A write can fail after the line is already in the file, and then it is there twice.
+        File.AppendAllLines(written, File.ReadAllLines(written));
+        check(store.Read(user, 2027).Length == 1, "wrapped: and it counts once");
 
         // The user erased everything before it could be written.
         Directory.CreateDirectory(Path.Combine(folder, user.ToString("N"), "2028.jsonl"));
@@ -257,6 +262,17 @@ internal static class WrappedChecks
         store.Enable(user, true, clock.Now.UtcDateTime);
         tracker.Sweep();
         check(store.Years(user).Length == 0, "wrapped: what was erased meanwhile is not written");
+
+        // The user was deleted before it could be written.
+        Directory.CreateDirectory(Path.Combine(folder, user.ToString("N"), "2028.jsonl"));
+        p = New();
+        p.Start();
+        at = p.Watch(0, 100);
+        try { p.Stop(at); } catch (AggregateException) { }
+        Directory.Delete(Path.Combine(folder, user.ToString("N"), "2028.jsonl"));
+        tracker.Drop(user);
+        tracker.Sweep();
+        check(store.Years(user).Length == 0, "wrapped: nor what belongs to a deleted user");
     }
 
     private static PlayRow Row(string id, DateTime start) =>

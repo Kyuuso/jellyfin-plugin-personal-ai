@@ -111,7 +111,9 @@ internal static class ImportChecks
         films.Remove(plain[3]);
         check(Shown(id) == "3 kept 1 hidden 0", $"a finished batch can be seen after deleting a title: {Shown(id)}");
         check(Status(Open().Undo(id)) == 204 && Ratings() == "- - - 9", $"and the rest is undone: {Ratings()}");
-        check(Shown(id) == "3 kept 0 hidden 0" && Status(Open().Undo(id)) == 409, "once, and what was undone stays in the history");
+        JsonElement Listed(Guid batch) => Body(Open().ListImports()).EnumerateArray().Single(b => b.GetProperty("Id").GetGuid() == batch);
+        check(Shown(id) == "3 kept 0 hidden 0" && Listed(id).GetProperty("Matched").GetInt32() == 3 && Status(Open().Undo(id)) == 409,
+            "once, and what was undone stays in the history");
         films.Remove(plain[2]);
         check(Shown(id) == "2 kept 0 hidden 0", "also after deleting another one");
         films.AddRange([plain[2], plain[3]]);
@@ -141,14 +143,17 @@ internal static class ImportChecks
         check(Found(Propose(By(main, rating: 8), By(other, rating: 6))) == "Matched Matched", "each version has its own rating");
 
         // Jellyfin shows it as played because of the other version.
-        states[other.Id] = new() { Key = "o", Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+        states[other.Id] = new() { Key = "o", Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) };
+        sync.Update(user.Id, a => true);
         id = Propose(By(main, false)).GetProperty("Id").GetGuid();
         var row = Body(Open().Preview(id)).GetProperty("Rows")[0];
         check(row.GetProperty("Before").GetProperty("Played").GetBoolean() && !row.GetProperty("After").GetProperty("Played").GetBoolean()
-            && Body(Open().ListImports()).EnumerateArray().Single(b => b.GetProperty("Id").GetGuid() == id).GetProperty("Changes").GetInt32() == 1,
+            && Listed(id).GetProperty("Changes").GetInt32() == 1,
             "the change of a title that was only played in another version is shown");
+        // Watched again before the user confirms.
+        states[other.Id].LastPlayedDate = DateTime.UtcNow;
         check(Status(Open().Confirm(id)) == 204 && Marks(main, other) == "new new", "and done");
-        check(Status(Open().Undo(id)) == 204 && Marks(main, other) == "new seen", "and undone");
+        check(Status(Open().Undo(id)) == 204 && Marks(main, other) == "new seen" && sync.Read(user.Id, a => a.Imported[main.Id]) == -1, "and undone, which is no activity");
 
         // An agent can never confirm.
         id = Propose(By(plain[1], rating: 2)).GetProperty("Id").GetGuid();

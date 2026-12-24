@@ -280,6 +280,8 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
     }
 
     private static bool Open(CompatAccount c) => (c.Rules.Send | c.Rules.Receive) != 0;
+    // Whether the next poll reads it.
+    internal static bool Due(CompatAccount c, bool manual) => Open(c) && !c.Elsewhere && (manual || c.Next <= DateTimeOffset.UtcNow);
     // The ID of a user is random, so only a server connected to the same account recognizes it.
     private static string Identity(CompatAccount c) =>
         Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"personal-sync/plain/{c.User:N}")));
@@ -291,11 +293,11 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
 
     // Two linked servers cannot use the same account of a plain Jellyfin. Each one would take what the other wrote there
     // for new activity of that Jellyfin, and the user would be asked to choose between two points of the same playback.
-    // The connection that was open stays. If both were, the one with the lowest ID.
+    // The connection that was open stays. If both were, the one with the lowest ID, unless it was closed there.
     internal SyncFrame Yield(Guid owner, SyncFrame frame, Guid? opening = null)
     {
         Guid[] Others(SyncAccount a, CompatAccount c) => [.. (frame.Plain ?? []).Where(p => p.Value == Identity(c) && a.Jellyfin.All(o => o.Node != p.Key)
-            && (c.Elsewhere || c.Node == opening || (Open(c) && p.Key.CompareTo(c.Node) < 0))).Select(p => p.Key).Order()];
+            && (c.Elsewhere || c.Node == opening || (Open(c) && (c.Error == "Authorization" || p.Key.CompareTo(c.Node) < 0)))).Select(p => p.Key).Order()];
         bool? Taken(SyncAccount a, CompatAccount c) => Others(a, c).Length > 0 ? true
             // The other connection may be on a server that does not answer now. Any other server that is off does not matter.
             : frame.Complete || (c.Holder is { } holder && frame.Nodes.Contains(holder)) ? false : null;
@@ -384,7 +386,7 @@ internal sealed class CompatHub(SyncStore store) : IDisposable
             var (links, started) = store.Read(owner, a => (a.Jellyfin.ToArray(), a.PolicyRevision));
             foreach (var c in links)
             {
-                if (!Open(c) || c.Elsewhere || (!manual && c.Next > DateTimeOffset.UtcNow)) continue;
+                if (!Due(c, manual)) continue;
                 try
                 {
                     var items = await ReadCatalog(owner, c, ct);

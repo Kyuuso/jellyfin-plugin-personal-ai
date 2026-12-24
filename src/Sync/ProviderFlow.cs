@@ -169,7 +169,10 @@ internal static class ProviderFlow
         frame = account.Settle(frame);
         if (frame.Points.Length == 0) return [];
         var blocked = account.Conflicts.SelectMany(c => c.Options).SelectMany(p => p.Media.Keys()).ToHashSet();
-        var index = frame.Points.Concat(account.Local.Values).Concat(account.Applied.Values)
+        // When a title came back with another ID, only the last event of this account counts.
+        var own = account.Local.Values.SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
+        var last = account.Local.Values.Where(p => !p.Media.Keys().SelectMany(k => own[k]).Any(q => q.Sequence > p.Sequence && q.Media.SameTitle(p.Media)));
+        var index = frame.Points.Concat(last).Concat(account.Applied.Values)
             .DistinctBy(p => p.Id).SelectMany(p => p.Media.Keys().Select(k => (k, p))).ToLookup(e => e.k, e => e.p);
         var visible = frame.Points.Select(p => p.Id).ToHashSet();
         var seen = new HashSet<Guid>();

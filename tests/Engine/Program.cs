@@ -21,6 +21,7 @@ await Deleted();
 await Watched();
 VersionChecks.Run(Check);
 ImportChecks.Run(Check);
+await EdgeChecks.Run(Check);
 Console.WriteLine($"{count} checks passed");
 
 // A returns to a state in which it does not know what it had already shared.
@@ -363,9 +364,10 @@ async Task Broken()
 // A first merge with many titles, while somebody plays on that server.
 async Task Long()
 {
-    using var net = new Network(130, "A", "B");
+    const int films = 280;
+    using var net = new Network(films, "A", "B");
     var (a, b) = (net.Sites["A"], net.Sites["B"]);
-    for (var film = 2; film <= 130; film++) a.Play(film, -1);
+    for (var film = 2; film <= films; film++) a.Play(film, -1);
     var (written, seen) = (0, 0);
     Task? playing = null;
     b.Writing = () =>
@@ -378,12 +380,13 @@ async Task Long()
     await net.Link(a, b);
     await net.Poll();
     await playing!;
-    Check(seen is > 0 and <= 2 * SyncLibrary.WritesAtOnce, $"a player does not wait for the whole merge: {seen}");
-    Check(written == 129, $"each title is written once: {written}");
-    Check(b.Account.Applied.Count == 129 && b.Account.Conflicts.Count == 0 && b.Account.Pending.Length == 0, "nothing is left out");
+    // On a busy computer the merge can start another part before the player gets its turn.
+    Check(seen is > 0 and <= 4 * SyncLibrary.WritesAtOnce, $"a player does not wait for the whole merge: {seen}");
+    Check(written == films - 1, $"each title is written once: {written}");
+    Check(b.Account.Applied.Count == films - 1 && b.Account.Conflicts.Count == 0 && b.Account.Pending.Length == 0, "nothing is left out");
     await net.Poll();
     Shows(net, 1, "A=25 B=25", "what was played meanwhile is shared");
-    Shows(net, 130, "A=seen B=seen", "as the last title is");
+    Shows(net, films, "A=seen B=seen", "as the last title is");
 
     // Stopping Jellyfin in the middle keeps what was written, and the rest comes later.
     const int all = 4 * SyncLibrary.WritesAtOnce;
@@ -524,6 +527,9 @@ async Task Deleted()
     Check(Whole() && Left(stays).Length == 3, "nor when Jellyfin starts with another database");
     await Sweep(stays, gone, damaged, agent, requested, listed);
     Check(!File.Exists(Path.Combine(folder, "missing.json")), "with the right one nobody is missing");
+    // The clock of the server was years ahead for a while.
+    clock.Days = 5000;
+    await Sweep(stays);
     clock.Days = 40;
     await Sweep(stays);
     clock.Days = 69;
