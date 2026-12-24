@@ -1262,6 +1262,18 @@ internal static class SyncChecks
             map.Update(taken, [secret, .. kept], follow => again = follow([secret, .. kept]));
             check(again.SequenceEqual(kept) && map.Excludes(again, [films], "/media/private/film.mkv") && !map.Excludes(again, [secret], "/media/films/film.mkv"),
                 "trying it again does not add another exclusion");
+            // An antivirus or a copy may have the file open while Jellyfin starts.
+            var text = File.ReadAllText(file);
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                map = new LibraryMap(file);
+                var stopped = 0;
+                foreach (var use in new Action[] { () => Covers(kept[0], "/media/private/film.mkv"), () => Follow([], (films, ["/media/films"])) })
+                    try { use(); }
+                    catch (IOException) { stopped++; }
+                check(stopped == 2, "libraries that cannot be read are not taken for new ones");
+            }
+            check(map.Excludes(kept, [], "/media/private/film.mkv") && File.ReadAllText(file) == text, "and they are read later");
             File.WriteAllText(file, "{\"Folders\":{\"" + secret + "\":null},\"Absent\":[]}");
             map = new LibraryMap(file);
             check(Follow([secret], (secret, ["/media/private"])).SequenceEqual([secret]) && Covers(secret, "/media/private/a.mkv"), "a damaged file is filled again");

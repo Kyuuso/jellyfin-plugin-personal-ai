@@ -789,10 +789,11 @@ internal static class TitleChecks
             using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
             {
                 list = new(file);
-                var refused = false;
-                try { Update(next); }
-                catch (IOException) { refused = true; }
-                check(refused && !list.Knows(owner, [next]), "a list that cannot be read is not an empty one");
+                var refused = 0;
+                foreach (var use in new Action[] { () => Update(next), () => list.Knows(owner, [next]) })
+                    try { use(); }
+                    catch (IOException) { refused++; }
+                check(refused == 2, "a list that cannot be read is not an empty one");
             }
             Update(next);
             check(Has(next, first, second), "and it is read later");

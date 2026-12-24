@@ -12,21 +12,33 @@ internal sealed class LibraryMap
     // The folders that each library had, and the libraries that did not exist last time.
     internal sealed record Saved(Dictionary<Guid, string[]> Folders, Guid[] Absent);
     private readonly string? _file;
-    private volatile Saved _saved = new([], []);
+    private readonly Lock _lock = new();
+    private volatile Saved? _saved;
 
     // Without a file, it only lasts as long as this object.
     internal LibraryMap(Saved saved) => _saved = saved;
-    internal Saved Current => _saved;
-    internal LibraryMap(string file)
+    internal LibraryMap(string file) => _file = file;
+
+    // Something else may have the file open. Until it can be read, nothing can be said about any library.
+    internal Saved Current
     {
-        _file = file;
+        get
+        {
+            if (_saved is { } known) return known;
+            lock (_lock) return _saved ??= Read();
+        }
+    }
+
+    private Saved Read()
+    {
         try
         {
-            if (File.Exists(file) && JsonSerializer.Deserialize<Saved>(File.ReadAllBytes(file)) is { Folders: not null, Absent: not null } saved
-                && !saved.Folders.ContainsValue(null!)) _saved = saved;
+            if (File.Exists(_file) && JsonSerializer.Deserialize<Saved>(File.ReadAllBytes(_file)) is { Folders: not null, Absent: not null } saved
+                && !saved.Folders.ContainsValue(null!)) return saved;
         }
-        // It is filled again with the libraries that exist now.
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+        // It is damaged, and it is filled again with the libraries that exist now.
+        catch (JsonException) { }
+        return new([], []);
     }
 
     private static string Digest(string folder) =>
@@ -37,7 +49,7 @@ internal sealed class LibraryMap
     internal void Update(IEnumerable<(Guid Id, string[] Folders)> libraries, Guid[] excluded, Action<Func<Guid[], Guid[]>> apply)
     {
         var now = libraries.DistinctBy(l => l.Id).ToDictionary(l => l.Id, l => l.Folders.Select(Digest).Distinct().Order().ToArray());
-        var saved = _saved;
+        var saved = Current;
         var known = new Dictionary<Guid, string[]>(saved.Folders);
         var places = new Dictionary<Guid, Guid[]>();
         Guid[] Place(Guid id)
@@ -70,8 +82,9 @@ internal sealed class LibraryMap
 
     private void Save(Saved next)
     {
-        if (next.Absent.SequenceEqual(_saved.Absent) && next.Folders.Count == _saved.Folders.Count
-            && next.Folders.All(n => _saved.Folders.TryGetValue(n.Key, out var folders) && folders.SequenceEqual(n.Value))) return;
+        var saved = Current;
+        if (next.Absent.SequenceEqual(saved.Absent) && next.Folders.Count == saved.Folders.Count
+            && next.Folders.All(n => saved.Folders.TryGetValue(n.Key, out var folders) && folders.SequenceEqual(n.Value))) return;
         if (_file != null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
@@ -85,7 +98,7 @@ internal sealed class LibraryMap
     {
         if (excluded.Length == 0) return false;
         if (libraries.Any(excluded.Contains)) return true;
-        var known = _saved.Folders;
+        var known = Current.Folders;
         var folders = excluded.SelectMany(id => known.GetValueOrDefault(id) ?? []).ToHashSet();
         if (folders.Count == 0) return false;
         for (var at = path?.Replace('\\', '/').TrimEnd('/'); !string.IsNullOrEmpty(at); at = at.LastIndexOf('/') is > 0 and var cut ? at[..cut] : null)

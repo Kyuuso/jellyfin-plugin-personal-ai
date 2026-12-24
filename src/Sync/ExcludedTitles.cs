@@ -19,35 +19,36 @@ internal sealed class ExcludedTitles
 
     private readonly string? _file;
     private readonly Lock _lock = new();
-    private volatile Saved _saved = new(default, [], []);
+    private volatile Saved? _saved;
     private DateTime _written;
-    private bool _read;
 
     // Without a file, it only lasts as long as this object.
-    internal ExcludedTitles(string? file = null)
+    internal ExcludedTitles(string? file = null) => _file = file;
+
+    // Something else may have the file open. As with the libraries, nothing can be said until it can be read.
+    internal Saved Current
     {
-        _file = file;
-        try { Read(); }
-        // Something else has it open. Until it can be read, nothing is known and nothing is written. See Update.
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        get
+        {
+            if (_saved is { } known) return known;
+            lock (_lock) return _saved ??= Read();
+        }
     }
 
-    private void Read()
+    private Saved Read()
     {
-        if (_read) return;
         try
         {
             if (File.Exists(_file) && JsonSerializer.Deserialize<Saved>(File.ReadAllBytes(_file)) is { Libraries: not null, Titles: not null } saved
                 && !saved.Libraries.ContainsValue(null!) && saved.Titles.Values.All(t => t is { Libraries: not null, Media: not null } && t.Media.Complete()
-                    && t.Doubts?.Contains(null!) != true)) _saved = saved;
+                    && t.Doubts?.Contains(null!) != true)) return saved;
         }
         // It is damaged, and the libraries are read again.
         catch (JsonException) { }
-        _read = true;
+        return new(default, [], []);
     }
 
-    internal Saved Current => _saved;
-    internal bool Knows(Guid owner, Guid[] excluded) => _saved.Libraries is var known && excluded.All(l => known.TryGetValue(l, out var owners) && owners.Contains(owner));
+    internal bool Knows(Guid owner, Guid[] excluded) => Current.Libraries is var known && excluded.All(l => known.TryGetValue(l, out var owners) && owners.Contains(owner));
 
     // "excluded" has the accounts that exclude each library. "read" gives the titles of one of them, or those of any that were
     // saved since a date, if there is one. "place" gives the folders of a library, since Jellyfin does not save the titles
@@ -58,8 +59,7 @@ internal sealed class ExcludedTitles
     {
         lock (_lock)
         {
-            Read();
-            var saved = _saved;
+            var saved = Current;
             if (excluded.Count == 0 && saved.Libraries.Count == 0) return;
             var start = DateTime.UtcNow;
             var titles = saved.Titles.Select(t => (t.Key, Value: t.Value with { Libraries = [.. t.Value.Libraries.Where(excluded.ContainsKey)],
@@ -99,7 +99,7 @@ internal sealed class ExcludedTitles
     {
         lock (_lock)
         {
-            var saved = _saved;
+            var saved = Current;
             Guid[] Both(Guid[] ids) => [.. ids.Union(follow(ids)).Order()];
             Guid[] ids = [.. saved.Libraries.Keys];
             if (follow(ids).SequenceEqual(ids)) return;
@@ -126,7 +126,7 @@ internal sealed class ExcludedTitles
     // The titles of these libraries, which this account excludes, that share an identifier with any of these, and those of these items.
     internal (Guid Item, MediaKey Media)[] Find(Guid owner, Guid[] excluded, IEnumerable<string> keys, IEnumerable<Guid> items)
     {
-        var saved = _saved;
+        var saved = Current;
         return [.. keys.SelectMany(k => saved.Keys[k]).Concat(items.Where(saved.Titles.ContainsKey)).Distinct().Select(i => (Item: i, Entry: saved.Titles[i]))
             .Where(t => t.Entry.Libraries.Any(excluded.Contains) || t.Entry.Doubts?.Any(d => d.Owner == owner && excluded.Contains(d.Library)) == true).Select(t => (t.Item, t.Entry.Media))];
     }
