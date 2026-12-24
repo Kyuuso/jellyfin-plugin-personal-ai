@@ -92,8 +92,8 @@ internal sealed partial class ProviderApi
         {
             var node = row.GetProperty("node");
             var list = row.GetProperty("list_status");
-            var movie = node.GetProperty("media_type").GetString() == "movie";
-            int progress = list.GetProperty("num_episodes_watched").GetInt32(), score = list.GetProperty("score").GetInt32();
+            var movie = Text(node, "media_type") == "movie";
+            int progress = (int)Number(list, "num_episodes_watched"), score = (int)Number(list, "score");
             if (kind == "Ratings" ? score is <= 0 or > 10 : progress <= 0) continue;
             result.Add(new(movie ? "Movie" : "Series", new() { ["Mal"] = node.GetProperty("id").ToString() },
                 kind == "Ratings" ? score : null, movie ? 0 : progress));
@@ -113,12 +113,12 @@ internal sealed partial class ProviderApi
             ex is HttpRequestException { StatusCode: not (HttpStatusCode.Unauthorized or HttpStatusCode.NotFound) }
                 or TaskCanceledException or InvalidDataException or JsonException)
         { return "Retry"; }
-        if (anime.GetProperty("id").GetInt32() != id || anime.GetProperty("media_type").GetString() == "movie") return "Skipped";
+        if (anime.GetProperty("id").GetInt32() != id || Text(anime, "media_type") == "movie") return "Skipped";
         var has = anime.TryGetProperty("my_list_status", out var status) && status.ValueKind == JsonValueKind.Object;
-        int progress = has ? status.GetProperty("num_episodes_watched").GetInt32() : 0;
+        var progress = (int)Number(status, "num_episodes_watched");
         if (progress >= last) return "Confirmed";
         if (reconcile) return "Missing";
-        var count = anime.GetProperty("num_episodes").GetInt32();
+        var count = (int)Number(anime, "num_episodes");
         if ((count > 0 && last > count) ||
             (has && status.GetProperty("status").GetString() is "on_hold" or "dropped" or "completed")) return "Skipped";
         // The episode before it is missing there. It is sent when that one has gone. See ProviderFlow.Queue.

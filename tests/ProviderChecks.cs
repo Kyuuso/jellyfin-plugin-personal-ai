@@ -60,6 +60,9 @@ internal static class ProviderChecks
         fake.History = 0;
         check((await api.Read(1, tok, "42", "Watched", 1, ct)).Single().Ids["Tmdb"] == "900", "Trakt imports");
         check((await api.Read(2, tok, "123", "Ratings", 1, ct)).Single().Score == 8.5, "AniList rating scale");
+        fake.Page = """{"mediaId":1,"progress":null,"score":null,"media":null},{"mediaId":2,"progress":4,"score":7,"media":{"format":null}},{"mediaId":3,"progress":1,"score":0,"media":{"format":"MOVIE"}}""";
+        check((await api.Read(2, tok, "123", "Watched", 1, ct)).Select(r => (r.Ids["AniList"], r.Kind, r.Episodes)).SequenceEqual([("2", "Series", 4), ("3", "Movie", 0)])
+            && (await api.Read(2, tok, "123", "Ratings", 1, ct)).Single().Ids["AniList"] == "2", "an empty field does not stop the rest of the AniList page");
         check(fake.NoLeaks, "Trakt credentials never sent to AniList");
         var sender = new SyncAccount { Node = owner };
         var binding = new ProviderAccount { Provider = 1, Mask = 5, IncludeLinked = true };
@@ -974,6 +977,7 @@ internal static class ProviderChecks
         public readonly List<double> Progress = [];
         public bool NoLeaks = true;
         public bool RejectNext;
+        public string Page = """{"mediaId":321,"progress":3,"score":8.5,"media":{"format":"TV"}}""";
         public bool DenyNext;
         public HttpStatusCode Missing = HttpStatusCode.NotFound;
         public int Saved = 3, Episodes = 12, Renewals, Reads, Codes, Slow;
@@ -1032,7 +1036,7 @@ internal static class ProviderChecks
                 "api.trakt.tv/scrobble/pause" => Pause(body),
                 "graphql.anilist.co/" when body.Contains("SaveMediaListEntry") => Ack("""{"data":{"SaveMediaListEntry":{"progress":N}}}""".Replace("N", Save(body).ToString())),
                 "graphql.anilist.co/" when body.Contains("mediaListEntry") => """{"data":{"Media":{"episodes":E,"mediaListEntry":{"progress":P,"status":"S"}}}}""".Replace("E,", Episodes + ",").Replace("P,", (Listed ?? 2) + ",").Replace("\"S\"", $"\"{Status}\"").Replace("X", (++Reads).ToString()[..0]),
-                "graphql.anilist.co/" when body.Contains("Page") => """{"data":{"Page":{"mediaList":[{"mediaId":321,"progress":3,"score":8.5,"media":{"format":"TV"}}]}}}""",
+                "graphql.anilist.co/" when body.Contains("Page") => """{"data":{"Page":{"mediaList":[ROWS]}}}""".Replace("ROWS", Page),
                 "graphql.anilist.co/" when body.Contains("Viewer") => """{"data":{"Viewer":{"id":123,"name":"Tester"}}}""",
                 _ => throw new Exception("Unexpected API path " + uri.AbsolutePath)
             };

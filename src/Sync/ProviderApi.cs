@@ -150,6 +150,12 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         return Recommendations.ExternalIds(ids) ?? [];
     }
 
+    // A list can have entries with empty fields. They must not stop the rest of the page.
+    private static double Number(JsonElement parent, string name) => parent.ValueKind == JsonValueKind.Object
+        && parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : 0;
+    private static string? Text(JsonElement parent, string name) => parent.ValueKind == JsonValueKind.Object
+        && parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
     internal async Task<ProviderRow[]> Read(int provider, ProviderToken token, string user, string kind, int page, CancellationToken ct)
     {
         if (page is < 1 or > 10000 || kind is not ("Watched" or "Ratings")) throw new InvalidDataException();
@@ -162,9 +168,9 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
                 variables = new { user = int.Parse(user, CultureInfo.InvariantCulture), page } }, ct);
             foreach (var entry in data.GetProperty("Page").GetProperty("mediaList").EnumerateArray())
             {
-                var movie = entry.GetProperty("media").GetProperty("format").ToString() == "MOVIE";
-                var progress = entry.GetProperty("progress").GetInt32();
-                var score = entry.GetProperty("score").GetDouble();
+                var movie = Text(entry.GetProperty("media"), "format") == "MOVIE";
+                var progress = (int)Number(entry, "progress");
+                var score = Number(entry, "score");
                 if (kind == "Ratings" ? score <= 0 : progress <= 0) continue;
                 result.Add(new(movie ? "Movie" : "Series", new() { ["AniList"] = entry.GetProperty("mediaId").ToString() },
                     kind == "Ratings" ? score : null, movie ? 0 : progress));
@@ -259,7 +265,7 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         }
         var media = state.GetProperty("Media");
         var entry = media.GetProperty("mediaListEntry");
-        int progress = entry.ValueKind == JsonValueKind.Null ? 0 : entry.GetProperty("progress").GetInt32();
+        var progress = (int)Number(entry, "progress");
         if (progress >= last) return "Confirmed";
         if (reconcile) return "Missing";
         var count = media.GetProperty("episodes");

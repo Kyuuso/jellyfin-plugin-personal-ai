@@ -41,6 +41,9 @@ internal static class MalChecks
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL sequential PATCH");
         await api.Read(4,token,"987","Watched",1,default);
         check(handler.List.Contains("nsfw=true"),"MAL returns the whole list");
+        handler.Page = """[{"node":{"id":1},"list_status":{"num_episodes_watched":null}},{"node":{"id":2},"list_status":{"num_episodes_watched":4,"score":7}},{"node":{"id":3,"media_type":"movie"},"list_status":{"num_episodes_watched":1,"score":0}}]""";
+        check((await api.Read(4,token,"987","Watched",1,default)).Select(r => (r.Ids["Mal"], r.Kind, r.Episodes)).SequenceEqual([("2","Series",4),("3","Movie",0)])
+            && (await api.Read(4,token,"987","Ratings",1,default)).Single().Ids["Mal"]=="2","an empty field does not stop the rest of the MAL page");
         check(await api.Send(4,token,p,false,default)=="Confirmed" && handler.Writes==1,"MAL suppress duplicate");
         var frame = new SyncFrame([owner],[p with { Handled=4, Confirmed=4 }],[]);
         var denied = new LinkRules(Services:3).Outbound(frame,owner,services:7);
@@ -73,7 +76,7 @@ internal static class MalChecks
     private sealed class Mock : HttpMessageHandler
     {
         internal int Writes;
-        internal string List = "";
+        internal string List = "", Page = "[]";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var body = req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct);
@@ -101,7 +104,7 @@ internal static class MalChecks
             else if (req.Method==HttpMethod.Get && req.RequestUri.AbsolutePath=="/v2/users/@me/animelist")
             {
                 List = req.RequestUri.Query;
-                result = new { data=Array.Empty<object>() };
+                result = new { data=System.Text.Json.JsonSerializer.Deserialize<object>(Page) };
             }
             else throw new Exception("Unexpected MAL request");
             return new(System.Net.HttpStatusCode.OK) { Content=System.Net.Http.Json.JsonContent.Create(result) };
