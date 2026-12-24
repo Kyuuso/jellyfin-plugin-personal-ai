@@ -1244,18 +1244,19 @@ internal static class SyncChecks
                 "only removing the mark empties a title that has another file, " + change);
         }
         // Its identification is another one now.
-        check(!Moved().IsBehind(to, movie with { Ids = new() { ["Imdb"] = "tt7654321" } }, State(0, null), to) && Moved().IsBehind(to, movie, State(0, null), to), "nothing is known about another title");
+        check(!Moved().IsBehind(to, movie with { Ids = new() { ["Imdb"] = "tt7654321" } }, State(0, null)) && Moved().IsBehind(to, movie, State(0, null)), "nothing is known about another title");
+        check(!Moved().IsBehind(to, movie, State(0, null), id => id == from) && Moved().IsBehind(to, movie, State(0, null), id => id == to), "while the file that was played is one of the title, somebody has emptied it");
         check(Moved(30 * minute).Observe(to, movie with { Ids = new() { ["Imdb"] = "tt7654321" } }, State(30 * minute, now.AddHours(-1)), LocalChange.Edit), "so what is set in it counts");
         // The user chooses what the others have, which is written in the file that there is.
         var chosen = Moved(30 * minute);
         chosen.Choose(new(to, "Film", [chosen.Known(to)!], null), chosen.Known(to)!);
         check(Edit(chosen, State(0, old)), "a choice is about the file that there is");
-        // The account starts to exchange with others, or merges its history, after the change of file.
-        foreach (var history in new[] { true, false })
+        // An import had emptied it before.
+        foreach (var change in new[] { LocalChange.Playback, LocalChange.Import, LocalChange.Edit, LocalChange.Start })
         {
-            var a = Moved(30 * minute);
-            a.Resume(a with { }, history, [(to, movie, State(30 * minute, old), to)]);
-            check(a.Known(to)?.Position == 40 * minute && a.Expected(to) == 40 * minute && a.Local.Count == 0, "what this file had is not newer than what is known, history " + history);
+            var a = Moved();
+            a.Import(to, 0);
+            check(!a.Observe(to, movie, State(0, now), change) && a.Imported[to] == 0, "a title that an import has emptied stays so, " + change);
         }
         var merged = new SyncAccount();
         merged.Resume(merged with { }, true, [(from, movie, State(40 * minute, old), file)]);
@@ -1267,15 +1268,14 @@ internal static class SyncChecks
         // It was played in another version, which is the one that stands for the title later.
         var version = new SyncAccount();
         version.Observe(from, movie, State(40 * minute, now), LocalChange.Playback, file);
-        check(!version.Observe(from, movie, State(30 * minute, old), LocalChange.Edit, from) && version.Move(from, file, 40 * minute, file)
+        check(!version.Observe(from, movie, State(30 * minute, old), LocalChange.Edit) && version.Move(from, file, 40 * minute, file)
             && version.Observe(file, movie, State(35 * minute, old), LocalChange.Edit, file), "the file that was played is not behind");
         // That version is still there, and another file stands for the title now.
         version = new();
         version.Observe(from, movie, State(40 * minute, now), LocalChange.Playback, file);
-        check(!version.IsBehind(from, movie, State(30 * minute, old), file) && version.Move(from, to, 30 * minute, to) && version.Files.Keys.Single() == to
-            && !version.IsBehind(to, movie, State(30 * minute, old), file) && version.IsBehind(to, movie, State(30 * minute, old), to), "the file that was played is remembered when another one is replaced");
+        check(version.Move(from, to, 30 * minute, to) && version.Files.Single() is var (moved, played) && moved == to && played.File == file, "the file that was played is remembered when another one is replaced");
         version.Observe(to, movie, State(50 * minute, now), LocalChange.Playback, to);
-        check(version.Files.Count == 0 && !version.IsBehind(to, movie, State(0, null), file), "nothing has to be remembered about what is played in the main file");
+        check(version.Files.Count == 0 && !version.IsBehind(to, movie, State(0, null)), "nothing has to be remembered about what is played in the main file");
         // A better file stands for the title, and the one that was played is another version of it. Then it is deleted.
         foreach (var shown in new[] { 40, 0 })
         {

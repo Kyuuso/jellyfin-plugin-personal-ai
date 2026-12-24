@@ -113,7 +113,6 @@ internal sealed class Site
     internal Func<string, SyncReply, SyncReply>? Lies;
 
     internal sealed class Movie(Site site) : MediaBrowser.Controller.Entities.Movies.Movie { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
-    internal sealed class Chapter(Site site) : Episode { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
     internal sealed class Tv(Site site) : Series { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
 
     private sealed class Library(Site site) : Folder
@@ -337,7 +336,7 @@ internal sealed class Site
                 { ControllerContext = new() { HttpContext = http } });
         }
         void Done(IActionResult result) { if (result is not NoContentResult) throw new InvalidOperationException("Not imported"); }
-        var answer = (ObjectResult)Call(c => c.Propose(new([new("Movie", Films[film - 1].Id.ToString("N"), Played: played, Rating: rating)])), agent: true);
+        var answer = (ObjectResult)Call(c => c.Propose(new([new(Films[film - 1].GetType().Name, Films[film - 1].Id.ToString("N"), Played: played, Rating: rating)])), agent: true);
         var id = JsonSerializer.SerializeToElement(answer.Value).GetProperty("Id").GetGuid();
         Done(Call(c => c.Confirm(id)));
         return () => Done(Call(c => c.Undo(id)));
@@ -387,7 +386,7 @@ internal sealed class Site
 
     internal int Episode(Tv show, int number, int? last = null, bool kids = false, params (string Service, string Id)[] ids)
     {
-        var episode = new Chapter(this) { Id = Guid.NewGuid(), Name = "Episode " + number, SeriesId = show.Id, SeriesName = show.Name, ParentIndexNumber = 1, IndexNumber = number,
+        var episode = new Tape.Episode(this) { Id = Guid.NewGuid(), Name = "Episode " + number, SeriesId = show.Id, SeriesName = show.Name, ParentIndexNumber = 1, IndexNumber = number,
             IndexNumberEnd = last, RunTimeTicks = Length, Path = $"/media/Show/{number}.mkv" };
         foreach (var (service, id) in ids) episode.ProviderIds[service] = id;
         if (kids) Kids.Add(episode.Id);
@@ -591,4 +590,10 @@ internal class Double : DispatchProxy
         return arguments.Length == 2 && type.Name.Contains("Dictionary") ? Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(arguments))
             : type.IsInterface ? Array.CreateInstance(arguments[0], 0) : null;
     }
+}
+
+// Imports look at the name of the type.
+internal static class Tape
+{
+    internal sealed class Episode(Site site) : MediaBrowser.Controller.Entities.TV.Episode { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
 }

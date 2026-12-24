@@ -101,6 +101,10 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         return shown;
     }
 
+    // Whether a file is one of this title, which shows its state. See Main and Latest.
+    private Func<Guid, bool> Within(BaseItem item, User user) => id => library.GetItemById(id) is { } file && Main(file, user)?.Id == item.Id
+        && (item is Video { PrimaryVersionId: null } || file.IsVisibleStandalone(user));
+
     private static bool Same(ProgressPoint p, UserItemData d) =>
         p.Played == d.Played && (d.Played || p.Position == d.PlaybackPositionTicks);
 
@@ -117,7 +121,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var empty = args.UserData is { Played: false, PlaybackPositionTicks: 0 };
         // Another file may stand for the title since the last poll, with an old state that would look like all that is known.
         if ((args.SaveReason == UserDataSaveReason.PlaybackStart || (args.SaveReason == UserDataSaveReason.UpdateUserData && !empty))
-            && !store.Read(user.Id, a => a.Has(item.Id))) FollowFiles(user);
+            && Describe(item) is { } title && !store.Read(user.Id, a => a.Has(item.Id))) FollowFiles(user, title);
         // A mark on the main version counts, whatever was played later.
         var main = args.Item.Id == item.Id;
         var playback = Playback(args.UserData);
@@ -138,16 +142,18 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             UserDataSaveReason.PlaybackStart => LocalChange.Start,
             UserDataSaveReason.Import => LocalChange.Import,
             _ => LocalChange.Playback
-        }, args.Item.Id);
+        }, args.Item.Id, Within(item, user));
     }
 
-    // Writes what the user has confirmed or undone in a title, which is not activity. The account learns what the title shows
-    // then, whichever of its versions that was. Without a change in its marks, such as with a rating, there is nothing to learn.
-    internal bool Import(User user, BaseItem file, bool marks, bool undo, Func<bool> write) => store.Import(user.Id, write, !marks ? null : account =>
+    // Writes what the user has confirmed or undone, which is not activity. The account learns what the titles of the files
+    // whose marks change show then. With none of them, as for a rating, there is nothing to learn.
+    internal bool Import(User user, BaseItem[] files, bool undo, Func<bool> write) => store.Import(user.Id, write, files.Length == 0 ? null : account =>
     {
-        if (Main(file, user) is not { } item) return;
-        var shown = Shown(user, account, [item], data.GetUserDataBatch([item], user))[item.Id];
-        account.Import(item.Id, Describe(item), Playback(shown.UserData), undo ? shown.VersionId : null);
+        foreach (var item in files.Select(f => Main(f, user)).OfType<BaseItem>().Where(i => i.IsVisibleStandalone(user)).DistinctBy(i => i.Id))
+        {
+            var shown = Shown(user, account, [item], data.GetUserDataBatch([item], user))[item.Id].UserData;
+            account.Import(item.Id, Describe(item), Playback(shown), undo, Within(item, user));
+        }
     });
 
     private ImportCatalog Catalog(User user) => new(library, data, database, user);
@@ -222,11 +228,11 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         store.Libraries.Excludes(excluded, library.GetCollectionFolders(item).Select(f => f.Id), item.Path);
 
     // What is known about a title whose file was replaced by one with another name passes to its new ID. When another version
-    // stands for it now, it passes to that one. See Main.
-    internal void FollowFiles(User user)
+    // stands for it now, it passes to that one. See Main. With a title, only what can be about it.
+    internal void FollowFiles(User user, MediaKey? title = null)
     {
         var account = store.Read(user.Id, a => a);
-        var known = account.Identities();
+        var known = account.Identities().Where(k => title?.Compatible(k.Media) != false).ToArray();
         if (known.Length == 0) return;
         Dictionary<Guid, Guid?> present;
         HashSet<Guid> mains;
@@ -409,7 +415,8 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // Titles that are empty now, or that the user cannot see, are not in that scan. They are not history to share.
         var titles = history.Values.Concat(known.Recorded().Where(id => !history.ContainsKey(id)).Select(library.GetItemById).OfType<BaseItem>()).ToArray();
         var values = Shown(user, known, titles, data.GetUserDataBatch(titles, user));
-        var rows = titles.Where(i => values.ContainsKey(i.Id))
+        // A title that is behind what is known has nothing to say about it.
+        var rows = titles.Where(i => values.ContainsKey(i.Id) && !known.IsBehind(i.Id, Describe(i), Playback(values[i.Id].UserData), Within(i, user)))
             .Select(i => (i.Id, history.ContainsKey(i.Id) ? Describe(i) : null, Playback(values[i.Id].UserData), values[i.Id].VersionId)).ToArray();
         Guid Fill(SyncAccount account)
         {
@@ -574,7 +581,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var state = states[id].UserData;
             // Starting it again and stopping at once empties the title, but is not progress of its own. Neither is what is left
             // from before the known event, in another of its versions or in the one that has taken its place.
-            var behind = account.IsBehind(id, Describe(items[id]), Playback(state), states[id].VersionId);
+            var behind = account.IsBehind(id, Describe(items[id]), Playback(state), Within(items[id], user));
             var older = behind || (current != null && !state.Played && versions.ContainsKey(id) && state.LastPlayedDate < current.PlayedAt.UtcDateTime);
             var restarted = account.IsRestarted(id) ? state is { Played: false, PlaybackPositionTicks: 0 }
                 : older && account.Expected(id) == current!.Value;

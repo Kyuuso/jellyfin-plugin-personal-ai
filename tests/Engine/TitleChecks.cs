@@ -431,20 +431,172 @@ internal static class TitleChecks
                 check(a.Account.Imported.Count == 0, "nothing is left of it, " + what);
                 await Later(net, a, "70", what);
             }
-        // An import that removes the mark is not undone by what others had watched before.
+        // An import removes the mark of a title that was watched in one of its files, or another plugin does.
+        foreach (var how in new[] { "one file", "in a version", "improved" })
+            foreach (var by in new[] { "A", "B" })
+                foreach (var plugin in new[] { false, true })
+                    foreach (var then in new[] { "nothing", "rates", "stops at once", "plays" })
+                    {
+                        var what = $"{how}, {by} had watched it, plugin {plugin}, {then}";
+                        var (net, a, b) = await Two();
+                        using var _ = net;
+                        a.Connect(false);
+                        var other = how == "one file" ? 1 : a.Version(1);
+                        var main = how == "improved" ? other : 1;
+                        // Only this file has the mark.
+                        var file = how == "in a version" ? other : 1;
+                        net.Sites[by].Play(by == "A" ? file : 1, -1);
+                        await net.Poll();
+                        if (how != "one file") a.Quiet(file == 1 ? other : 1, false, 0, null);
+                        if (how == "improved") { a.Join(main, null); a.Join(1, main); }
+                        await net.Poll();
+                        if (!plugin) a.Import(main, played: false);
+                        else foreach (var f in new[] { file, main }.Distinct()) a.Clear(f);
+                        await net.Poll();
+                        var views = a.Trakt.Count;
+                        if (then == "rates") a.Rate(main, 8);
+                        if (then is "stops at once" or "plays") a.Begin(main);
+                        if (then == "stops at once") a.Play(main, 0);
+                        if (then == "plays") a.Play(main, 40);
+                        await net.Poll();
+                        check(Files(a, main) == (then == "plays" ? "40" : "0") && b.Show(1) == (then == "plays" ? "B=seen?" : "B=seen"), $"an import that removes the mark counts only here, {what}: {Files(a, main)} {b.Show(1)}");
+                        if (then != "plays") continue;
+                        a.Play(main, -1);
+                        await net.Poll();
+                        check(a.Trakt.Skip(views).Count(t => t.Contains("/sync/history")) == 1, $"watching it again is a new view, {what}: {string.Join(" ", a.Trakt.Skip(views))}");
+                    }
+        // The import is of another cut, which is in another library, and Jellyfin marks both.
+        foreach (var played in new[] { true, false })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            a.Connect(false);
+            var cut = a.Version(1, 150, kids: true);
+            a.Play(1, played ? 40 : -1);
+            await net.Poll();
+            var before = (B: b.Show(1), Trakt: a.Trakt.Count);
+            a.Import(cut, played: played);
+            a.Rate(1, 8);
+            await net.Poll();
+            check(b.Show(1) == before.B && a.Trakt.Count == before.Trakt && a.Account.Imported.Keys.Single() == a.Films[0].Id, $"an import of another cut is no activity of this one, {played}: {b.Show(1)} {string.Join(" ", a.Trakt.Skip(before.Trakt))}");
+        }
+        // An episode, which another server knows by its series.
         foreach (var by in new[] { "A", "B" })
         {
             var (net, a, b) = await Two();
             using var _ = net;
-            net.Sites[by].Play(1, -1);
+            int[] parts = [.. new[] { a, b }.Select(s => s.Episode(s.Series(("Tvdb", "9")), 3))];
+            net.Sites[by].Play(parts[0], 20);
             await net.Poll();
-            var next = a.Version(1);
-            a.Join(next, null);
-            a.Join(1, next);
+            var undo = a.Import(parts[0], played: true);
             await net.Poll();
-            a.Import(next, played: false);
+            check(Files(a, parts[0]) == "seen" && b.Show(parts[1]) == "B=20", $"an imported episode is no activity, {by} had played it: {Files(a, parts[0])} {b.Show(parts[1])}");
+            undo();
             await net.Poll();
-            check(Files(a, next) == "0" && b.Show(1) == "B=seen", $"an import that removes the mark counts only here, {by} had watched it: {Files(a, next)} {b.Show(1)}");
+            b.Play(parts[1], 60);
+            await net.Poll();
+            check(Files(a, parts[0]) == "60", $"and undoing it leaves nothing behind, {by} had played it: {Files(a, parts[0])}");
+        }
+        // The new file had an old mark, which an import removes.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            b.Play(1, 70);
+            await net.Poll();
+            a.Delete(1);
+            a.Again(1);
+            a.Quiet(1, true, 0, DateTime.UtcNow.AddDays(-9));
+            a.Import(1, played: false);
+            await net.Poll();
+            check(Files(a, 1) == "0" && b.Show(1) == "B=70", $"a new file that an import has emptied stays so: {Files(a, 1)} {b.Show(1)}");
+        }
+        // The user cannot see the main version, which the import marks too.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var version = a.Version(1, kids: true);
+            a.Gone.Add(a.Films[0].Id);
+            a.Play(version, 45);
+            await net.Poll();
+            var undo = a.Import(version, played: true);
+            check(a.Account.Recorded().Single() == a.Films[version - 1].Id && b.Show(1) == "B=45", $"an import records nothing of a file that the user cannot see: {a.Account.Recorded().Length} {b.Show(1)}");
+            undo();
+            check(a.Account.Recorded().Single() == a.Films[version - 1].Id && a.Account.Imported.Count == 0, "nor does undoing it");
+        }
+        // The version that was watched is a title of its own now, so what the other one has says nothing about it.
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var version = a.Version(1);
+            a.Play(version, 40);
+            await net.Poll();
+            a.Join(version, null);
+            a.Clear(1);
+            await net.Poll();
+            check(a.Account.Imported.Count == 0 && b.Show(1) == "B=40", $"a version that was separated keeps what was played: {a.Account.Imported.Count} {b.Show(1)}");
+        }
+        // The user sees only two of the versions, in another library. The first one stands for the title, and is then the only one.
+        foreach (var hidden in new[] { false, true })
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            int[] versions = [.. new[] { a.Version(1, kids: true), a.Version(1, kids: true) }.OrderBy(v => a.Films[v - 1].Id)];
+            a.Gone.Add(a.Films[0].Id);
+            a.Play(versions[1], -1);
+            a.Quiet(versions[0], false, 0, null);
+            await net.Poll();
+            if (hidden) a.Gone.Add(a.Films[versions[1] - 1].Id);
+            else a.Clear(versions[1]);
+            a.Clear(versions[0]);
+            await Later(net, a, hidden ? "seen" : "0", $"a version that stands for a title whose main one is hidden, the other one hidden {hidden}");
+            check(b.Show(1) == "B=seen", "and nobody loses it: " + b.Show(1));
+        }
+        // It is emptied while the plugin is off.
+        {
+            using var net = new Network(2, "A", "B", "C");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            var version = a.Version(1);
+            a.Play(version, 40);
+            a.Import(2, played: true);
+            await net.Poll();
+            a.Quiet(version, false, 0, null);
+            await Later(net, a, "0", "but not what was emptied without the plugin");
+            a.Rate(1, 8);
+            await net.Poll();
+            check(b.Show(1) == "B=40", $"which is no activity, also when the user rates it later: {b.Show(1)}");
+        }
+        // What an import had marked becomes history when the account is linked, and then it is undone.
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            a.Quiet(a.Version(1), false, 0, DateTime.UtcNow.AddDays(-3));
+            a.Store.Update(a.User.Id, x => true);
+            var undo = a.Import(1, played: true);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            await net.Poll();
+            check(net.Row(1) == "A=seen B=seen C=0", "an import is history for a new link: " + net.Row(1));
+            undo();
+            await Later(net, a, "0", "but not when it was undone");
+        }
+        // The file is replaced, and an import marks the new one before the next poll.
+        foreach (var by in new[] { "A", "B" })
+        {
+            using var net = new Network(1, "A", "B", "C");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            await net.Link(a, b, new(Clears: true), new(Clears: true));
+            net.Sites[by].Play(1, 70);
+            await net.Poll();
+            a.Delete(1);
+            a.Again(1);
+            a.Quiet(1, false, 7, DateTime.UtcNow.AddDays(-9));
+            a.Import(1, played: true)();
+            await net.Poll();
+            await Later(net, a, "70", $"{by} had played the file that was replaced just before the import");
+            b.Play(1, 80);
+            await net.Poll();
+            check(a.Show(1) == "A=80", $"and nobody is asked: {a.Show(1)}");
         }
         // Another plugin marks the file that has taken the place of the one that was played, and then takes it back.
         foreach (var by in new[] { "A", "B" })

@@ -505,13 +505,13 @@ internal sealed record SyncAccount
         : [.. Conflicts.Select(c => c with { Options = [.. c.Options.Where(p => p.Origin == Node || allowed(p))] })
             .Where(c => c.Options.Any(p => p.Origin != Node))];
 
-    // Records a change made on this server, in this file of the title. Returns whether the account changed.
-    internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change, Guid? file = null)
+    // Records a change made on this server, in this file of the title. Returns whether the account changed. See IsBehind.
+    internal bool Observe(Guid item, MediaKey? media, LocalPlayback state, LocalChange change, Guid? file = null, Func<Guid, bool>? within = null)
     {
         // The state is from before the known event, so this edit changed something else, such as its rating. An import that
         // leaves the file empty, or starting it and stopping at once, says nothing about what was played in the other one.
-        if ((change == LocalChange.Edit || (state.Value == 0 && change != LocalChange.Mark)) && IsBehind(item, media, state, file ?? item))
-            return state.Value == 0 && Clean(item);
+        if ((change == LocalChange.Edit || (state.Value == 0 && change != LocalChange.Mark)) && IsBehind(item, media, state, within))
+            return state.Value == 0 && Expected(item) != 0 && Clean(item);
         var settled = Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last);
         var known = settled || Known(item) != null;
         // Nothing is known about a title played long ago, so this edit changed something else, such as its rating.
@@ -572,9 +572,9 @@ internal sealed record SyncAccount
     private bool Clean(Guid item) => Imported.Remove(item) | Baseline.Remove(item);
 
     // The same for an import of this plugin, or for undoing one, which can leave this file behind the known event again.
-    internal void Import(Guid item, MediaKey? media, LocalPlayback state, Guid? undone)
+    internal void Import(Guid item, MediaKey? media, LocalPlayback state, bool undone, Func<Guid, bool>? within = null)
     {
-        if (undone is { } file && IsBehind(item, media, state, file)) Clean(item);
+        if (undone && IsBehind(item, media, state, within)) Clean(item);
         else Import(item, state.Value);
         if (media != null && Known(item) == null && Has(item)) Titles[item] = media;
     }
@@ -615,8 +615,7 @@ internal sealed record SyncAccount
             a.Imported.TryGetValue(item, out var i) ? i : null, a.Baseline.TryGetValue(item, out var b) ? b : null);
         var newer = titles.Select(t => t.Item).Concat(Baseline.Keys).Where(i => Record(this, i) != Record(seen, i)).ToHashSet();
         if (!history) foreach (var item in Baseline.Keys.Where(i => !newer.Contains(i)).ToArray()) Baseline.Remove(item);
-        // A file that is behind the known event has nothing to say about it.
-        foreach (var (item, media, state, file) in titles.Where(t => !newer.Contains(t.Item) && !IsBehind(t.Item, t.Media, t.State, t.File)))
+        foreach (var (item, media, state, file) in titles.Where(t => !newer.Contains(t.Item)))
         {
             var held = Imported.TryGetValue(item, out var last);
             if ((!held || last != state.Value) && !(state.Value == 0 && Forget(item)) && (held || Known(item) != null)) Import(item, state.Value);
@@ -657,9 +656,10 @@ internal sealed record SyncAccount
     // A point received or created later ends it.
     internal bool IsRestarted(Guid item) => Restarted.TryGetValue(item, out var known)
         && Known(item)?.Id == known;
-    // The known event was in a file that is not the one that stands for the title, and this one is empty or from before.
-    internal bool IsBehind(Guid item, MediaKey? media, LocalPlayback state, Guid file) => Known(item, media) is { } known
-        && Holder(item) is var holder && holder != item && holder != file && (state.Value == 0 || (!state.Played && !(state.At >= known.PlayedAt)));
+    // The known event was in a file that is not one of the title any more, and what there is now is empty or from before. While
+    // it is one of them, which "within" says, somebody has changed it.
+    internal bool IsBehind(Guid item, MediaKey? media, LocalPlayback state, Func<Guid, bool>? within = null) => Known(item, media) is { } known
+        && Holder(item) is var holder && holder != item && (state.Value == 0 || (!state.Played && !(state.At >= known.PlayedAt))) && within?.Invoke(holder) != true;
     // The file that had the state of the known event.
     private Guid Holder(Guid item) => Files.TryGetValue(item, out var played) && played.Event == Known(item)?.Id ? played.File : item;
     private void Hold(Guid item, Guid file)

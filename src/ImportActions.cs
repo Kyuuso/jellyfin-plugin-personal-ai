@@ -1,4 +1,5 @@
 using Jellyfin.Database.Implementations.Entities;
+using MediaBrowser.Controller.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -130,6 +131,10 @@ public sealed partial class PersonalAIController
             // Check the entire batch before touching anything. Recheck each item at write time.
             if (rows.Any(r => !catalog.Transition(r, items[r.Id], undo, false, recovering)))
                 return Conflict("Newer user data detected.");
+            // Another file may stand for one of the titles since the last poll.
+            if (rows.Any(r => r.Shown().Played != r.After.Played))
+                try { libraries.FollowFiles(owner); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             if (undo)
             {
                 batch = batch with { Status = "Undoing" };
@@ -152,7 +157,9 @@ public sealed partial class PersonalAIController
                     catalog.WriteVersions(row, undo);
                     return true;
                 }
-                if (!libraries.Import(owner, items[row.Id], row.Shown().Played != row.After.Played, undo, Write))
+                BaseItem[] changed = row.Shown().Played == row.After.Played ? []
+                    : [items[row.Id], .. (row.Versions ?? []).Select(v => library.GetItemById(v.Id)).OfType<BaseItem>()];
+                if (!libraries.Import(owner, changed, undo, Write))
                 {
                     if (!undo) imports.Save(owner.Id, batch.FailedAt(index));
                     return Conflict("Data changed during import.");
