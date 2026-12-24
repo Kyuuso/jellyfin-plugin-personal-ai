@@ -143,7 +143,7 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
         var parents = items.OfType<Episode>().Select(e => e.Series).OfType<Series>()
             .DistinctBy(s => s.Id).Where(s => s.IsVisibleStandalone(user)).ToDictionary(s => s.Id);
         var states = votes || ratings || section is "History" or "Progress" or "Ranking"
-            ? data.GetUserDataBatch(ratings ? items.Concat(parents.Values).DistinctBy(i => i.Id).ToArray() : items, user)
+            ? Versions.Shown(data, ratings ? items.Concat(parents.Values).DistinctBy(i => i.Id).ToArray() : items, user)
             : null;
         var counts = completion && parents.Count > 0
             ? library.GetPlayedAndTotalCountBatch(parents.Keys.ToArray(), user) : null;

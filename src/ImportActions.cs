@@ -140,7 +140,8 @@ public sealed partial class PersonalAIController
                 {
                     // Persist the attempted prefix before each write. On interruption the owner
                     // can undo that prefix, including after a server restart or key revocation.
-                    batch = batch with { Status = "Applying", Attempted = index + 1 };
+                    rows[index] = row = catalog.WithVersions(row, items[row.Id]);
+                    batch = batch with { Status = "Applying", Attempted = index + 1, Rows = rows };
                     imports.Save(owner.Id, batch);
                 }
                 if (!catalog.Transition(row, items[row.Id], undo, true, recovering))
@@ -150,6 +151,7 @@ public sealed partial class PersonalAIController
                 }
                 if (row.Before.Played != row.After.Played)
                     sync.RecordImport(owner.Id, row.Id, undo ? row.Before : row.After);
+                catalog.WriteVersions(row, undo);
             }
             sync.Flush();
             // What could not be reached stays as an applied import, which can be undone or deleted.

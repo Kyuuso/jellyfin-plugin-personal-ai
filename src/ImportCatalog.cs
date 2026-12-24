@@ -93,7 +93,9 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
                 return visible.TryGetValue(Guid.Parse(input.Id), out var local) && Matches(input, local)
                     ? new MatchResult(index, "Matched", local.Id.ToString("N"), Title(local))
                     : new MatchResult(index, "Unmatched");
-            var found = visible.Values.Where(item => Matches(input, item, partial)).Take(2).ToArray();
+            // Versions in different libraries appear apart, and are still one title.
+            var found = visible.Values.Where(item => Matches(input, item, partial) && !(item is Video { PrimaryVersionId: { } main }
+                && visible.TryGetValue(main, out var whole) && Matches(input, whole, partial))).Take(2).ToArray();
             return found.Length switch
             {
                 1 => new MatchResult(index, "Matched", found[0].Id.ToString("N"), Title(found[0])),
@@ -121,6 +123,14 @@ internal sealed class ImportCatalog(ILibraryManager library, IUserDataManager da
             rows.Add(new(item.Id, item.GetType().Name, match.Title!, Identity(item), before, before.Apply(input)));
         }
         return (results, rows.ToArray());
+    }
+
+    internal ImportRow WithVersions(ImportRow row, BaseItem item) => row.Before.Played == row.After.Played ? row
+        : row with { Versions = Versions.Others(data, item, user, row.After.Played) };
+
+    internal void WriteVersions(ImportRow row, bool undo)
+    {
+        foreach (var version in row.Versions ?? []) Versions.Write(data, library, user, version, row.After.Played, undo);
     }
 
     private UserItemData Current(BaseItem item) => data.GetUserDataBatch([item], user)[item.Id];

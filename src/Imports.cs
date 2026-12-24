@@ -101,7 +101,11 @@ internal sealed record Taste(double? Rating, bool Favorite, bool Played, int Pla
     }
 }
 
-internal sealed record ImportRow(Guid Id, string Type, string Title, string Identity, Taste Before, Taste After);
+// Another version of a title, as it was before an import changed it.
+internal sealed record VersionState(Guid Id, bool Played, long Position, DateTime? LastPlayed);
+
+// "Versions" are read just before they are changed, so that this can be undone.
+internal sealed record ImportRow(Guid Id, string Type, string Title, string Identity, Taste Before, Taste After, VersionState[]? Versions = null);
 
 internal static class ProviderImport
 {

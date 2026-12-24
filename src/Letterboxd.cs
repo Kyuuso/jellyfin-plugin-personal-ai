@@ -64,7 +64,7 @@ public sealed partial class PersonalAIController
         };
         var results = library.GetUserRootFolder().GetItems(query);
         var visible = results.Items.Where(i => i.IsVisibleStandalone(owner)).ToArray();
-        var states = userData.GetUserDataBatch(visible, owner);
+        var states = Versions.Shown(userData, visible, owner);
         var items = visible.Where(i => states.TryGetValue(i.Id, out var s) && s.Played).Select(i =>
         {
             var ids = Recommendations.ExternalIds(i.ProviderIds);
