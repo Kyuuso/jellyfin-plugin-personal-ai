@@ -183,6 +183,8 @@ node --check src/Web/wrapped.js
 node --check src/Web/shared.js
 ```
 
+`Engine.dll` acepta los nombres de sus partes, como `Engine.dll titles edges`, para ejecutar varias a la vez.
+
 La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Añade también una canción de tres minutos en `/media/Music/`. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
 
 Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` y `node tests/wrapped.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
