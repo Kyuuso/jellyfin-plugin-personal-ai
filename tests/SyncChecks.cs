@@ -1264,11 +1264,24 @@ internal static class SyncChecks
             a.Accept(from, ProgressPoint.New(Guid.NewGuid(), 1, movie, 40 * minute, false, now, []));
             a.Files[from] = new(a.Known(from)!.Id, holder);
             if (restarted) check(a.Restart(from, holder), "it is started again");
-            else a.Imported[from] = 10 * minute;
+            a.Imported[from] = 10 * minute;
             check(a.Move(from, to, -1, other ? file : holder, id => id == holder) && a.IsRestarted(to) == (restarted && other)
                 && a.Files.Single() is { } left && left.Key == to && left.Value.File == holder && a.Imported.Count == 0,
                 $"it is still started again only if another file shows the title, {restarted} {other}");
         }
+        // An import counts while the title shows it.
+        foreach (var shown in new[] { -1, 0, 20 * minute })
+        {
+            var a = new SyncAccount();
+            a.Accept(from, ProgressPoint.New(Guid.NewGuid(), 1, movie, 40 * minute, false, now, []));
+            check(a.Restart(from), "it is started again");
+            a.Imported[from] = a.Baseline[from] = -1;
+            check(a.Move(from, to, shown, to) && a.Imported.ContainsKey(to) == (shown == -1) && a.Baseline.ContainsKey(to) == (shown == -1) && a.Expected(to) == (shown == -1 ? -1 : shown == 0 ? 0 : 40 * minute),
+                $"an import is over when the title that gets another ID does not show it, {shown}");
+        }
+        var linked = new SyncAccount();
+        linked.Baseline[from] = 10 * minute;
+        check(linked.Move(from, to, 20 * minute, to) && linked.Baseline.GetValueOrDefault(to) == 20 * minute && linked.Imported.Count == 0, "without a known event, it is what the title had before the link");
         // The clock of the server where the user chose may be behind, or what was chosen is older than the choice.
         foreach (var dates in new (int Choice, int Event)[] { (5, 0), (0, 5) })
         {

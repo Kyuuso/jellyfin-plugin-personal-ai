@@ -715,14 +715,13 @@ internal sealed record SyncAccount
         Rekey(Covered);
         Conflicts = [.. Conflicts.Where(c => c.Item != to).Select(c => c.Item == from ? c with { Item = to } : c)];
         Hold(to, holder);
+        // What an import left there, or what it had before the link, is over when the title does not show it any more.
+        if (Known(to) != null)
+            foreach (var states in new[] { Imported, Baseline })
+                if (states.TryGetValue(to, out var state) && state != shown) states.Remove(to);
         if (kept) return true;
         // This file has a state of its own. What others played is written there again. See SyncLibrary.Inspect.
-        if (Known(to) != null)
-        {
-            Restarted.Remove(to);
-            Baseline.Remove(to);
-            Imported.Remove(to);
-        }
+        if (Known(to) != null) Restarted.Remove(to);
         else if (Baseline.ContainsKey(to)) Baseline[to] = shown;
         else Imported[to] = shown;
         return true;

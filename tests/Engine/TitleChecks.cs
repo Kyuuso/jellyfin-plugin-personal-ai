@@ -602,6 +602,29 @@ internal static class TitleChecks
             check(b.Show(1) == (rate ? "B=50" : "B=60") && a.Account.Conflicts.Count == 0,
                 $"a title started again is still so with another ID, rate {rate}: {b.Show(1)} {a.Account.Conflicts.Count}");
         }
+        // Another plugin marks the main version of a title that was started again, and that file is deleted.
+        foreach (var old in new[] { 0, 20 })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var (version, other) = (a.Version(1), a.Version(1));
+            if (old > 0) a.Quiet(other, false, old, DateTime.UtcNow.AddDays(-300));
+            await net.Poll();
+            a.Play(version, 50);
+            await net.Poll();
+            a.Begin(version);
+            a.Play(version, 0);
+            await net.Poll();
+            a.Bring(1, DateTime.UtcNow);
+            await net.Poll();
+            a.Delete(1);
+            a.Join(version, null);
+            a.Join(other, version);
+            await net.Poll();
+            a.Mark(version, true);
+            await net.Poll();
+            check(b.Show(1) == "B=seen", $"the user marks it, which is not what the other plugin did, {old}: {b.Show(1)}");
+        }
         // A program, or another plugin, empties every file of the title.
         foreach (var plugin in new[] { false, true })
             foreach (var played in new[] { -1, 50 })
