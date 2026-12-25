@@ -325,12 +325,14 @@
             script.onerror = () => { script.remove(); arriving = undefined; fail(Error('No se pudo cargar el Wrapped. Vuelve a intentarlo.')); };
             document.head.append(script);
         }));
+        const inJellyfin = path => new URL('../' + path, root).href;
+        const apps = 'en Moonfin y en las demás aplicaciones que muestren los canales de Jellyfin';
         // "opener" is off while this loads, so it has lost the focus, and gets it back when the Wrapped closes.
         async function openWrapped(opener, year, years, who) {
             const [data] = await Promise.all([wrapped('GET', who + '/' + year), wrappedScript()]);
             if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
             await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
-                url: path => new URL('../' + path, root).href, back: opener, link: who.startsWith('/Users/') ? null : {
+                url: inJellyfin, back: opener, link: who.startsWith('/Users/') ? null : {
                     ask: '¿Crear un enlace para compartir? Quien lo tenga podrá ver estas pantallas sin cuenta, con ' + (who ? 'su' : 'tu') +
                         ' nombre, los títulos y las horas vistas. No incluye la clasificación. Caduca a los 30 días y puedes anularlo antes en tu perfil.',
                     create: async pages => {
@@ -339,12 +341,13 @@
                         return { address: linkAddress(made), about: linkUntil(made) + (local ? ' Has abierto Jellyfin con una dirección de tu red, ' +
                             'así que solo funcionará en ella. Para compartirlo fuera, créalo desde la dirección pública.' : '') };
                     }
-                }, video: who ? null : {
-                    ask: '¿Crear un vídeo con estas pantallas? Aparecerá en Moonfin y en las demás aplicaciones que muestren los canales de Jellyfin, como una biblioteca más de tu cuenta. ' +
-                        'Los otros usuarios no la verán.',
+                }, video: who.startsWith('/Guests/') ? null : {
+                    text: who ? 'Vídeo para sus apps' : 'Vídeo para mis apps',
+                    ask: '¿Crear un vídeo con estas pantallas' + (who ? ' para ' + t(data,'Name') : '') + '? Aparecerá ' + apps + ', como una biblioteca más de ' +
+                        (who ? 'su' : 'tu') + ' cuenta. Los otros usuarios no la verán' + (who ? ', y podrá quitarlo en su perfil.' : '.'),
                     create: async (pages, tracks) => {
-                        await wrapped('POST', '/' + year + '/Video', { Pages: pages, Tracks: tracks });
-                        showVideos();
+                        await wrapped('POST', who + '/' + year + '/Video', { Pages: pages, Tracks: tracks });
+                        if (who) showTheirs(); else showVideos();
                         return 'El servidor está montando el vídeo. Puede tardar unos minutos, y puedes cerrar esto. En tu perfil verás cuándo está listo.';
                     }
                 } });
@@ -413,6 +416,60 @@
             clearTimeout(again);
             if (working) again = setTimeout(() => { if (area.isConnected) showVideos(); }, 4000);
         }
+        // The ones of the others, for an administrator, who can make them but not withdraw them.
+        const theirs = async () => (await wrapped('GET', '/Users/Videos')).filter(person => normalized(t(person,'Id')) !== id);
+        const named = names => new Intl.ListFormat('es').format(names.length > 10 ? [...names.slice(0, 9), names.length - 9 + ' más'] : names);
+        // "told" is what was said while the server makes them, and goes when they are ready.
+        let theirsArea, later, told;
+        async function showTheirs() {
+            const fresh = turn('Theirs'), area = theirsArea;
+            const people = await theirs().catch(() => null);
+            if (!fresh()) return;
+            area.replaceChildren();
+            if (!people) return line(area, 'p', 'No se pudieron leer los vídeos de otras personas. Vuelve a intentarlo más tarde.');
+            const videos = people.flatMap(person => t(person,'Videos').map(video => ({ person, year: t(video,'Year'), state: t(video,'State') })));
+            const names = some => [...new Set(videos.filter(some).map(video => t(video.person,'Name')))].join(', ');
+            if (videos.length) line(line(area, 'p', ''), 'strong', 'Vídeos de otras personas');
+            for (const year of [...new Set(videos.map(video => video.year))].sort((a, b) => b - a)) {
+                const said = [['Ready', 'Listos'], ['Working', 'Preparándose'], ['Failed', 'No se pudieron crear']]
+                    .map(([state, text]) => [text, names(video => video.year === year && video.state === state)]).filter(([, who]) => who);
+                line(area, 'p', 'Wrapped de ' + year + '. ' + said.map(([text, who]) => text + ': ' + who + '.').join(' '));
+            }
+            const hidden = names(video => video.state === 'Ready' && t(video.person,'Hidden'));
+            const waiting = names(video => video.state === 'Ready' && !t(video.person,'Hidden') && t(video.person,'Restart'));
+            if (hidden) line(area, 'small', 'No pueden verlo, porque su cuenta no tiene acceso a los canales de Jellyfin: ' + hidden + '.');
+            if (waiting) line(area, 'small', 'Lo verán cuando se reinicie Jellyfin: ' + waiting + '.');
+            clearTimeout(later);
+            if (videos.some(video => video.state === 'Working')) later = setTimeout(() => { if (area.isConnected) showTheirs(); }, 4000);
+            else if (told && yearlyStatus.textContent === told) yearlyStatus.textContent = told = '';
+        }
+        // This browser draws the screens of each one, and the server makes the videos later, one by one.
+        async function filmOthers(year) {
+            const [people, have] = await Promise.all([wrapped('GET', '/Users'), theirs(), wrappedScript()]);
+            const lacking = new Set(have.filter(person => !t(person,'Videos').some(video => t(video,'Year') === year && t(video,'State') !== 'Failed'))
+                .map(person => t(person,'Id')));
+            const chosen = people.filter(person => lacking.has(t(person,'Id')) && t(person,'Years')?.includes(year));
+            if (!chosen.length) { yearlyStatus.textContent = 'No falta ningún vídeo de ' + year + '.'; return; }
+            const names = chosen.map(person => t(person,'Name'));
+            if (!confirm('¿Crear el vídeo del Wrapped de ' + year + ' para ' + named(names) + '? Aparecerá ' + apps + '. Cada persona verá solo el suyo, y podrá quitarlo en su perfil.')) return;
+            const failed = [];
+            let reason;
+            for (const [i, person] of chosen.entries()) {
+                yearlyStatus.textContent = 'Preparando las pantallas de ' + names[i] + ' (' + (i + 1) + ' de ' + chosen.length + '). No cierres el perfil…';
+                const who = '/Users/' + t(person,'Id') + '/' + year;
+                try {
+                    const { pages, tracks } = await window.PersonalAIWrapped.film(await wrapped('GET', who),
+                        { url: inJellyfin, first: year === Math.min(...t(person,'Years')) });
+                    if (!node.isConnected) return;
+                    await wrapped('POST', who + '/Video', { Pages: pages, Tracks: tracks });
+                } catch (error) { failed.push(names[i]); reason = error.message; }
+            }
+            const sent = chosen.length - failed.length;
+            yearlyStatus.textContent = [sent && 'El servidor está montando ' + (sent > 1 ? sent + ' vídeos, de uno en uno' : 'el vídeo') + '. Ya puedes cerrar el perfil.',
+                failed.length && 'No se pudo con ' + named(failed) + '. ' + reason].filter(Boolean).join(' ');
+            told = failed.length ? '' : yearlyStatus.textContent;
+            await showTheirs();
+        }
         // A year appears when it has ended.
         function yearButtons(parent, years, user) {
             if (!years) return line(parent, 'p', 'Su historial no se puede leer ahora. Vuelve a intentarlo más tarde.');
@@ -449,7 +506,7 @@
                 if (on.isConnected) { on.disabled = false; if (!saved) on.checked = !on.checked; }
                 refocus();
             };
-            line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Si lo usan tres personas o más, tus horas de vídeo ' +
+            line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped y crear su vídeo para tu cuenta. Si lo usan tres personas o más, tus horas de vídeo ' +
                 'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado, se anulan tus enlaces y se quitan tus vídeos.');
             if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
             const years = t(info,'Years');
@@ -474,7 +531,8 @@
         async function showOthers(area) {
             line(area, 'small', 'Cargando la lista de otras personas…');
             const lists = await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null)));
-            // When the block was drawn again meanwhile, this area is no longer there.
+            // The block was drawn again meanwhile, with another area for these.
+            if (!area.isConnected) return;
             area.replaceChildren();
             const [people, guests] = lists.map(list => list || []);
             const others = [...people.filter(person => normalized(t(person,'Id')) !== id).map(p => ['/Users/' + t(p,'Id'), t(p,'Name'), t(p,'Years')]),
@@ -488,6 +546,11 @@
                 const person = others.find(([value]) => value === pick.value);
                 if (person) yearButtons(choices, person[2], pick.value);
             };
+            const last = new Date().getFullYear() - 1;
+            theirsArea = line(area, 'div', '');
+            if (others.some(([who, , years]) => who.startsWith('/Users/') && years?.includes(last)))
+                area.insertBefore(button(area, 'Crear el vídeo de ' + last + ' para los demás', () => filmOthers(last), yearlyStatus), theirsArea);
+            showTheirs();
         }
         const fileMessage = get('.letterboxd-status');
         button(get('.letterboxd-import'), 'Preparar CSV', async () => {

@@ -550,13 +550,56 @@
         reader.readAsDataURL(blob);
     });
 
+    const image = source => new Promise(done => {
+        const image = new Image();
+        image.onload = () => done(image);
+        image.onerror = () => done(null);
+        image.src = source;
+    });
+    const cover = url => id => image(url(`Items/${id}/Images/Primary?maxHeight=960&quality=90`));
+
+    // The pictures of a screen, each one asked for once. With "again", one that did not arrive is asked for the next time.
+    function gallery(load, again) {
+        const loaded = new Map();
+        const one = id => {
+            if (!loaded.has(id)) loaded.set(id, load(id).then(found => {
+                if (!found && again) loaded.delete(id);
+                return found;
+            }));
+            return loaded.get(id);
+        };
+        return async page => new Map(await Promise.all([...new Set(page.covers)].filter(Boolean).map(async id => [id, await one(id)])));
+    }
+
+    // The screens as the server takes them.
+    async function drawn(s, pages, pictures, quality, draw = paint) {
+        const made = [];
+        for (const page of pages) {
+            const picture = document.createElement('canvas');
+            draw(picture, page, await pictures(page), s);
+            const blob = await new Promise(done => picture.toBlob(done, 'image/jpeg', quality));
+            if (!blob) throw Error('No se pudo crear la imagen.');
+            made.push({ Key: page.key, Alt: page.alt.slice(0, 2000), Image: await base64(blob) });
+        }
+        return made;
+    }
+
+    // What the server needs to make the video: all the screens, because only their owner sees it, and what can play.
+    const filmed = async (s, pages, pictures) => ({ pages: await drawn(s, pages, pictures, .9, wide), tracks: s.tracks.slice(0, 3) });
+
+    // The same without opening it, for the ones that an administrator makes one after another.
+    function film(data, { url, first = false, now }) {
+        const s = stats(data, now);
+        return filmed(s, screens(s, { first }), gallery(cover(url)));
+    }
+
     // The one that is open now.
     let current;
 
     // "url" gives the address of something in this Jellyfin, and "token" the session, which is never put in an address.
     // "back" gets the focus when this closes. The profile says which button it was, because it is off while this loads.
     // "link" is there when this one can be shared with a link: what to ask before, and how to create it. "video" is the same for the
-    // video that the apps of Jellyfin show.
+    // video that the apps of Jellyfin show, with the text of its button.
     async function open(data, { url, token, first = false, now, back = document.activeElement, link, video } = {}) {
         const s = stats(data, now);
         return show(s, screens(s, { first }), { url, token, first, back, link, video });
@@ -610,30 +653,18 @@
         // Some systems do not take more than ten at once. The first one says the least.
         press(footer, 'all', 'Compartir todas', '', () => share(pages.slice(-10)));
         if (link) press(footer, 'link', 'Crear enlace', '', publish);
-        if (video) press(footer, 'video', 'Vídeo para mis apps', '', film);
+        if (video) press(footer, 'video', video.text, '', record);
         const note = add(footer, 'div', 'note');
         note.setAttribute('role', 'status');
 
-        const loaded = new Map();
-        const image = source => new Promise(done => {
-            const image = new Image();
-            image.onload = () => done(image);
-            image.onerror = () => done(null);
-            image.src = source;
-        });
         async function bring(id) {
             let source, found = null;
             try { found = await image(source = URL.createObjectURL(await fetched(id))); } catch { }
             if (source) URL.revokeObjectURL(source);
-            // It is the whole screen, so it is asked for again the next time.
-            if (!found) loaded.delete(id);
             return found;
         }
-        const load = id => {
-            if (!loaded.has(id)) loaded.set(id, fetched ? bring(id) : image(url(`Items/${id}/Images/Primary?maxHeight=960&quality=90`)));
-            return loaded.get(id);
-        };
-        const pictures = async page => new Map(await Promise.all([...new Set(page.covers)].filter(Boolean).map(async id => [id, await load(id)])));
+        // In a link it is the whole screen, so it is asked for again.
+        const pictures = fetched ? gallery(bring, true) : gallery(cover(url));
 
         let index = -1, turn = 0, closed = false;
         async function go(to) {
@@ -695,28 +726,14 @@
             } finally { sharing = false; }
         }
 
-        // The screens as the server takes them.
-        async function drawn(pages, quality, draw = paint) {
-            const made = [];
-            for (const page of pages) {
-                const picture = document.createElement('canvas');
-                draw(picture, page, await pictures(page), s);
-                const blob = await new Promise(done => picture.toBlob(done, 'image/jpeg', quality));
-                if (!blob) throw Error('No se pudo crear la imagen.');
-                made.push({ Key: page.key, Alt: page.alt.slice(0, 2000), Image: await base64(blob) });
-            }
-            return made;
-        }
-
-        // All of them, because only the user sees this one.
-        async function film() {
+        async function record() {
             if (sharing || !confirm(video.ask)) return;
             sharing = true;
             note.textContent = 'Preparando el vídeo…';
             try {
-                const made = await drawn(pages, .9, wide);
+                const made = await filmed(s, pages, pictures);
                 if (closed) return;
-                const about = await video.create(made, s.tracks.slice(0, 3));
+                const about = await video.create(made.pages, made.tracks);
                 if (!closed) note.textContent = about;
             } catch (error) { note.textContent = error.message; }
             finally { sharing = false; }
@@ -728,7 +745,7 @@
             sharing = true;
             note.textContent = 'Creando el enlace…';
             try {
-                const made = await drawn(screens({ ...s, ranking: null, night: { ...s.night, latest: null } }, { first }), .8);
+                const made = await drawn(s, screens({ ...s, ranking: null, night: { ...s.night, latest: null } }, { first }), pictures, .8);
                 if (closed) return;
                 const { address, about } = await link.create(made);
                 if (closed) return;
@@ -831,5 +848,5 @@
         return { close, go, pages, node };
     }
 
-    window.PersonalAIWrapped = { open, shared, stats, screens, places };
+    window.PersonalAIWrapped = { open, film, shared, stats, screens, places };
 })();

@@ -31,7 +31,7 @@ async function run() {
     const last = new Date().getFullYear() - 1;
     let another = false;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false;
+    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false, theirs = [], tooLarge = '';
     let full = false, removed = false, hold, keys = [], listed = false;
     let keysFail = false, halfErased = false, preview;
     let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
@@ -175,11 +175,19 @@ async function run() {
             videos = [{Year:last,State:'Working'}];
         }
         else if (path === 'DELETE Wrapped/Videos/' + last) videos = [];
+        else if (path === 'GET Wrapped/Users/Videos') { assert.ok(yearly.Administrator); if (theirs === null) return {ok:false,status:500}; body = theirs; }
+        else if (/^POST Wrapped\/Users\/\w+\/\d+\/Video$/.test(path)) {
+            const [, , who, year] = path.split('/');
+            if (who === tooLarge) return {ok:false,status:413};
+            const sent = JSON.parse(opts.body);
+            assert.deepEqual(sent, {Pages:[{Key:'intro'}],Tracks:['t1']});
+            theirs = theirs.map(one => one.Id === who ? {...one, Videos:[{Year:+year,State:'Working'}]} : one);
+        }
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped' && halfErased) { yearly = {...yearly, Enabled:false}; return {ok:false,status:500}; }
         else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
         else if (path === 'GET Wrapped/Users/gone/' + last) return {ok:false,status:404};
-        else if (/^GET Wrapped\/((Users\/def|Guests\/g1)\/)?\d+$/.test(path)) body = {Asked:path};
+        else if (/^GET Wrapped\/((Users\/(def|two)|Guests\/g1)\/)?\d+$/.test(path)) body = {Asked:path,Name:'<img src=x>'};
         else throw Error(path);
         return { ok: true, status: body ? 200 : 204, json: () => body };
     };
@@ -571,6 +579,7 @@ async function run() {
     window.setTimeout = (run, ms, ...more) => ms === 4000 ? timers.push(run) : later(run, ms, ...more);
     await reopen();
     assert.ok(!/Vídeos para tus aplicaciones/.test(block.textContent) && !timers.length, 'nothing to say without videos');
+    assert.equal(filmed.text, 'Vídeo para mis apps');
     assert.match(filmed.ask, /Moonfin.*Los otros usuarios no la verán/);
     assert.match(await filmed.create([{Key:'intro'}], ['t1']), /puedes cerrar esto/);
     await tick();
@@ -610,7 +619,7 @@ async function run() {
     window.setTimeout = later;
     yearly.Years = [last - 1];
     await reopen();
-    const pick = block.querySelector('select');
+    let pick = block.querySelector('select');
     assert.deepEqual([...pick.options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new', '/Users/busy', '/Guests/g1'], 'an administrator can choose another user');
     assert.equal(block.querySelector('img'), null);
     const choose = async value => { pick.value = value; pick.onchange(); await tick(); };
@@ -628,7 +637,68 @@ async function run() {
     await choose('/Users/def');
     await click('Ver el Wrapped de ' + last);
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Users/def/' + last);
-    assert.ok(offered === null && filmed === null, 'nobody shares the Wrapped of another account');
+    assert.equal(offered, null, 'nobody shares the Wrapped of another account');
+    // But an administrator can make its video, which goes to the account of that person.
+    {
+    const settle = async () => { for (let i = 0; i < 12; i++) await tick(); };
+    theirs = [{Id:'abc',Name:'Yo',Videos:[{Year:last,State:'Ready'}]},{Id:'def',Name:'<img src=x>',Videos:[]},{Id:'gone',Name:'Borrada',Videos:[]},{Id:'new',Name:'Nueva',Videos:[]},{Id:'busy',Name:'Ocupada',Videos:[]}];
+    const waits = [], usual = window.setTimeout;
+    window.setTimeout = (run, ms, ...more) => ms === 4000 ? waits.push(run) : usual(run, ms, ...more);
+    assert.equal(filmed.text, 'Vídeo para sus apps');
+    assert.match(filmed.ask, /para <img src=x>\?.*su cuenta.*podrá quitarlo/);
+    const mine = JSON.stringify(videos);
+    assert.match(await filmed.create([{Key:'intro'}], ['t1']), /puedes cerrar esto/);
+    await tick();
+    assert.equal(JSON.stringify(videos), mine, 'and not to its own');
+    assert.match(block.textContent, new RegExp('Vídeos de otras personasWrapped de ' + last + '\\. Preparándose: <img src=x>\\.'));
+    assert.equal(waits.length, 1);
+    theirs[1].Videos = [{Year:last,State:'Ready'}];
+    Object.assign(theirs[3], {Hidden:true,Videos:[{Year:last,State:'Ready'}]});
+    Object.assign(theirs[4], {Restart:true,Videos:[{Year:last,State:'Ready'},{Year:last - 1,State:'Failed'}]});
+    waits.pop()(); await tick();
+    assert.match(block.textContent, new RegExp('Wrapped de ' + last + '\\. Listos: <img src=x>, Nueva, Ocupada\\.Wrapped de ' + (last - 1) + '\\. No se pudieron crear: Ocupada\\.'));
+    assert.match(block.textContent, /no tiene acceso a los canales de Jellyfin: Nueva\.Lo verán cuando se reinicie Jellyfin: Ocupada\./);
+    assert.ok(!waits.length && !/Yo/.test(block.textContent), 'the own one has its own list');
+    // All of them at once. Whoever has one, or nothing in that year, is left out.
+    const made = [], everyone = 'Crear el vídeo de ' + last + ' para los demás';
+    window.PersonalAIWrapped.film = async (data, options) => { made.push([data.Asked, options.first, options.url('Items/1')]); return { pages: [{Key:'intro'}], tracks: ['t1'] }; };
+    people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'two',Name:'Eva',Years:[last - 1,last]},
+        {Id:'new',Name:'Nueva',Years:[]},{Id:'busy',Name:'Ocupada',Years:null},{Id:'has',Name:'Hecha',Years:[last]}];
+    theirs = people.map(one => ({Id:one.Id,Name:one.Name,Videos:one.Id === 'has' ? [{Year:last,State:'Ready'}] : one.Id === 'def' ? [{Year:last,State:'Failed'}] : []}));
+    await reopen();
+    approved = false;
+    await click(everyone); await settle();
+    assert.match(prompt, /para <img src=x>, Borrada y Eva\?.*solo el suyo/);
+    assert.ok(!made.length, 'it asks first');
+    approved = true;
+    await click(everyone); await settle();
+    const said = () => block.querySelector('[role=status]').textContent;
+    assert.deepEqual(made, [['GET Wrapped/Users/def/' + last, true, 'https://example.test/jellyfin/Items/1'], ['GET Wrapped/Users/two/' + last, false, 'https://example.test/jellyfin/Items/1']]);
+    assert.match(said(), /montando 2 vídeos, de uno en uno\. Ya puedes cerrar el perfil\. No se pudo con Borrada\./, 'one that fails does not stop the rest');
+    assert.match(block.textContent, new RegExp('Listos: Hecha\\. Preparándose: <img src=x>, Eva\\.'));
+    assert.equal(block.querySelector('img'), null);
+    // Too large for the proxy.
+    theirs = theirs.map(one => ({...one, Videos:one.Id === 'two' ? [] : [{Year:last,State:'Ready'}]}));
+    tooLarge = 'two';
+    await click(everyone); await settle();
+    assert.match(said(), /^No se pudo con Eva\. .*20 MB/);
+    tooLarge = '';
+    await click(everyone); await settle();
+    assert.match(said(), /^El servidor está montando el vídeo\. Ya/);
+    theirs = theirs.map(one => ({...one, Videos:[{Year:last,State:'Ready'}]}));
+    waits.pop()(); await settle();
+    assert.equal(said(), '', 'it is not said when it is over');
+    await click(everyone); await settle();
+    assert.match(said(), new RegExp('No falta ningún vídeo de ' + last));
+    theirs = null;
+    await reopen();
+    assert.match(block.textContent, /No se pudieron leer los vídeos de otras personas/);
+    theirs = [];
+    people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]},{Id:'busy',Name:'Ocupada',Years:null}];
+    window.setTimeout = usual;
+    await reopen();
+    pick = block.querySelector('select');
+    }
     await choose('/Users/gone');
     await click('Ver el Wrapped de ' + last);
     assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/, 'a deleted account is only an error');

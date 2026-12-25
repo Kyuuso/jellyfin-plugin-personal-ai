@@ -483,7 +483,8 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=admin, expect=(404,))
     agent = api("/AI/Keys", "POST", {"Name": "Agent", "Permissions": {"History": True}}, admin)
     for path in ("/AI/Wrapped", f"/AI/Wrapped/{year}", "/AI/Wrapped/Users", f"/AI/Wrapped/Users/{uid}/{year}",
-                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}", "/AI/Wrapped/Links", "/AI/Wrapped/Videos"):
+                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}", "/AI/Wrapped/Links", "/AI/Wrapped/Videos",
+                 "/AI/Wrapped/Users/Videos"):
         api(path, key=agent["Key"], expect=(401, 403))
         api(path, token=admin, key=agent["Key"], expect=(403,))
     api("/AI/Keys/" + agent["Id"], "DELETE", token=admin)
@@ -538,8 +539,8 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     channel = lambda who: [v for v in api("/UserViews", token=who)["Items"] if v["Type"] == "Channel"]
     state = lambda: [(v["Year"], v["State"]) for v in api("/AI/Wrapped/Videos", token=token)["Videos"]]
 
-    def made():
-        api(film, "POST", frames, token, expect=(202,))
+    def made(path=film, who=token):
+        api(path, "POST", frames, who, expect=(202,))
         for _ in range(120):
             if state() != [(year, "Working")]:
                 break
@@ -578,7 +579,24 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
             break
         time.sleep(0.25)
     assert state() == [(year, "Failed")] and channel(token) == []
-    made()
+
+    # An administrator can make the one of somebody who has it on. It goes to the account of that person.
+    others = f"/AI/Wrapped/Users/{uid}/{year}/Video"
+    everyone = lambda: [(v["Id"], v["Name"], [(m["Year"], m["State"]) for m in v["Videos"]]) for v in api("/AI/Wrapped/Users/Videos", token=admin)]
+    assert everyone() == [(uid, "Demo", [(year, "Failed")])]
+    api("/AI/Wrapped/Users/Videos", token=token, expect=(403,))
+    api(others, "POST", frames, expect=(401, 403))
+    api(others, "POST", frames, token=token, expect=(403,))
+    api(others, "POST", {"Pages": [{**screen, "Image": base64.b64encode(b"<svg onload=x>").decode()}]}, token=admin, expect=(400,))
+    api(f"/AI/Wrapped/Users/{uid}/{year - 1}/Video", "POST", frames, token=admin, expect=(404,))
+    for stranger in (admin_id, uuid.uuid4().hex):
+        api(f"/AI/Wrapped/Users/{stranger}/{year}/Video", "POST", frames, token=admin, expect=(404,))
+    made(others, admin)
+    assert everyone() == [(uid, "Demo", [(year, "Ready")])]
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=admin, expect=(404,))
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=token)
+    assert state() == [] and channel(token) == [], "and that person can take it away"
+    made(others, admin)
 
     # A title that the user can no longer see keeps its row, without its cover.
     policy.update(EnableAllFolders=False, EnabledFolders=[])
@@ -586,10 +604,12 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     hidden = api(f"/AI/Wrapped/{year}", token=token)
     assert len(hidden["Rows"]) == 2 and hidden["Visible"] == []
     api("/AI/Wrapped", "POST", {"Enabled": False}, token)
-    assert api("/AI/Wrapped", token=token)["Years"] and api("/AI/Wrapped/Users", token=admin) == []
+    assert api("/AI/Wrapped", token=token)["Years"] and api("/AI/Wrapped/Users", token=admin) == [] and everyone() == []
+    api(others, "POST", frames, token=admin, expect=(404,))
     api("/AI/Wrapped", "POST", {"Enabled": True}, token)
     api("/AI/Wrapped/Shared/Data", link=off, expect=(404,))
     assert state() == [] and channel(token) == [], "off takes the videos away"
+    assert everyone() == [(uid, "Demo", [])]
     made()
     erased = api(create, "POST", screens, token)["Token"]
     api("/AI/Wrapped/Shared/Data", link=erased)

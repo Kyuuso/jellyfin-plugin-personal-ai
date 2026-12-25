@@ -127,14 +127,20 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     public IActionResult Withdraw(Guid link) => Caller is not { } id ? StatusCode(403)
         : Links.Remove(l => l.Id == link && (l.Owner == id || User.IsInRole("Administrator"))) ? NoContent() : NotFound();
 
-    // A video of the same screens, for the apps of Jellyfin that cannot open the profile. Only for the user who asks for it.
+    // A video of the same screens, for the apps of Jellyfin that cannot open the profile.
     [Authorize, HttpPost("{year:int:range(2000,2200)}/Video"), RequestSizeLimit(16 * 1024 * 1024)]
-    public IActionResult Film(int year, [FromBody] WrappedVideo request)
+    public IActionResult Film(int year, [FromBody] WrappedVideo request) => Caller is { } id ? Record(id, year, request) : StatusCode(403);
+
+    // An administrator can make the one of somebody whose Wrapped they can see. The video is only in the account of that person.
+    [Authorize(Policy = Policies.RequiresElevation), HttpPost("Users/{user:guid}/{year:int:range(2000,2200)}/Video"), RequestSizeLimit(16 * 1024 * 1024)]
+    public IActionResult Film(Guid user, int year, [FromBody] WrappedVideo request) => Caller == null ? StatusCode(403) : Record(user, year, request);
+
+    private IActionResult Record(Guid owner, int year, WrappedVideo request)
     {
-        if (Caller is not { } id || users.GetUserById(id) is not { } user) return StatusCode(403);
-        if (!Store.Enabled(id) || PlayYears.With(Store, id, TimeZoneInfo.Local)?.Contains(year) != true) return NotFound();
+        if (users.GetUserById(owner) is not { } user || !Store.Enabled(owner)
+            || PlayYears.With(Store, owner, TimeZoneInfo.Local)?.Contains(year) != true) return NotFound();
         if (!Drawn(request.Pages!)) return BadRequest();
-        return Films.Start(id, year, [.. request.Pages!.Select(p => (p.Alt!, p.Image!))], request.Tracks?.Select(t => Song(t, user)).FirstOrDefault(s => s != null))
+        return Films.Start(owner, year, [.. request.Pages!.Select(p => (p.Alt!, p.Image!))], request.Tracks?.Select(t => Song(t, user)).FirstOrDefault(s => s != null))
             ? Accepted() : Conflict(new { Status = "Working" });
     }
 
@@ -142,21 +148,27 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     private string? Song(Guid track, User user) => library.GetItemById(track) is Audio { Path: { Length: > 0 } path } song
         && (song.OwnerId == Guid.Empty ? song : library.GetItemById(song.OwnerId))?.IsVisibleStandalone(user) == true && System.IO.File.Exists(path) ? path : null;
 
-    // "Restart" when Jellyfin has to start again to show the channel, and "Hidden" when the account cannot see the channels.
     [Authorize, HttpGet("Videos")]
-    public IActionResult Recorded()
+    public IActionResult Recorded() => Caller is { } id && users.GetUserById(id) is { } user ? Ok(Recorded(user)) : StatusCode(403);
+
+    // Of everybody, so that an administrator knows who has none.
+    [Authorize(Policy = Policies.RequiresElevation), HttpGet("Users/Videos")]
+    public IActionResult AllRecorded() => Caller == null ? StatusCode(403)
+        : Ok(users.GetUsers().Where(u => Store.Enabled(u.Id)).OrderBy(u => u.Username).Select(Recorded).ToArray());
+
+    // "Restart" when Jellyfin has to start again to show the channel, and "Hidden" when the account cannot see the channels.
+    private object Recorded(User user)
     {
-        if (Caller is not { } id || users.GetUserById(id) is not { } user) return StatusCode(403);
-        var channel = services.GetRequiredService<PlayChannels>().Find(id);
-        var now = Films.Now(id);
-        var made = services.GetRequiredService<PlayVideos>().List(id).Where(v => v.Year != now?.Year).Select(v => new { v.Year, State = "Ready" });
+        var channel = services.GetRequiredService<PlayChannels>().Find(user.Id);
+        var now = Films.Now(user.Id);
+        var made = services.GetRequiredService<PlayVideos>().List(user.Id).Where(v => v.Year != now?.Year).Select(v => new { v.Year, State = "Ready" });
         if (now is { } job) made = made.Append(new { job.Year, State = job.Failed ? "Failed" : "Working" });
-        return Ok(new
+        return new
         {
-            Channel = channel?.Name ?? "Wrapped de " + user.Username, Restart = channel == null,
+            Id = user.Id.ToString("N"), Name = user.Username, Channel = channel?.Name ?? "Wrapped de " + user.Username, Restart = channel == null,
             Hidden = !user.HasPermission(PermissionKind.EnableAllChannels) && !(channel != null && Allowed(user, channel.Name)),
             Videos = made.OrderByDescending(v => v.Year).ToArray()
-        });
+        };
     }
 
     private bool Allowed(User user, string channel) =>
@@ -197,7 +209,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
         && users.GetUserById(link.Owner) is { } owner && !owner.HasPermission(PermissionKind.IsDisabled)
         && (link.Guest is { } person ? Guest(person) != null : Store.Enabled(link.Owner)) ? link : null;
 
-    // An administrator can look, and nothing else.
+    // An administrator can look, and make the video, and nothing else.
     [Authorize(Policy = Policies.RequiresElevation), HttpGet("Users")]
     public IActionResult People() => Caller == null ? StatusCode(403) : Ok(users.GetUsers().Where(u => Store.Enabled(u.Id)).OrderBy(u => u.Username)
         .Select(u => new { Id = u.Id.ToString("N"), Name = u.Username, Years = PlayYears.With(Store, u.Id, TimeZoneInfo.Local) }).ToArray());

@@ -396,7 +396,7 @@ async function links() {
     };
     const sizes = [], blob = window.HTMLCanvasElement.prototype.toBlob;
     window.HTMLCanvasElement.prototype.toBlob = function (...all) { sizes.push([this.width, this.height]); blob.apply(this, all); };
-    const video = { ask: '¿Vídeo?', create: async (pages, tracks) => { sent = [pages, tracks]; return 'En marcha.'; } };
+    const video = { text: 'Vídeo para sus apps', ask: '¿Vídeo?', create: async (pages, tracks) => { sent = [pages, tracks]; return 'En marcha.'; } };
     const filmed = await api.open(data([...nights, song('C', 'G', '2026-03-02T10:00:00Z', { Item: 'c1' })], { Visible: ['c1'], Ranking: { Hours: [30, 3, 1], Place: 2 } }), { ...options, video });
     const film2 = filmed.node.querySelector('.video'), said = filmed.node.querySelector('.note');
     sent = undefined;
@@ -412,6 +412,14 @@ async function links() {
     same(sent[1], ['c1'], 'and what plays');
     // The first screen splits between the two: 400 x 500 and 800 x 100, in the middle of 1920.
     same(placed.slice(0, 2), [[100, 200, 400, 500, 295, 330, 400, 500], [100, 1400, 800, 100, 825, 530, 800, 100]], 'one beside the other');
+    assert.equal(film2.textContent, 'Vídeo para sus apps');
+    // The same for an administrator who makes many, without opening any.
+    const [before, wideOnes] = [doc.querySelectorAll('.ai-wrapped').length, sizes.length];
+    const alone = await api.film(data([...nights, song('C', 'G', '2026-03-02T10:00:00Z', { Item: 'c1' })], { Visible: ['c1'], Ranking: { Hours: [30, 3, 1], Place: 2 } }), { url: options.url, now: options.now });
+    same(alone.pages.map(p => [p.Key, p.Alt]), sent[0].map(p => [p.Key, p.Alt]), 'with the same screens');
+    same(alone.tracks, sent[1], 'and the same music');
+    assert.equal(doc.querySelectorAll('.ai-wrapped').length, before, 'and nothing opens');
+    assert.ok(sizes.length === wideOnes + alone.pages.length && sizes.every(([w, h]) => w === 1920 && h === 1080));
     video.create = async () => { throw Error('Ya hay otro.'); };
     film2.click();
     await until(() => said.textContent === 'Ya hay otro.');
