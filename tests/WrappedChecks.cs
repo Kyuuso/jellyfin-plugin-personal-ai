@@ -372,6 +372,22 @@ internal static class WrappedChecks
         check(store.Read(user, 2025).Length == 2, "wrapped: a cleaning that fails does not stop the import");
         Directory.Delete(store.ImportFile + ".tmp");
 
+        // Nothing to take out, so there is nothing to write either. The file can be long, and this is done on every start.
+        File.WriteAllLines(store.ImportFile, [Line(user, "u2"), "not json"]);
+        Directory.CreateDirectory(store.ImportFile + ".tmp");
+        check(!Fails(() => { try { store.Tidy(); } catch (UnauthorizedAccessException ex) { throw new IOException("", ex); } })
+            && File.ReadAllLines(store.ImportFile).Length == 2, "wrapped: a clean import file is not written again");
+        Directory.Delete(store.ImportFile + ".tmp");
+
+        // The years of an account are read once, and again only after something changes in it.
+        check(PlayYears.With(store, third, TimeZoneInfo.Utc) is [2025, 2026], "wrapped: the years of an account");
+        using (Lock(Of(third, "2026.jsonl")))
+            check(PlayYears.With(store, third, TimeZoneInfo.Utc) is [2025, 2026], "wrapped: are not read from the disk each time");
+        store.Add(third, Row("next", new(2028, 1, 1, 5, 0, 0, DateTimeKind.Utc)), false);
+        check(PlayYears.With(store, third, TimeZoneInfo.Utc) is [2025, 2026, 2028], "wrapped: a playback of another year is seen at once");
+        check(PlayYears.With(store, third, TimeZoneInfo.CreateCustomTimeZone("late", TimeSpan.FromHours(-14), "late", "late")) is [2025, 2026, 2027],
+            "wrapped: and so is another time zone");
+
         // What belongs to nobody. The rest of the folder is not touched.
         Directory.CreateDirectory(Path.Combine(folder, "notes"));
         File.WriteAllText(Of(gone, "2025.jsonl"), "");
@@ -606,6 +622,14 @@ internal static class WrappedChecks
         Leave([.. Enumerable.Range(0, 5000).Select(i => Line(many, "m" + i, "2025-05-01T00:00:00Z"))]);
         var before = reads;
         check(import.Run().Imported == 5000 && Ids(many).Length == 5000 && reads == before + 1, "wrapped: a long history is read in parts, and the library once");
+        check(PlayYears.With(store, many, TimeZoneInfo.Utc) is [2025], "wrapped: its years are known");
+        // The same rows again far away in the file, in another part of it, and some new ones.
+        Leave([.. Enumerable.Range(0, 5000).Concat(Enumerable.Range(4000, 1500)).Concat(Enumerable.Range(0, 5500)).Select(i => Line(many, "m" + i, i < 5000 ? "2025-05-01T00:00:00Z" : "2024-05-01T00:00:00Z"))]);
+        check(import.Run().Imported == 500 && Ids(many).Length == 5500 && store.Years(many).Sum(y => File.ReadAllLines(Path.Combine(folder, many.ToString("N"), y + ".jsonl")).Length) == 5500,
+            "wrapped: a row that comes twice, however far, is written once");
+        check(PlayYears.With(store, many, TimeZoneInfo.Utc) is [2024, 2025], "wrapped: what is imported changes the years");
+        store.Erase(many, active.AddDays(30));
+        check(PlayYears.With(store, many, TimeZoneInfo.Utc) is [], "wrapped: and so does erasing");
     }
 
     private static void Years(Action<bool, string> check, string folder)

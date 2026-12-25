@@ -31,7 +31,7 @@ async function run() {
     const last = new Date().getFullYear() - 1;
     let another = false;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [], guests = [], down = false;
+    let people = [], guests = [], down = false, slowList;
     let full = false, removed = false, hold, keys = [], listed = false;
     let keysFail = false, halfErased = false, preview;
     let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
@@ -159,7 +159,7 @@ async function run() {
         else if (down && path.includes('Wrapped')) return {ok:false,status:503};
         else if (path === 'GET Wrapped') body = yearly;
         else if (path === 'GET Wrapped/Users') { assert.ok(yearly.Administrator, 'only an administrator asks for the others'); body = people; }
-        else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); if (guests === null) return {ok:false,status:500}; body = guests; }
+        else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); await slowList; if (guests === null) return {ok:false,status:500}; body = guests; }
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped' && halfErased) { yearly = {...yearly, Enabled:false}; return {ok:false,status:500}; }
         else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
@@ -498,6 +498,23 @@ async function run() {
     people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]},{Id:'busy',Name:'Ocupada',Years:null}];
     guests = [{Id:'g1',Name:'Ana',Years:[last]}];
     await reopen();
+    // The lists of the others can take long, and its own Wrapped does not wait for them.
+    let arrive;
+    slowList = new Promise(done => { arrive = done; });
+    await reopen();
+    const own = block.querySelector('input[type=checkbox]');
+    assert.ok(own.checked && find('Borrar mis datos') && !block.querySelector('select'), 'its own Wrapped is there before the lists');
+    assert.match(block.textContent, /Cargando la lista de otras personas/);
+    own.focus();
+    arrive(); await tick(); await tick();
+    assert.ok(own.isConnected && doc.activeElement === own, 'and is not drawn again when they arrive');
+    assert.doesNotMatch(block.textContent, /Cargando la lista/);
+    // Drawn again before they arrive: the answer of the older one adds nothing.
+    slowList = new Promise(done => { arrive = done; });
+    await reopen(); await reopen();
+    arrive(); await tick(); await tick();
+    assert.equal(block.querySelectorAll('select').length, 1, 'the list is there once');
+    slowList = undefined;
     const pick = block.querySelector('select');
     assert.deepEqual([...pick.options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new', '/Users/busy', '/Guests/g1'], 'an administrator can choose another user');
     assert.equal(block.querySelector('img'), null);

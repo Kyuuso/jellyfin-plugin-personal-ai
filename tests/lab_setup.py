@@ -159,7 +159,7 @@ http {
     services['jf-'+s] = {'image':'jellyfin/jellyfin:12.4', 'pull_policy':'never','networks':[s],
         'environment': {'SSL_CERT_FILE':'/trust/ca.crt','DOTNET_PROCESSOR_COUNT':'2',
                         'PERSONAL_SYNC_KEY':base64.b64encode(secrets.token_bytes(32)).decode()},
-        'volumes':[f'./{s}/plugin:/config/plugins/PersonalAI_2.0.0.0', f'./{s}/keys:/config/data/personal-ai',
+        'volumes':[f'./{s}/plugin:/config/plugins/PersonalAI_2.1.0.0', f'./{s}/keys:/config/data/personal-ai',
                    f'./{s}/media:/media:ro','./ca.crt:/trust/ca.crt:ro']}
     if s in 'ab':
         services['jf-'+s]['environment'].update(JELLYFIN_PERSONAL_SEERR_URL='https://seerr.pai.test',

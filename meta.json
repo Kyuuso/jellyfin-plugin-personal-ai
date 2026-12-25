@@ -3,7 +3,7 @@
   "name": "Personal AI",
   "description": "Sincronización entre cuentas, peticiones en Seerr, resumen anual, claves por agente e importaciones con revisión personal.",
   "overview": "Sincronización personal e integraciones de IA",
-  "version": "2.0.0.0",
+  "version": "2.1.0.0",
   "targetAbi": "12.4.0.0",
   "category": "General",
   "status": "Active",

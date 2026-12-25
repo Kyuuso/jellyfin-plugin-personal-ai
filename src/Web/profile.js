@@ -350,10 +350,6 @@
         async function refreshWrapped() {
             const fresh = turn('Wrapped');
             const info = await wrapped('GET');
-            const admin = t(info,'Administrator');
-            // Its own Wrapped does not depend on the lists of the others, which fail when the import file cannot be read.
-            const lists = admin ? await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null))) : [[], []];
-            const [people, guests] = lists.map(list => list || []);
             if (!fresh()) return;
             yearly.replaceChildren();
             const on = toggle(yearly, 'Apuntar lo que veo y escucho', t(info,'Enabled'));
@@ -383,12 +379,22 @@
                 yearlyStatus.textContent = 'Datos borrados.';
                 refocus();
             }, yearlyStatus);
+            // Nobody waits for this, not even the button that drew the block again.
+            if (t(info,'Administrator')) showOthers(line(yearly, 'div', ''));
+        }
+        // Its own Wrapped does not depend on the lists of the others, which can take long, or fail when the import file cannot be read.
+        async function showOthers(area) {
+            line(area, 'small', 'Cargando la lista de otras personas…');
+            const lists = await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null)));
+            // When the block was drawn again meanwhile, this area is no longer there.
+            area.replaceChildren();
+            const [people, guests] = lists.map(list => list || []);
             const others = [...people.filter(person => normalized(t(person,'Id')) !== id).map(p => ['/Users/' + t(p,'Id'), t(p,'Name'), t(p,'Years')]),
                 ...guests.map(p => ['/Guests/' + t(p,'Id'), t(p,'Name') + ' (sin cuenta)', t(p,'Years')])];
-            if (lists.includes(null)) line(yearly, 'p', 'No se pudo leer la lista de otras personas. Vuelve a intentarlo más tarde.');
+            if (lists.includes(null)) line(area, 'p', 'No se pudo leer la lista de otras personas. Vuelve a intentarlo más tarde.');
             if (!others.length) return;
-            const pick = choose(yearly, 'Ver el Wrapped de otra persona', [['', 'Elige a alguien'], ...others], '');
-            const choices = line(yearly, 'div', '');
+            const pick = choose(area, 'Ver el Wrapped de otra persona', [['', 'Elige a alguien'], ...others], '');
+            const choices = line(area, 'div', '');
             pick.onchange = () => {
                 choices.replaceChildren();
                 const person = others.find(([value]) => value === pick.value);

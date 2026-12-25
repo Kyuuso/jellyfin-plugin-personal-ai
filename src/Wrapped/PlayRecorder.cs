@@ -11,7 +11,7 @@ namespace Jellyfin.Plugin.PersonalAI.Wrapped;
 
 // Listens to the players. UserDataSaved is not enough, since it also happens when a title is marked by hand.
 internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager library, PlayImport import,
-    PlayTracker tracker, ILogger<PlayRecorder> logger)
+    PlayTracker tracker, PlayStore store, PlayGuests guests, ILogger<PlayRecorder> logger)
     : IHostedService, IDisposable
 {
     private Timer? _sweeper;
@@ -23,8 +23,16 @@ internal sealed class PlayRecorder(ISessionManager sessions, ILibraryManager lib
         sessions.PlaybackStopped += OnStop;
         _sweeper = new(_ => Try(tracker.Sweep), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
         // Jellyfin must not wait for it to start.
-        _ = Task.Run(() => import.Start(logger), cancellationToken);
+        _ = Task.Run(() => { import.Start(logger); Prepare(); }, cancellationToken);
         return Task.CompletedTask;
+    }
+
+    // What an administrator sees in the profile, so that the first one to open it does not wait for the whole history.
+    private void Prepare()
+    {
+        try { guests.List(TimeZoneInfo.Local); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        foreach (var owner in store.Accounts().Where(store.Enabled)) PlayYears.With(store, owner, TimeZoneInfo.Local);
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
