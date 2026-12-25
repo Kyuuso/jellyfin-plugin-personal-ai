@@ -1,10 +1,17 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using Jellyfin.Data;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.PersonalAI.Wrapped;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -20,6 +27,7 @@ internal static class YearChecks
     {
         Screens(check);
         await Yearly(check);
+        await Admitted(check);
     }
 
     private static void Screens(Action<bool, string> check)
@@ -109,6 +117,65 @@ internal static class YearChecks
             check(films.Now(two) == null && films.Now(off) == null, "yearly: but nothing of who has it off");
             check(!past.GetDefaultTriggers().Any() && past.Key != task.Key && past.Name != task.Name, "yearly: and it has no hour");
             check(task.GetDefaultTriggers().Single() is { TimeOfDayTicks: > 0 }, "yearly: every night, because Jellyfin has no yearly tasks");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    // The dashboard only lists the channels of the administrator, so the profile is where the others get theirs.
+    private static async Task Admitted(Action<bool, string> check)
+    {
+        var folder = Directory.CreateTempSubdirectory("pai-admit-").FullName;
+        try
+        {
+            var made = new DateTime(DateTime.Now.Year - 1, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+            User[] all = [.. new[] { "admin", "shut", "every", "none", "off" }.Select(name => new User(name, "auth", "reset"))];
+            var (admin, shut, every, none, off) = (all[0], all[1], all[2], all[3], all[4]);
+            var store = new PlayStore(folder);
+            var videos = new PlayVideos(Path.Combine(folder, "videos"));
+            foreach (var user in all)
+            {
+                store.Enable(user.Id, user != off, made);
+                if (user == none) continue;
+                var place = videos.Open(user.Id, new string('a', 32));
+                foreach (var name in new[] { "film.mp4", "0.jpg" }) File.WriteAllText(Path.Combine(place, name), "x");
+                videos.Add(user.Id, new(made.Year, new string('a', 32), 5, "", made), Path.Combine(place, "film.mp4"), Path.Combine(place, "0.jpg"));
+                videos.Close(place);
+            }
+            var other = Guid.NewGuid();
+            shut.SetPreference(PreferenceKind.EnabledChannels, [other]);
+            every.SetPermission(PermissionKind.EnableAllChannels, true);
+
+            static Guid Channel(string name) => new(MD5.HashData(Encoding.UTF8.GetBytes(name)));
+            var saved = new List<User>();
+            var users = Double.Of<IUserManager>(("GetUsers", _ => all), ("GetUserById", a => all.FirstOrDefault(u => u.Id == (Guid)a[0]!)),
+                ("UpdateUserAsync", a => { saved.Add((User)a[0]!); return Task.CompletedTask; }));
+            var library = Double.Of<ILibraryManager>(("GetNewItemId", a => Channel((string)a[0]!)));
+            var channels = new PlayChannels(videos, users, Double.Of<IChannelManager>(), library, NullLogger<PlayChannels>.Instance);
+            using var services = new ServiceCollection().AddSingleton(store).AddSingleton(videos).AddSingleton(channels)
+                .AddSingleton(new PlayFilms(videos, channels, store, new PlayLinks(Path.Combine(folder, "links"), TimeProvider.System), Double.Of<IMediaEncoder>(),
+                    Double.Of<IHostApplicationLifetime>(), NullLogger<PlayFilms>.Instance)).BuildServiceProvider();
+            WrappedController Open(string? key = null)
+            {
+                var http = new DefaultHttpContext { RequestServices = services };
+                if (key != null) http.Request.Headers["X-AI-Key"] = key;
+                http.User = new(new ClaimsIdentity([new Claim("Jellyfin-UserId", admin.Id.ToString("N")), new Claim("Jellyfin-IsApiKey", "False")], "test"));
+                return new(services, users, library, NullLogger<WrappedController>.Instance) { ControllerContext = new() { HttpContext = http } };
+            }
+            static int Status(IActionResult result) => result switch { ObjectResult o => o.StatusCode ?? 200, StatusCodeResult s => s.StatusCode, _ => 0 };
+            string Hidden() => string.Join(' ', JsonSerializer.SerializeToElement(((ObjectResult)Open().AllRecorded()).Value).EnumerateArray()
+                .Where(p => p.GetProperty("Hidden").GetBoolean() && p.GetProperty("Videos").GetArrayLength() > 0).Select(p => p.GetProperty("Name").GetString()));
+
+            check(Hidden() == "admin shut", "access: who cannot see the channels is said: " + Hidden());
+            check(Status(await Open("key").Admit(shut.Id)) == 403 && saved.Count == 0, "access: an agent cannot give it");
+            check(Status(await Open().Admit(shut.Id)) == 204 && saved.SequenceEqual([shut]), "access: an administrator can");
+            check(shut.GetPreferenceValues<Guid>(PreferenceKind.EnabledChannels).SequenceEqual([other, Channel("Channel Wrapped de shut")])
+                && !shut.HasPermission(PermissionKind.EnableAllChannels), "access: only to its own one, and the others stay");
+            check(Hidden() == "admin", "access: and it is no longer said, also before Jellyfin has the channel: " + Hidden());
+            check(Status(await Open().Admit(shut.Id)) == 204 && shut.GetPreferenceValues<Guid>(PreferenceKind.EnabledChannels).Length == 2, "access: once");
+            check(Status(await Open().Admit(every.Id)) == 204 && every.GetPreferenceValues<Guid>(PreferenceKind.EnabledChannels).Length == 0, "access: who has all of them needs nothing");
+            saved.Clear();
+            foreach (var id in new[] { none.Id, off.Id, Guid.NewGuid() })
+                check(Status(await Open().Admit(id)) == 404 && saved.Count == 0, "access: nothing for who has no video, has it off or does not exist");
         }
         finally { Directory.Delete(folder, true); }
     }

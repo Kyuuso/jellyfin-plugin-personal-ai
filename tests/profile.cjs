@@ -32,7 +32,7 @@ async function run() {
     let another = false;
     let syncOff, titles, noEntry = false, extra = [], keyed = {Mal:true,Trakt:true,AniList:'123'};
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false, theirs = [], tooLarge = '';
+    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false, theirs = [], tooLarge = '', admitted = [], shutOut = '';
     let full = false, removed = false, hold, keys = [], listed = false;
     let keysFail = false, halfErased = false, preview;
     let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
@@ -192,6 +192,12 @@ async function run() {
             const sent = JSON.parse(opts.body);
             assert.deepEqual(sent, {Pages:[{Key:'intro'}],Tracks:['t1']});
             theirs = theirs.map(one => one.Id === who ? {...one, Videos:[{Year:+year,State:'Working'}]} : one);
+        }
+        else if (/^POST Wrapped\/Users\/\w+\/Channel$/.test(path)) {
+            const who = path.split('/')[2];
+            if (who === shutOut) return {ok:false,status:500};
+            admitted.push(who);
+            theirs = theirs.map(one => one.Id === who ? {...one, Hidden:false} : one);
         }
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped' && halfErased) { yearly = {...yearly, Enabled:false}; return {ok:false,status:500}; }
@@ -741,8 +747,31 @@ async function run() {
     Object.assign(theirs[4], {Restart:true,Videos:[{Year:last,State:'Ready'},{Year:last - 1,State:'Failed'}]});
     waits.pop()(); await tick();
     assert.match(block.textContent, new RegExp('Wrapped de ' + last + '\\. Listos: <img src=x>, Nueva, Ocupada\\.Wrapped de ' + (last - 1) + '\\. No se pudieron crear: Ocupada\\.'));
-    assert.match(block.textContent, /no tiene acceso a los canales de Jellyfin: Nueva\.Lo verán cuando se reinicie Jellyfin: Ocupada\./);
+    assert.match(block.textContent, /no tiene acceso a los canales de Jellyfin: Nueva\.Dar accesoLo verán cuando se reinicie Jellyfin: Ocupada\./);
     assert.ok(!waits.length && !/Yo/.test(block.textContent), 'the own one has its own list');
+    // The dashboard only lists the channels of the administrator, so the access is given here.
+    {
+    const told = () => block.querySelector('[role=status]').textContent;
+    Object.assign(theirs[1], {Hidden:true});
+    Object.assign(theirs[2], {Hidden:true});
+    await reopen();
+    approved = false;
+    await click('Dar acceso'); await settle();
+    assert.match(prompt, /acceso a <img src=x> y Nueva\?.*solo su Wrapped/);
+    assert.deepEqual(admitted, [], 'it asks first, and only for who has a video');
+    approved = true;
+    shutOut = 'def';
+    await click('Dar acceso'); await settle();
+    assert.deepEqual(admitted, ['new'], 'one that fails does not stop the rest');
+    assert.match(told(), /^No se pudo dar acceso a <img src=x>\. /);
+    assert.match(block.textContent, /no tiene acceso a los canales de Jellyfin: <img src=x>\./);
+    shutOut = '';
+    await click('Dar acceso'); await settle();
+    assert.deepEqual(admitted, ['new', 'def']);
+    assert.match(told(), /^Ya tienen acceso\./);
+    assert.ok(!find('Dar acceso') && !/no tiene acceso a los canales/.test(block.textContent), 'and nothing is left to give');
+    assert.equal(block.querySelector('img'), null);
+    }
     // All of them at once. Whoever has one, or nothing in that year, is left out.
     const made = [], everyone = 'Crear el vídeo de ' + last + ' para los demás';
     window.PersonalAIWrapped.film = async (data, options) => { made.push([data.Asked, options.first, options.url('Items/1')]); return { pages: [{Key:'intro'}], tracks: ['t1'] }; };
