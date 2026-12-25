@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.1.1.0",
+        "changelog": "El vídeo del Wrapped de cada año se crea solo para quien lo tenga activado, y el administrador puede crear los de los demás, también los de años anteriores. Los enlaces llevan ahora música y un vídeo para descargar, también para quien no tiene cuenta. Incluye lo nuevo de la 2.1: el Wrapped se abre al momento, se puede compartir con un enlace y ver como vídeo en Moonfin y otras aplicaciones que muestren los canales de Jellyfin.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.1.1.0/personal-ai_2.1.1.0.zip",
+        "checksum": "3a9ae5bb8e899a354055dba521bc74ac",
+        "timestamp": "2026-12-25T15:48:52Z"
+      },
+      {
         "version": "2.1.0.0",
         "changelog": "El Wrapped se abre al momento, también con historiales muy largos. Nuevo: compartirlo con un enlace que se abre sin cuenta, caduca a los 30 días y se puede anular, y verlo como vídeo en Moonfin y otras aplicaciones que muestren los canales de Jellyfin. Sin canciones en el historial, suena la sintonía de lo más visto. Compatible con servidores vinculados que sigan en la 2.0.",
         "targetAbi": "12.4.0.0",
