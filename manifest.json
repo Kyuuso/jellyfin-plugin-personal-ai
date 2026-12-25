@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.1.0.0",
+        "changelog": "El Wrapped se abre al momento, también con historiales muy largos. Nuevo: compartirlo con un enlace que se abre sin cuenta, caduca a los 30 días y se puede anular, y verlo como vídeo en Moonfin y otras aplicaciones que muestren los canales de Jellyfin. Sin canciones en el historial, suena la sintonía de lo más visto. Compatible con servidores vinculados que sigan en la 2.0.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.1.0.0/personal-ai_2.1.0.0.zip",
+        "checksum": "477d9a4e5f6a0fe150cf5f150058767d",
+        "timestamp": "2026-12-25T14:29:45Z"
+      },
+      {
         "version": "2.0.0.0",
         "changelog": "Sincronización de vistos y progreso entre servidores de Jellyfin, con permisos por usuario, dirección y biblioteca. Conexión rápida con servidores sin el plugin. Trakt, AniList, MyAnimeList y CSV de Letterboxd. Peticiones en Seerr desde agentes, con cuotas y aviso si ya hay una copia. Wrapped, un resumen anual para cada usuario. Todo lo nuevo viene desactivado y las claves anteriores conservan sus permisos.",
         "targetAbi": "12.4.0.0",
