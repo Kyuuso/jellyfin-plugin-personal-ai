@@ -158,7 +158,7 @@ AniList y MyAnimeList tienen una ficha para cada temporada, parte, película o e
 
 ### Letterboxd
 
-En **Letterboxd → Importar o exportar CSV**, elige `ratings.csv` para notas o `watched.csv` para vistos. El navegador procesa hasta 16 MiB y envía al servidor páginas de 200 filas, sin reseñas ni URL. Se compara por identificador o título completo y año. Las coincidencias dudosas se omiten. Confirma los cambios en el historial. Una nota por sí sola no marca la película como vista.
+En **Servicios externos → Letterboxd · Importar o exportar CSV**, elige `ratings.csv` para notas o `watched.csv` para vistos. El navegador procesa hasta 16 MiB y envía al servidor páginas de 200 filas, sin reseñas ni URL. Se compara por identificador o título completo y año. Las coincidencias dudosas se omiten. Confirma los cambios en el historial. Una nota por sí sola no marca la película como vista.
 
 **Descargar películas vistas** genera un archivo para el [importador de Letterboxd](https://letterboxd.com/importing-data/). Incluir las notas es opcional, con redondeo a enteros de 1 a 10. Revisa los títulos antes de aceptarlos en Letterboxd. El archivo queda en tu equipo. No hay acceso automático a la API de Letterboxd.
 

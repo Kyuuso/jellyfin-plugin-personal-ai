@@ -91,7 +91,18 @@
         <style>
           .personal-ai{margin:1.6em 0;max-width:42em;line-height:1.5;color:inherit}
           .personal-ai summary{font-size:1.3em;font-weight:600;cursor:pointer;padding:.6em 0}
-          .personal-ai .ai-card{padding:1.1em;background:rgba(127,127,127,.1);border:1px solid rgba(127,127,127,.3);border-radius:.7em}
+          .personal-ai details summary{font-size:1em}
+          .personal-ai a{color:#52c7fd}
+          .personal-ai .ai-card{padding:.35em 1.1em;background:rgba(127,127,127,.1);border:1px solid rgba(127,127,127,.3);border-radius:.7em}
+          .personal-ai .ai-card>details+details{border-top:1px solid #8885}
+          .personal-ai .ai-card>details>summary{padding:.85em 0}
+          .personal-ai .ai-card>details[open]{padding-bottom:1em}
+          .personal-ai .ai-state{font-weight:400;font-size:.92em;opacity:.8}
+          .personal-ai :is(.sync-service,.ai-history,.ai-services .ai-files)[open]{padding-left:1.15em}
+          .personal-ai :is(.sync-service,.ai-history,.ai-services .ai-files)[open]>summary{margin-left:-1.15em}
+          .personal-ai .ai-services .ai-files{border-top:1px solid #8885;margin-top:.6em}
+          .personal-ai .ai-history article{padding:.5em 0}
+          .personal-ai .ai-history article strong{font-weight:500}
           .personal-ai .ai-note{opacity:.83;font-size:.92em;margin:0 0 1em}
           .personal-ai label{display:block;padding:.28em 0;cursor:pointer}
           .personal-ai input[type=checkbox]{width:1.15em;height:1.15em;vertical-align:middle;accent-color:#00a4dc;margin-right:.65em}
@@ -100,92 +111,99 @@
           .personal-ai button{font:inherit;color:inherit;border:0;border-radius:.35em;background:rgba(127,127,127,.25);padding:.55em 1em;cursor:pointer;margin:.65em .5em .2em 0}
           .personal-ai button:focus-visible,.personal-ai button:hover{outline:2px solid #00a4dc}
           .personal-ai button[type=submit],.personal-ai .ai-approve{background:#006c98;color:white}
-          .personal-ai .ai-imports{margin-bottom:1.2em;overflow-wrap:anywhere}
+          .personal-ai .ai-imports{overflow-wrap:anywhere}
           .personal-ai .ai-imports article{padding:.8em 0;border-bottom:1px solid #8886}
           .personal-ai .ai-imports small{display:block;opacity:.85}
           .personal-ai .ai-preview{margin:.65em 0;max-height:22em;overflow:auto}
           .personal-ai .ai-preview div{padding:.45em 0}
           .personal-ai .ai-proposals{border:1px solid #8886;border-radius:.5em;padding:.6em .8em;margin-top:.7em}
-          .personal-ai .sync-panel{margin-bottom:1.2em;border-bottom:1px solid #8886;padding-bottom:.8em;overflow-wrap:anywhere}
-          .personal-ai .sync-panel select{display:block;width:100%;margin:.3em 0;padding:.6em;font:inherit;border:1px solid #888;border-radius:.35em;color:inherit;background:#26282b}
-          .personal-ai .sync-panel small{display:block;opacity:.85}
-          .personal-ai .sync-panel article{margin:.75em 0;padding:.6em;border-left:3px solid #00a4dc}
-          .personal-ai .sync-panel details{padding:.35em 0;border-bottom:1px solid #8885}
-          .personal-ai .sync-panel summary{font-size:1em}
-          .personal-ai .sync-panel select,.personal-ai .sync-panel input[type=password],.personal-ai .sync-panel input[type=text]{box-sizing:border-box;width:100%;max-width:100%}
-          .personal-ai .sync-panel input[type=password],.personal-ai .sync-panel input[type=text],.personal-ai .sync-panel input[type=number]{background:#222;color:white;border:1px solid #888;border-radius:.35em;padding:.6em}
-          .personal-ai .sync-panel fieldset{margin:.55em 0;padding:.55em .75em;min-width:0;border:1px solid #8886;border-radius:.4em}
+          .personal-ai :is(.sync-panel,.sync-services){overflow-wrap:anywhere}
+          .personal-ai :is(.sync-panel,.sync-services) select{display:block;width:100%;margin:.3em 0;padding:.6em;font:inherit;border:1px solid #888;border-radius:.35em;color:inherit;background:#26282b}
+          .personal-ai :is(.sync-panel,.sync-services) small{display:block;opacity:.85}
+          .personal-ai :is(.sync-panel,.sync-services) article{margin:.75em 0;padding:.6em;border-left:3px solid #00a4dc}
+          .personal-ai :is(.sync-panel,.sync-services) details{padding:.35em 0;border-bottom:1px solid #8885}
+          .personal-ai :is(.sync-panel,.sync-services) select,.personal-ai :is(.sync-panel,.sync-services) input[type=password],.personal-ai :is(.sync-panel,.sync-services) input[type=text]{box-sizing:border-box;width:100%;max-width:100%}
+          .personal-ai :is(.sync-panel,.sync-services) input[type=password],.personal-ai :is(.sync-panel,.sync-services) input[type=text],.personal-ai :is(.sync-panel,.sync-services) input[type=number]{background:#222;color:white;border:1px solid #888;border-radius:.35em;padding:.6em}
+          .personal-ai :is(.sync-panel,.sync-services) fieldset{margin:.55em 0;padding:.55em .75em;min-width:0;border:1px solid #8886;border-radius:.4em}
           .personal-ai .sync-masks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14em,100%),1fr));gap:.5em}
-          .personal-ai .sync-panel a{color:#52c7fd}
-          .personal-ai .sync-panel [role=status]{overflow-wrap:anywhere}
-          .personal-ai .ai-files{margin:.5em 0 1.1em}
-          .personal-ai .ai-files summary{font-size:1em}
+          .personal-ai :is(.sync-panel,.sync-services) [role=status]{overflow-wrap:anywhere}
           .personal-ai .ai-files input,.personal-ai .ai-files select{max-width:100%;margin:.3em 0;font:inherit}
           .personal-ai .ai-files input[type=checkbox]{margin-right:.65em}
           .personal-ai .ai-year small{display:block;opacity:.85;margin-bottom:.6em}
           .personal-ai button:disabled{opacity:.55;cursor:default}
-          .personal-ai .ai-saved,.personal-ai .ai-key{border-top:1px solid rgba(127,127,127,.5);margin-top:1em;padding-top:1em;overflow-wrap:anywhere}
+          .personal-ai .ai-saved{margin-bottom:1em;overflow-wrap:anywhere}
+          .personal-ai .ai-saved .ai-saved,.personal-ai .ai-key{border-top:1px solid rgba(127,127,127,.5);margin:.7em 0 0;padding-top:.7em;overflow-wrap:anywhere}
           .personal-ai .ai-saved small{display:block;opacity:.8}
           .personal-ai [role=alert]:not(:empty){padding:.55em 0;font-weight:600}
         </style>
         <summary>Jellyfin Personal Sync &amp; AI</summary>
         <div class="ai-card">
-          <div class="sync-panel" hidden></div>
+          <details class="ai-services">
+            <summary>Servicios externos<span class="ai-state"></span></summary>
+            <div class="sync-services"></div>
+            <details class="ai-files">
+              <summary>Letterboxd · Importar o exportar CSV</summary>
+              <p>Selecciona ratings.csv o watched.csv. Solo se envían a Jellyfin los títulos, años o identificadores y las notas elegidas. Cada página contiene hasta 200 filas.</p>
+              <input class="letterboxd-file" type="file" accept=".csv,text/csv" aria-label="Archivo de Letterboxd">
+              <label>Importar <select class="letterboxd-kind"><option value="ratings">Solo notas</option><option value="watched">Solo vistos</option></select></label>
+              <label>Página <input class="letterboxd-page" type="number" value="1" min="1" max="10000"></label>
+              <div class="letterboxd-import"></div>
+              <hr>
+              <label><input type="checkbox" class="letterboxd-ratings">Incluir mis notas al exportar películas vistas</label>
+              <div class="letterboxd-export"></div>
+              <div class="letterboxd-status" role="status"></div>
+            </details>
+          </details>
+          <details class="ai-sync" hidden>
+            <summary>Sincronización entre cuentas<span class="ai-state"></span></summary>
+            <div class="sync-panel"></div>
+          </details>
           <details class="ai-files ai-yearly">
             <summary>Wrapped · Tu resumen del año</summary>
             <div class="ai-year"></div>
             <div class="ai-year-status" role="status"></div>
           </details>
-          <details class="ai-files">
-            <summary>Letterboxd · Importar o exportar CSV</summary>
-            <p>Selecciona ratings.csv o watched.csv. Solo se envían a Jellyfin los títulos, años o identificadores y las notas elegidas. Cada página contiene hasta 200 filas.</p>
-            <input class="letterboxd-file" type="file" accept=".csv,text/csv" aria-label="Archivo de Letterboxd">
-            <label>Importar <select class="letterboxd-kind"><option value="ratings">Solo notas</option><option value="watched">Solo vistos</option></select></label>
-            <label>Página <input class="letterboxd-page" type="number" value="1" min="1" max="10000"></label>
-            <div class="letterboxd-import"></div>
-            <hr>
-            <label><input type="checkbox" class="letterboxd-ratings">Incluir mis notas al exportar películas vistas</label>
-            <div class="letterboxd-export"></div>
-            <div class="letterboxd-status" role="status"></div>
-          </details>
-          <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí. Ninguna clave permite reproducir contenido.</p>
-          <div class="ai-imports">
-            <strong>Importaciones e historial</strong>
-            <button type="button" class="ai-reload">Actualizar</button>
-            <small>Las propuestas caducan a los 7 días. Se guardan los últimos 30 lotes revisados.</small>
-            <div class="ai-feedback" role="status" aria-live="polite"></div>
-            <div class="ai-batches"></div>
-          </div>
-          <div class="ai-imports ai-requests" hidden>
-            <strong>Peticiones de películas y series · Seerr</strong>
-            <button type="button" class="ai-request-reload">Actualizar peticiones</button>
-            <button type="button" class="ai-quota">Consultar cuota</button>
+          <details class="ai-imports ai-requests" hidden>
+            <summary>Peticiones de películas y series · Seerr<span class="ai-state"></span></summary>
             <small class="ai-quota-info" role="status"></small>
-            <small>Las propuestas caducan a los 7 días. Si ya hay una copia o no podemos comprobar un servidor autorizado, incluso los envíos directos se quedan aquí para que decidas.</small>
             <div class="ai-request-feedback" role="status" aria-live="polite"></div>
             <div class="ai-tickets"></div>
-          </div>
-          <form>
-            <label>Nombre del agente<input type="text" name="agent" maxlength="60" required autocomplete="off" placeholder="Ej. Sumomo"></label>
-            <div class="ai-choices"></div>
-            <div class="ai-proposals">
-              <strong>Propuestas de cambios · Opcional</strong>
-              <small>Requieren catálogo. El agente no puede confirmar ni deshacer cambios.</small>
+            <button type="button" class="ai-request-reload">Actualizar peticiones</button>
+            <button type="button" class="ai-quota">Consultar cuota</button>
+            <small>Las propuestas sin confirmar caducan a los 7 días. Lo ya enviado a Seerr no caduca. Si ya hay una copia o no podemos comprobar un servidor autorizado, incluso los envíos directos se quedan aquí para que decidas.</small>
+          </details>
+          <details class="ai-imports ai-incoming">
+            <summary>Importaciones e historial<span class="ai-state"></span></summary>
+            <div class="ai-feedback" role="status" aria-live="polite"></div>
+            <div class="ai-batches"></div>
+            <button type="button" class="ai-reload">Actualizar</button>
+            <small>Las propuestas sin confirmar caducan a los 7 días. Se guardan los últimos 30 lotes revisados.</small>
+          </details>
+          <details class="ai-keys">
+            <summary>Claves para agentes de IA<span class="ai-state"></span></summary>
+            <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí. Ninguna clave permite reproducir contenido.</p>
+            <div class="ai-saved"></div>
+            <form>
+              <label>Nombre del agente<input type="text" name="agent" maxlength="60" required autocomplete="off" placeholder="Ej. Sumomo"></label>
+              <div class="ai-choices"></div>
+              <div class="ai-proposals">
+                <strong>Propuestas de cambios · Opcional</strong>
+                <small>Requieren catálogo. El agente no puede confirmar ni deshacer cambios.</small>
+              </div>
+              <div class="ai-proposals ai-request-options" hidden>
+                <strong>Peticiones en Seerr · Opcional</strong>
+                <small>Ambos permisos permiten buscar en Seerr y consultar tu cuota de películas y temporadas. El envío directo puede consumir cuota e iniciar descargas sin pedirte confirmación.</small>
+              </div>
+              <button type="submit">Crear clave</button>
+            </form>
+            <div class="ai-key" hidden>
+              <strong>Guarda la clave ahora. Solo se muestra una vez.</strong>
+              <textarea aria-label="URL y cabecera para el agente" readonly spellcheck="false"></textarea>
+              <button type="button" class="ai-copy">Copiar conexión</button>
+              <button type="button" class="ai-done">Ocultar clave</button>
             </div>
-            <div class="ai-proposals ai-request-options" hidden>
-              <strong>Peticiones en Seerr · Opcional</strong>
-              <small>Ambos permisos permiten buscar en Seerr y consultar tu cuota de películas y temporadas. El envío directo puede consumir cuota e iniciar descargas sin pedirte confirmación.</small>
-            </div>
-            <button type="submit">Crear clave</button>
-          </form>
-          <div class="ai-key" hidden>
-            <strong>Guarda la clave ahora. Solo se muestra una vez.</strong>
-            <textarea aria-label="URL y cabecera para el agente" readonly spellcheck="false"></textarea>
-            <button type="button" class="ai-copy">Copiar conexión</button>
-            <button type="button" class="ai-done">Ocultar clave</button>
-          </div>
+          </details>
           <div role="alert"></div>
-          <div class="ai-saved"></div>
         </div>`;
         active = { profile, node, id };
         profile.after(node);
@@ -272,7 +290,7 @@
         }
         // Where the focus goes after pressing a button, since its list may be drawn again meanwhile.
         function place(el) {
-            const area = el.closest('.sync-panel,.ai-batches,.ai-tickets,.ai-request-feedback,.ai-year') || (list.contains(el) ? list : null);
+            const area = el.closest('.sync-panel,.sync-services,.ai-batches,.ai-tickets,.ai-request-feedback,.ai-year') || (list.contains(el) ? list : null);
             const alike = () => [...(area?.querySelectorAll('button') || [])].filter(other => other.textContent === el.textContent);
             const before = alike();
             return () => {
@@ -314,7 +332,20 @@
             };
             return el;
         }
-        const syncPanel = get('.sync-panel');
+        const syncPanel = get('.sync-panel'), servicesPanel = get('.sync-services');
+        // What a folded section says of itself. It only unfolds by itself when something else is waiting for an answer.
+        const asked = new Map();
+        function summarize(section, text, waiting = 0) {
+            section.querySelector('.ai-state').textContent = [waiting && waiting + ' por revisar', text].filter(Boolean).map(part => ' · ' + part).join('');
+            if (waiting > (asked.get(section) || 0)) section.open = true;
+            asked.set(section, waiting);
+        }
+        // What needs nothing else is kept apart, folded, and stays open when its list is drawn again.
+        function past(area, count, open) {
+            const folded = fold(area, 'Historial · ' + count, 'ai-history');
+            folded.open = open;
+            return folded;
+        }
         const yearly = get('.ai-year');
         const yearlyStatus = get('.ai-year-status');
         const wrapped = (method, suffix = '', body) => request(method, suffix, body, 'Wrapped');
@@ -795,8 +826,7 @@
             const data = t(info, 'Services');
             if (!data) return;
             const list = t(data, 'Connections');
-            const root = line(syncPanel, 'section', '');
-            line(root, 'strong', 'Servicios externos');
+            const root = line(servicesPanel, 'section', '');
             const off = ['Trakt','AniList','MyAnimeList'].filter(name => !t(data, name === 'MyAnimeList' ? 'Mal' : name));
             if (off.length < 3 || list.length)
                 line(root, 'small', 'Solo tú decides qué sale. Las importaciones requieren revisión. Los envíos automáticos solo incluyen actividad nueva.');
@@ -816,7 +846,7 @@
                 const p = list.find(x => t(x, 'Provider') === provider);
                 const enabled = t(data, provider === 4 ? 'Mal' : name);
                 if (!p && !enabled) continue;
-                const panel = fold(root, name + (p ? ' · ' + t(p, 'Name') : ' · Sin conectar'), 'sync-service');
+                const panel = fold(root, name + (p ? ' · ' + t(p, 'Name') + (t(p, 'Error') ? ' · Con un aviso' : '') : ' · Sin conectar'), 'sync-service');
                 const post = (action, params = {}) => servicePost(action, { Provider: provider,
                     Session: p ? t(p,'Session') : undefined, ...params });
                 if (p) {
@@ -861,7 +891,13 @@
                 }
                 signIn(panel, control, errors, provider, name, enabled, post, 'Conectar ');
             }
+            if (list.length) control(root, 'Sincronizar ahora', syncNow);
+            control(root, 'Actualizar conexiones', refreshSync);
+            const names = { 1:'Trakt', 2:'AniList', 4:'MyAnimeList' };
+            summarize(get('.ai-services'), list.map(p => names[t(p, 'Provider')] + (t(p, 'Error') ? ' (con un aviso)' : '')).join(', ') || 'Sin conectar',
+                list.reduce((count, p) => count + (t(p, 'Again') || []).length, 0));
         }
+        const syncNow = async () => { await syncPost('Now', {}); await refreshSync(); };
         function renderJellyfin(info, control, errors, folders) {
             const compatible = t(info, 'Jellyfin') || {};
             const servers = t(compatible, 'Servers') || [], links = t(compatible, 'Links') || [];
@@ -927,20 +963,23 @@
             const fresh = turn('Sync');
             const info = await request('GET', '', null, 'Sync');
             if (!fresh()) return;
+            const section = get('.ai-sync'), services = get('.ai-services');
             syncPanel.replaceChildren();
+            servicesPanel.replaceChildren();
+            section.hidden = true;
+            if (!node.open) return;
             if (t(info,'RecoveryRequired')) {
-                syncPanel.hidden = !node.open;
+                section.hidden = false;
                 line(syncPanel,'p','La sincronización está pausada. Pide al administrador que restaure los datos de sincronización de tu cuenta desde una copia de seguridad.');
+                summarize(section, 'En pausa', 1);
+                summarize(services, 'En pausa');
                 return;
             }
-            syncPanel.hidden = !node.open;
-            if (syncPanel.hidden) return;
             if (!t(info, 'Enabled')) {
-                line(syncPanel, 'strong', 'Servicios externos');
-                missing(syncPanel, ['Trakt','AniList','MyAnimeList'], t(info, 'Administrator'));
+                missing(servicesPanel, ['Trakt','AniList','MyAnimeList'], t(info, 'Administrator'));
+                summarize(services, 'Sin configurar');
                 return;
             }
-            line(syncPanel, 'strong', 'Sincronización entre cuentas · ' + t(info, 'Name'));
             line(syncPanel, 'small', 'Solo para tus cuentas. Los servidores vinculados pueden reenviar tu progreso, incluso si no tienen el título. No compartas códigos ni uses claves de IA.');
             const errors = line(syncPanel, 'div', message);
             errors.setAttribute('role', 'status');
@@ -957,7 +996,10 @@
                     ...t(t(info,'Jellyfin'),'Links').map(c => [t(c,'Server'), 'Jellyfin/Disconnect', { Server:t(c,'Server'), Session:t(c,'Session') }]),
                     ...t(t(info,'Services'),'Connections').map(p => [names[t(p,'Provider')], 'Services/Disconnect',
                         { Provider:t(p,'Provider'), Session:t(p,'Session') }])];
-                syncPanel.hidden = !rows.length;
+                section.hidden = !rows.length;
+                summarize(section, 'Limitada', rows.length ? 1 : 0);
+                line(servicesPanel, 'small', 'El administrador ha limitado el acceso remoto o los dispositivos de tu cuenta, así que no puedes conectar servicios.');
+                summarize(services, 'No disponible');
                 line(syncPanel, 'p', 'El administrador ha limitado el acceso remoto o los dispositivos de tu cuenta, así que no se sincroniza. Aún puedes retirar tus conexiones.');
                 for (const [name, action, data] of rows) control(syncPanel, 'Desconectar ' + name, async () => {
                     if (!confirm('¿Retirar el acceso a ' + name + '? Se conservará lo ya aplicado.')) return;
@@ -977,7 +1019,10 @@
                     await syncPost('Unlink',{Id:t(draft,'Id')}); await refreshSync();
                 });
             }
-            renderServices(info, control, errors, folders);
+            const notices = document.createElement('div');
+            notices.setAttribute('role', 'status');
+            renderServices(info, (parent, label, run) => button(parent, label, run, notices), notices, folders);
+            servicesPanel.append(notices);
             renderJellyfin(info, control, errors, folders);
             const offline = t(info, 'Offline');
             if (offline.length) line(syncPanel, 'p', 'Sin sincronizar · ' + offline.join(', '));
@@ -1001,10 +1046,14 @@
                     });
                 }
             }
-            if (links.length || (t(t(info,'Jellyfin') || {},'Links') || []).length || (t(info, 'Services') && t(t(info, 'Services'), 'Connections').length))
-                control(syncPanel, 'Sincronizar ahora', async () => { await syncPost('Now', {}); await refreshSync(); });
+            const compatible = t(info, 'Jellyfin') || {}, direct = t(compatible, 'Links') || [];
+            const conflicts = t(info, 'Conflicts'), claims = t(info, 'Claims') || [], waiting = t(info, 'Waiting') || [], reviewed = t(info, 'Reviewed') || [];
+            section.hidden = ![links, direct, t(compatible, 'Servers') || [], t(info, 'Peers'), conflicts, claims, activating, waiting, reviewed].some(part => part.length);
+            const partners = [...links.map(l => t(l, 'Peer')), ...direct.map(c => t(c, 'Server'))];
+            summarize(section, partners.join(', ') || 'Sin vincular', conflicts.length + claims.length + activating.length + waiting.length + reviewed.length);
+            if (partners.length) control(syncPanel, 'Sincronizar ahora', syncNow);
             control(syncPanel, 'Actualizar conexiones', refreshSync);
-            for (const conflict of t(info, 'Conflicts')) {
+            for (const conflict of conflicts) {
                 const row = line(syncPanel, 'article', 'Revisar · ' + t(conflict, 'Title'));
                 const local = t(conflict, 'Local');
                 if (local) {
@@ -1028,12 +1077,10 @@
                     });
                 }
             }
-            const waiting = t(info, 'Waiting') || [];
-            const reviewed = t(info, 'Reviewed') || [];
             const historyScope = mode => mode === 'Merge'
                 ? 'Se combinará el historial de las cuentas ya vinculadas y de las que se vinculen más adelante, según los permisos de cada vínculo. Los títulos vistos y el progreso previo pueden compartirse a través de servidores que no tengan esos títulos. Se excluyen los borrados anteriores.'
                 : 'Solo se compartirán cambios futuros.';
-            for (const claim of t(info, 'Claims') || []) {
+            for (const claim of claims) {
                 const name = t(claim, 'Claimant') + ' en ' + t(claim, 'Peer');
                 const row = line(syncPanel, 'article', 'Ha canjeado tu código · ' + name);
                 const scope = historyScope(t(claim, 'Mode'));
@@ -1167,20 +1214,25 @@
             quotaInfo.textContent = '';
             get('.ai-requests').hidden = !enabled && !items.length;
             if (!enabled) form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
+            const open = !!tickets.querySelector('.ai-history')?.open;
+            const mine = items.filter(item => ['Pending', 'Uncertain'].includes(t(item, 'Status')));
             tickets.replaceChildren();
-            if (!items.length) line(tickets, 'small', 'Sin peticiones.');
+            if (!mine.length) line(tickets, 'small', items.length ? 'No hay peticiones pendientes.' : 'Sin peticiones.');
+            summarize(get('.ai-requests'), '', mine.length);
+            const old = mine.length < items.length && past(tickets, items.length - mine.length, open);
             for (const item of items) {
                 const state = t(item, 'Status'), media = t(item, 'Media'), seasons = t(media, 'Seasons') || [];
-                const title = [t(media, 'Title'), t(media, 'Year'), seasons.length ? 'Temporadas ' + seasons.join(', ') : 'Película']
+                const title = [t(media, 'Title'), t(media, 'Year'), seasons.length ? (seasons.length > 1 ? 'Temporadas ' : 'Temporada ') + seasons.join(', ') : 'Película']
                     .filter(Boolean).join(' · ');
                 const card = document.createElement('article');
-                tickets.append(card);
+                if (mine.includes(item)) tickets.insertBefore(card, old || null); else old.append(card);
                 line(card, 'strong', title);
-                line(card, 'small', [t(item, 'Agent'), new Date(t(item, 'Created')).toLocaleString(), ticketStates[state] || state,
+                const about = line(card, 'small', [ticketStates[state] || state, new Date(t(item, 'Created')).toLocaleString(), t(item, 'Agent'),
                     t(item, 'SeerrId') && '#' + t(item, 'SeerrId')].filter(Boolean).join(' · '));
                 const tmdb = t(media, 'Tmdb');
                 if (Number.isSafeInteger(tmdb) && tmdb > 0) {
-                    const link = line(card, 'a', 'TMDB ' + tmdb);
+                    about.append(' · ');
+                    const link = line(about, 'a', 'TMDB ' + tmdb);
                     link.href = 'https://www.themoviedb.org/' + (t(media, 'Type') === 'Movie' ? 'movie/' : 'tv/') + tmdb;
                     link.target = '_blank';
                     link.rel = 'noopener noreferrer';
@@ -1231,14 +1283,18 @@
             const batches = await imports('GET');
             if (!fresh()) return;
             const area = get('.ai-batches');
+            const open = !!area.querySelector('.ai-history')?.open;
+            const mine = batches.filter(batch => ['Pending', 'Applying', 'Undoing'].includes(t(batch, 'Status')));
             area.replaceChildren();
-            if (!batches.length) line(area, 'small', 'Sin importaciones.');
+            if (!mine.length) line(area, 'small', batches.length ? 'No hay importaciones pendientes.' : 'Sin importaciones.');
+            summarize(get('.ai-incoming'), '', mine.length);
+            const old = mine.length < batches.length && past(area, batches.length - mine.length, open);
             for (const batch of batches) {
                 const path = '/' + t(batch, 'Id');
                 const state = t(batch, 'Status'), pending = state === 'Pending';
                 const interrupted = state === 'Applying' || state === 'Undoing';
                 const card = document.createElement('article');
-                area.append(card);
+                if (mine.includes(batch)) area.insertBefore(card, old || null); else old.append(card);
                 line(card, 'strong', states[state] + ' · ' + t(batch, 'Agent'));
                 line(card, 'small', [t(batch, 'Source'), new Date(t(batch, 'Reviewed') || t(batch, 'Created')).toLocaleString(),
                     t(batch, 'Changes') + ' cambios', t(batch, 'Skipped') + ' omitidos'].filter(Boolean).join(' · '));
@@ -1303,6 +1359,7 @@
             const heading = document.createElement('strong');
             heading.textContent = !entries ? 'No se han podido leer tus claves.' : entries.length ? 'Claves activas (' + entries.length + '/10)' : 'Sin claves activas';
             list.append(heading);
+            summarize(get('.ai-keys'), !entries ? '' : entries.length ? entries.length + (entries.length === 1 ? ' activa' : ' activas') : 'Ninguna');
             for (const entry of entries || []) {
                 const row = document.createElement('div');
                 row.className = 'ai-saved';
@@ -1331,6 +1388,10 @@
             get('.letterboxd-file').value = '';
             fileMessage.textContent = '';
             syncPanel.replaceChildren();
+            servicesPanel.replaceChildren();
+            get('.ai-sync').hidden = true;
+            asked.clear();
+            for (const part of node.querySelectorAll('.ai-card>details')) part.open = false;
             yearly.replaceChildren();
             yearlyStatus.textContent = '';
             status.textContent = '';

@@ -305,7 +305,7 @@ async function run() {
     panel.open = true;
     await tick();
     await tick();
-    assert.ok(panel.querySelector('.sync-panel').textContent.includes('Sincronización entre cuentas'), 'a failed import list must not hide sync');
+    assert.ok(!panel.querySelector('.ai-sync').hidden && panel.querySelector('.sync-panel').textContent, 'a failed import list must not hide sync');
     importsFail = false;
     panel.querySelector('.ai-reload').click(); await tick();
     assert.ok(panel.textContent.includes('Trakt') && panel.textContent.includes('AniList'));
@@ -514,7 +514,7 @@ async function run() {
     assert.match(panel.querySelector('.sync-missing').textContent, /Sin configurar en este servidor: AniList, MyAnimeList\. Cuando el administrador lo configure/);
     syncOff = {Enabled:false,Administrator:true};
     await click('Actualizar conexiones');
-    assert.ok(!panel.querySelector('.sync-panel').hidden && !find('Crear invitación'));
+    assert.ok(panel.querySelector('.ai-sync').hidden && !find('Crear invitación'));
     assert.match(panel.querySelector('.sync-missing').textContent, /Trakt, AniList, MyAnimeList\. Como administrador/);
     syncOff = undefined;
     keyed = {Mal:true,Trakt:true,AniList:'123'};
@@ -528,7 +528,8 @@ async function run() {
     await click('Desconectar Trakt');
     assert.deepEqual(withdrawn[1], {Provider:1,Session:'trakt-1'});
     assert.match(panel.textContent, /Revoca también la autorización en Trakt/);
-    assert.ok(panel.querySelector('.sync-panel').hidden, 'nothing is left to withdraw');
+    assert.ok(panel.querySelector('.ai-sync').hidden, 'nothing is left to withdraw');
+    assert.match(panel.querySelector('.ai-services').textContent, /no puedes conectar servicios/, 'and it says why nothing can be connected');
     panel.open = false; await tick();
     panel.open = true; await tick(); await tick();
     assert.match(panel.querySelector('[role=alert]').textContent, /permisos de dispositivos y acceso/, 'the refusal must not blame Seerr');
@@ -824,7 +825,7 @@ async function run() {
     keysFail = true;
     await reopen();
     assert.match(panel.textContent, /No se han podido leer tus claves/);
-    assert.ok(block.querySelector('input[type=checkbox]') && panel.querySelector('.sync-panel').textContent.includes('Sincronización entre cuentas')
+    assert.ok(block.querySelector('input[type=checkbox]') && !panel.querySelector('.ai-sync').hidden
         && find('Enviar a Seerr'), 'the rest does not depend on the keys');
     keysFail = false;
     await reopen();
@@ -1017,6 +1018,44 @@ async function run() {
         delete refused['GET ' + part];
         assert.match(panel.querySelector('[role=alert]').textContent, /^Clave revocada\. ./, 'also when it is this part that fails: ' + part);
     }
+
+    // Folded sections. Each one says what it has, and unfolds by itself only when something waits for an answer.
+    const part = name => panel.querySelector('.ai-card>.ai-' + name), state = name => part(name).querySelector('.ai-state').textContent;
+    const ticketOf = (id, state) => ({ Id: id, Status: state, Agent: 'nest', Created: '2026-12-25T17:54:39Z', SeerrId: state === 'Submitted' ? 36 : null,
+        Media: { Title: 'Show ' + id, Year: 2027, Type: 'Tv', Tmdb: 234591, Seasons: [1] } });
+    let requests = [ticketOf('a', 'Submitted'), ticketOf('b', 'Submitted')], batches = [];
+    const sections = { 'GET Requests': () => ({ Enabled: true, Items: requests }), 'GET Imports': () => batches,
+        'GET Sync': () => ({ Enabled: true, Name: 'A', Peers: [], Links: [], Conflicts: [], Offline: [], Folders: [], Jellyfin: { Servers: [], Links: [] },
+            Services: { Trakt: true, AniList: '123', Mal: true, Connections: [] } }) };
+    const usual = window.fetch;
+    window.fetch = async (url, opts) => {
+        const own = sections[opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', '')];
+        return own ? { ok: true, status: 200, json: async () => own() } : usual(url, opts);
+    };
+    keys = [];
+    await reopen();
+    assert.deepEqual([...panel.querySelectorAll('.ai-card>details')].filter(d => d.open).length, 0, 'nothing waits, so everything is folded');
+    assert.ok(part('sync').hidden, 'there is no other server to link');
+    assert.equal(state('services'), ' · Sin conectar');
+    assert.deepEqual([...part('services').querySelectorAll('.sync-service>summary')].map(x => x.textContent.split(' ·')[0]), ['Trakt','AniList','MyAnimeList']);
+    assert.ok(part('services').querySelector('.letterboxd-file') && state('keys') === ' · Ninguna' && !state('requests'));
+    const history = () => part('requests').querySelector('.ai-history');
+    assert.ok(history().querySelector('summary').textContent === 'Historial · 2' && !history().open && history().querySelectorAll('article').length === 2);
+    assert.match(history().querySelector('article').textContent, /^Show a · 2027 · Temporada 1Enviada a Seerr · .* · nest · #36 · TMDB 234591$/);
+    history().open = true;
+    requests = [ticketOf('a', 'Submitted'), ticketOf('c', 'Pending'), ticketOf('b', 'Submitted'), ticketOf('d', 'Uncertain')];
+    await click('Actualizar peticiones');
+    assert.ok(part('requests').open && state('requests') === ' · 2 por revisar', 'what waits is shown');
+    assert.deepEqual([...part('requests').querySelectorAll('.ai-tickets>article>strong')].map(x => x.textContent.slice(0, 6)), ['Show c','Show d']);
+    assert.ok(history().open && history() === part('requests').querySelector('.ai-tickets').lastElementChild, 'the history stays open, after what waits');
+    part('requests').open = false;
+    await click('Actualizar peticiones');
+    assert.ok(!part('requests').open, 'and it is not unfolded again for the same');
+    batches = [{ ...batch, Status: 'Applied' }, { ...batch, Id: '124', Status: 'Pending' }];
+    panel.querySelector('.ai-reload').click(); await tick();
+    assert.ok(part('incoming').open && state('incoming') === ' · 1 por revisar');
+    assert.ok(part('incoming').querySelector('.ai-batches>article') && part('incoming').querySelectorAll('.ai-history article').length === 1);
+    assert.equal(panel.querySelector('[role=alert]').parentElement, panel.querySelector('.ai-card'), 'an error is seen whatever is folded');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

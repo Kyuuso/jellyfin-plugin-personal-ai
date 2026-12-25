@@ -31,7 +31,7 @@ Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada 
 ## Conectar un agente
 
 1. Abre Jellyfin Web desde la dirección HTTPS que utilizará el agente. Entra en **Menú de usuario → Perfil → Jellyfin Personal Sync & AI**.
-2. Escribe el nombre del agente, marca los permisos deseados y pulsa **Crear clave**. No hay permisos preseleccionados.
+2. Despliega **Claves para agentes de IA**, escribe el nombre del agente, marca los permisos deseados y pulsa **Crear clave**. No hay permisos preseleccionados.
 3. Usa **Copiar conexión**. Configura el agente con la URL de `GET /AI/Context` y la cabecera `X-AI-Key`. Guarda la clave como secreto en el agente. Evita ponerla en la URL o en conversaciones. La dirección privada del NAS solo sirve desde una red con acceso a él.
 4. Pulsa **Ocultar clave**. Si la pierdes, revócala y crea otra. **Revocar** impide futuras consultas, pero no borra los datos ya guardados por el agente.
 

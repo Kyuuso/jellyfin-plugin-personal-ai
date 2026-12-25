@@ -61,7 +61,7 @@ Each user imports their own rows when they turn the Wrapped on, only from before
 
 ## Connect an agent
 
-Open **Profile → Jellyfin Personal Sync & AI** in Jellyfin Web. The current controls are in Spanish. Enter a name, choose permissions and press **Crear clave**. Copy your connection details once and keep the key in the agent's secret store. Use HTTPS for remote access. The agent must support custom HTTP headers.
+Open **Profile → Jellyfin Personal Sync & AI** in Jellyfin Web. The current controls are in Spanish. Unfold **Claves para agentes de IA**, enter a name, choose permissions and press **Crear clave**. Copy your connection details once and keep the key in the agent's secret store. Use HTTPS for remote access. The agent must support custom HTTP headers.
 
 ```http
 GET /AI/Context
