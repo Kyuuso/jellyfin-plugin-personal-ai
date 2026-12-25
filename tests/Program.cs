@@ -42,6 +42,14 @@ try
     Check(!(movie with { ProviderIds = null }).Valid(true) && !(movie with { Id = "123" }).Valid(true)
         && !(movie with { ProviderIds = new() { ["Tmdb"] = "bad" } }).Valid(true), "require exact identifiers");
     Check(!movie.Valid(false) && (movie with { Rating = null }).Valid(false), "matching does not accept edits");
+    var letterboxd = new ImportInput("Movie", Title: "  El   Padrino ", Year: 1972);
+    Check(letterboxd.Valid(false) && !letterboxd.Valid(true), "title and year are only for matching");
+    Check(!(letterboxd with { Year = null }).Valid(false) && !(letterboxd with { Type = "Series" }).Valid(false)
+        && !(letterboxd with { Title = " " }).Valid(false) && !(letterboxd with { Id = user.ToString() }).Valid(false),
+        "title lookup needs movie and year, no alternate selector");
+    Check(letterboxd.MatchesTitle("EL PADRINO", null, 1972) && letterboxd.MatchesTitle("The Godfather", "El padrino", 1972)
+        && !letterboxd.MatchesTitle("El padrino", null, 1974) && !letterboxd.MatchesTitle("El padrino II", null, 1972),
+        "exact year and full localized or original title");
     var before = new Taste(7.5, false, false, 0, 400, DateTime.UtcNow);
     var after = before.Apply(movie);
     Check(after == before with { Rating = 0 }, "ratings preserve playback and favorites");
@@ -58,6 +66,39 @@ try
     Check((before with { Position = 401 }).Transition(before, seen) == null, "do not overwrite new progress");
     Check(before.ForProposal(movie) is { Rating: 7.5, LastPlayed: null, Position: 0 },
         "a vote proposal does not persist playback data");
+    var episodeIds = Enumerable.Range(0, 1002).Select(_ => Guid.NewGuid()).ToArray();
+    var positions = episodeIds.Index().ToDictionary(pair => pair.Item, pair => pair.Index);
+    var discoveryBatches = 0;
+    var episodesBySeries = ProviderImport.Episodes(episodeIds, ids =>
+    {
+        discoveryBatches++;
+        return ids.Where(id => id != episodeIds[^1]).Select(id =>
+        {
+            int n = positions[id];
+            return (n == 999 ? other : user, n == 1000 ? 1 : n + 1, id);
+        });
+    });
+    Check(discoveryBatches == 3 && episodesBySeries[user].Count() == 998
+        && episodesBySeries[user].First().Number == 2 && episodesBySeries[other].Single().Number == 1000,
+        "only visible unique episode numbers per series survive across discovery chunks");
+    var selected = episodeIds.Select(id => (Id: id, Type: "Episode", Rating: (double?)null)).ToList();
+    selected.Add(selected[0]);
+    var imported = new HashSet<Guid>();
+    var reads = 0;
+    ImportRow[] ReadChunk(ImportInput[] chunk)
+    {
+        Check(chunk.Length <= 200, "provider state queries stay bounded");
+        reads++;
+        return chunk.Select(i => Guid.Parse(i.Id!)).Select(id =>
+            new ImportRow(id, "Episode", "Test", "", before, imported.Contains(id) ? before : seen)).ToArray();
+    }
+    var firstPass = ProviderImport.Changes(selected, ReadChunk, id => id != episodeIds[1]);
+    Check(reads == 2 && firstPass.Length == 200 && firstPass.Select(r => r.Id).SequenceEqual(episodeIds.Skip(2).Take(200)),
+        "skip duplicate IDs across chunks and excluded items before filling the review");
+    imported.UnionWith(firstPass.Select(r => r.Id));
+    var nextPass = ProviderImport.Changes(selected, ReadChunk, id => id != episodeIds[1]);
+    Check(reads == 5 && nextPass.Select(r => r.Id).SequenceEqual(episodeIds.Skip(202).Take(200)),
+        "revisiting the page skips unchanged chunks and returns the next 200 changes");
     var journalPath = path + ".imports";
     var journal = new ImportStore(journalPath);
     var draft = new ImportBatch(Guid.NewGuid(), Guid.NewGuid(), "Demo", null, DateTimeOffset.UtcNow, 0,
@@ -77,6 +118,11 @@ try
         Attempted = 1, Reviewed = DateTimeOffset.UtcNow };
     journal.Save(user, lateApproval);
     Check(journal.List(user).Any(b => b.Id == lateApproval.Id), "retention follows confirmation, not original request");
+    var broken = Path.Combine(journalPath, user.ToString("N"), Guid.NewGuid().ToString("N") + ".json");
+    var readable = journal.List(user).Length;
+    File.WriteAllText(broken, "{");
+    Check(readable > 0 && journal.List(user).Length == readable && File.Exists(broken), "a damaged import does not hide the others");
+    File.Delete(broken);
     Check(interrupted.FailedAt(0) is { Status: "Pending", Attempted: 0 }, "first item failed before writing");
     var partial = (interrupted with { Attempted = 2, Rows = [draft.Rows[0], draft.Rows[0] with { Id = Guid.NewGuid() }] })
         .FailedAt(1);
@@ -169,6 +215,23 @@ try
     Check(onlyFilm.Titles == 1 && onlyFilm.AverageRating == 7 && onlyFilm.SharePercent == 100,
         "episodes with no accessible series must not change genre preferences");
     Check(Recommendations.Group([orphan]).Single().Rating == 2, "visible orphan retains its own rating");
+    SyncChecks.Run(Check);
+    CompatChecks.Run(Check);
+    CompatChecks.Shared(Check);
+    SyncChecks.Retired(Check);
+    SyncChecks.Copies(Check);
+    SyncChecks.Restored(Check);
+    SyncChecks.Trusted(Check);
+    SyncChecks.Secret(Check);
+    await CompatChecks.Lookups(Check);
+    await CompatChecks.Writes(Check);
+    await CompatChecks.Polls(Check);
+    await CompatChecks.Closing(Check);
+    await CompatChecks.SignIn(Check);
+    LoadChecks.Run(Check);
+    await ProviderChecks.Run(Check);
+    await SeerrChecks.Run(Check);
+    WrappedChecks.Run(Check);
     Console.WriteLine($"{count} checks passed");
 }
 finally

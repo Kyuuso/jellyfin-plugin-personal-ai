@@ -1,6 +1,8 @@
 using Jellyfin.Database.Implementations.Entities;
+using MediaBrowser.Controller.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.PersonalAI;
 
@@ -55,7 +57,7 @@ public sealed partial class PersonalAIController
             return Ok(imports.List(owner.Id).Select(b => new
             {
                 b.Id, b.Agent, b.Source, b.Status, b.Created, b.Reviewed, b.Skipped,
-                Matched = b.Rows.Length, Changes = b.Affected.Count(r => r.Before != r.After)
+                Matched = b.Rows.Length, Changes = b.Affected.Count(r => r.Shown() != r.After)
             }).ToArray());
     }
 
@@ -89,23 +91,50 @@ public sealed partial class PersonalAIController
             if (imports.Get(owner.Id, id) is not { } batch || batch.Expired) return NotFound();
             var undo = action == "Undo";
             var recovering = batch.Status is "Applying" or "Undoing";
-            if (action == "Confirm" && (batch.Status != "Pending" || !store.List(owner.Id).Any(k => k.Id == batch.KeyId)))
-                return Conflict();
+            var sync = HttpContext.RequestServices.GetRequiredService<Sync.SyncStore>();
+            var libraries = HttpContext.RequestServices.GetRequiredService<Sync.SyncLibrary>();
+            if (action == "Confirm" && (batch.Status != "Pending" ||
+                (batch.ServiceAccount == null && !(batch.OwnerFile && batch.KeyId == Guid.Empty)
+                    && !store.List(owner.Id).Any(k => k.Id == batch.KeyId)))) return Conflict();
             if (undo && batch.Status != "Applied" && !recovering) return Conflict();
 
             var rows = batch.Affected;
             var catalog = new ImportCatalog(library, userData, database, owner);
             var items = catalog.Visible(rows.Select(r => r.Id).ToArray());
+            var kept = 0;
+            ImportRow[] hidden = [];
+            // Undoing leaves alone the titles deleted or changed since then, and an interrupted batch can always be closed.
+            if (recovering || batch.Status == "Applied")
+            {
+                // Titles in a library this account cannot open now can still be undone later.
+                hidden = rows.Where(r => !items.ContainsKey(r.Id) && library.GetItemById(r.Id) is { } item
+                    && ImportCatalog.SameItem(r, item) && catalog.Transition(r, item, true, false, false)).ToArray();
+                var open = rows.Where(r => items.TryGetValue(r.Id, out var item) && ImportCatalog.SameItem(r, item)
+                    && catalog.Transition(r, item, true, false, recovering)).ToArray();
+                kept = rows.Length - open.Length - hidden.Length;
+                rows = open;
+                if (undo && !recovering && rows.Length == 0) return Conflict("Nothing left to undo.");
+            }
+            else if (batch.Status == "Undone") rows = rows.Where(r => items.TryGetValue(r.Id, out var item) && ImportCatalog.SameItem(r, item)).ToArray();
             if (rows.Any(r => !items.TryGetValue(r.Id, out var item) || !ImportCatalog.SameItem(r, item)))
                 return Conflict("Library access or title changed.");
+            if (action == "Confirm" && batch.ServiceAccount is { } account)
+            {
+                var provider = sync.Read(owner.Id, a => a.Providers.SingleOrDefault(p => p.Owner == account));
+                if (provider == null || items.Values.Any(i => libraries.Excluded(i, provider.Exclude))) return Conflict();
+            }
             if (action == "Preview")
-                return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped,
-                    Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Before.ChangesFrom(r.After),
-                        After = r.After.ChangesFrom(r.Before) }).ToArray() });
+                return Ok(new { batch.Id, batch.Agent, batch.Source, batch.Status, batch.Skipped, Kept = kept, Hidden = hidden.Length,
+                    Rows = rows.Select(r => new { r.Title, r.Type, Before = r.Shown().ChangesFrom(r.After),
+                        After = r.After.ChangesFrom(r.Shown()) }).ToArray() });
 
             // Check the entire batch before touching anything. Recheck each item at write time.
             if (rows.Any(r => !catalog.Transition(r, items[r.Id], undo, false, recovering)))
                 return Conflict("Newer user data detected.");
+            // Another file may stand for one of the titles since the last poll.
+            if (rows.Any(r => r.Shown().Played != r.After.Played))
+                try { libraries.FollowFiles(owner); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             if (undo)
             {
                 batch = batch with { Status = "Undoing" };
@@ -118,16 +147,29 @@ public sealed partial class PersonalAIController
                 {
                     // Persist the attempted prefix before each write. On interruption the owner
                     // can undo that prefix, including after a server restart or key revocation.
-                    batch = batch with { Status = "Applying", Attempted = index + 1 };
+                    rows[index] = row = catalog.WithVersions(row, items[row.Id]);
+                    batch = batch with { Status = "Applying", Attempted = index + 1, Rows = rows };
                     imports.Save(owner.Id, batch);
                 }
-                if (!catalog.Transition(row, items[row.Id], undo, true, recovering))
+                bool Write()
+                {
+                    if (!catalog.Transition(row, items[row.Id], undo, true, recovering)) return false;
+                    catalog.WriteVersions(row, undo);
+                    return true;
+                }
+                BaseItem[] changed = row.Shown().Played == row.After.Played ? []
+                    : [items[row.Id], .. (row.Versions ?? []).Select(v => library.GetItemById(v.Id)).OfType<BaseItem>()];
+                if (!libraries.Import(owner, changed, undo, Write))
                 {
                     if (!undo) imports.Save(owner.Id, batch.FailedAt(index));
                     return Conflict("Data changed during import.");
                 }
             }
-            imports.Save(owner.Id, batch with { Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
+            sync.Flush();
+            // What could not be reached stays as an applied import, which can be undone or deleted.
+            imports.Save(owner.Id, hidden.Length > 0
+                ? batch with { Rows = hidden, Attempted = hidden.Length, Status = "Applied", Reviewed = DateTimeOffset.UtcNow }
+                : batch with { Rows = rows, Attempted = rows.Length, Status = undo ? "Undone" : "Applied", Reviewed = DateTimeOffset.UtcNow });
             return NoContent();
         }
     }

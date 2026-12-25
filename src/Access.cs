@@ -3,14 +3,17 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.PersonalAI;
 
 public sealed record Scopes(bool History = false, bool Favorites = false, bool Progress = false,
     bool Library = false, bool Stats = false, bool Ratings = false, bool AllRatings = false,
-    bool WritePlayed = false, bool WriteFavorites = false, bool WriteRatings = false)
+    bool WritePlayed = false, bool WriteFavorites = false, bool WriteRatings = false,
+    bool ProposeRequests = false, bool SendRequests = false, bool Availability = false)
 {
     internal bool CanPropose => WritePlayed || WriteFavorites || WriteRatings;
+    internal bool CanRequest => ProposeRequests || SendRequests;
 
     internal bool Allows(string route) => route switch
     {
@@ -41,12 +44,22 @@ public sealed class AccessStore
     private readonly object _gate = new();
     private Grant[] _grants;
 
-    public AccessStore(string path)
+    // Everything else needs this one, so a damaged file is set aside for the administrator. Its keys stop working.
+    // One that cannot be read now is not damaged, and the next request tries again.
+    public AccessStore(string path, ILogger? logger = null)
     {
         _path = path;
-        _grants = File.Exists(path)
-            ? JsonSerializer.Deserialize<Grant[]>(File.ReadAllBytes(path)) ?? throw new InvalidDataException()
-            : [];
+        if (!File.Exists(path)) { _grants = []; return; }
+        Grant[]? grants = null;
+        try { grants = JsonSerializer.Deserialize<Grant[]>(File.ReadAllBytes(path)); }
+        catch (JsonException) { }
+        if (grants?.All(g => g is { Info.Permissions: not null, Hash: not null }) != true)
+        {
+            grants = [];
+            File.Move(path, path + ".damaged", overwrite: true);
+            logger?.LogError("The file with the keys of the agents was damaged. It is now {File}, and every user has to create new keys", Path.GetFileName(path) + ".damaged");
+        }
+        _grants = grants;
     }
 
     // Only the authenticated Jellyfin session can select the owner, never the request body.
@@ -61,12 +74,17 @@ public sealed class AccessStore
         lock (_gate) return _grants.Where(g => g.Owner == owner).Select(g => g.Info).ToArray();
     }
 
+    internal Guid[] Owners()
+    {
+        lock (_gate) return _grants.Select(g => g.Owner).Distinct().ToArray();
+    }
+
     internal bool TryIssue(Guid owner, string? name, Scopes? permissions, out Issued? issued)
     {
         issued = null;
         name = name?.Trim();
         if (owner == Guid.Empty || string.IsNullOrEmpty(name) || name.Length > 60 || name.Any(char.IsControl)
-            || permissions?.Allows("Context") != true
+            || permissions == null || (!permissions.Allows("Context") && !permissions.CanRequest && !permissions.Availability)
             || (permissions.CanPropose && !permissions.Library)
             || (permissions.Ratings && !permissions.Allows("Profile"))) return false;
 
@@ -104,9 +122,7 @@ public sealed class AccessStore
     private void Save(Grant[] next)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temp = _path + ".tmp";
-        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(next));
-        File.Move(temp, _path, overwrite: true);
+        SafeFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(next));
         _grants = next;
     }
 }

@@ -205,7 +205,8 @@ def run():
         api("/AI/Keys/" + issued["Id"], "DELETE", token=token)
         api("/AI/Context", key=issued["Key"], expect=(401,))
     check_imports(uid, admin, token, policy, visible, movie, next(m["Id"] for m in movies if m["Id"] != movie))
-    print(f"PASS - {checks} HTTP checks including permissions, imports, conflicts and undo")
+    check_wrapped(admin_id, admin, uid, movie, policy)
+    print(f"PASS - {checks} HTTP checks including permissions, imports, conflicts, undo and Wrapped")
 
 
 def check_imports(uid, admin, token, policy, visible, movie, secret):
@@ -245,6 +246,11 @@ def check_imports(uid, admin, token, policy, visible, movie, secret):
     found = api("/AI/Match", "POST", {"Items":[external, hidden, dict(base, Type="Series")]}, key=read["Key"])
     assert found["Items"][0]["Id"] == movie and "Rating" not in str(found)
     assert all(r["Status"] == "Unmatched" for r in found["Items"][1:]) and "Secret" not in str(found)
+    title = {"Type":"Movie", "Title":"  EXAMPLE  ", "Year":2023}
+    by_name = api("/AI/Match", "POST", {"Items":[title, dict(title, Year=2021),
+        dict(title, Title="Secret", Year=2024)]}, key=read["Key"])["Items"]
+    assert by_name[0]["Id"] == movie and all(r["Status"] == "Unmatched" for r in by_name[1:])
+    submit(all_fields, dict(title, Rating=7), expect=(400,))
     duplicate = submit(all_fields, change, dict(base, Rating=2))
     assert duplicate["Matched"] == 0 and not duplicate.get("Id")
     before = state()
@@ -388,6 +394,109 @@ def check_series(api, uid, admin, token, policy, visible, rated, history, privat
     update(second, Rating=7)
     api(path, "DELETE", token=token)
     api("/AI/Keys/" + writer["Id"], "DELETE", token=token)
+
+
+def check_wrapped(admin_id, admin, uid, movie, policy):
+    """It needs more than a minute, because only the time that really passes counts."""
+    folders = api("/Library/VirtualFolders", token=admin)
+    if not any(f["Name"] == "Music" for f in folders):
+        types = [{"Type": t, "MetadataFetchers": [], "ImageFetchers": []} for t in ("Audio","MusicAlbum","MusicArtist")]
+        api("/Library/VirtualFolders?name=Music&collectionType=music&paths=%2Fmedia%2FMusic&refreshLibrary=true",
+            "POST", {"LibraryOptions":{"EnableRealtimeMonitor": False, "TypeOptions":types}}, admin)
+    policy.update(EnableAllFolders=True, EnabledFolders=[])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+
+    class Player:
+        def __init__(self, device, item, length):
+            auth = client.replace("demo", "wrapped-" + device)
+            self.auth = auth + f', Token="{api("/Users/AuthenticateByName", "POST", {"Username": "Demo", "Pw": password}, auth=auth)["AccessToken"]}"'
+            self.item, self.length, self.play = item, length, secrets.token_hex(8)
+
+        def report(self, kind, position, **more):
+            api("/Sessions/Playing" + kind, "POST", {"ItemId": self.item, "MediaSourceId": self.item, "PlaySessionId": self.play,
+                "PositionTicks": int(position * 10**7), "CanSeek": True, "PlayMethod": "DirectPlay", **more}, auth=self.auth)
+
+    _, token = login("Demo")
+    for _ in range(45):
+        songs = api("/Items?recursive=true&includeItemTypes=Audio", token=token)["Items"]
+        if songs and songs[0].get("RunTimeTicks"):
+            break
+        time.sleep(1)
+    song = songs[0]["Id"]
+    year = time.gmtime().tm_year
+    assert b"PersonalAIWrapped" in api("/AI/Wrapped/wrapped.js")
+    api("/AI/Wrapped", expect=(401, 403))
+    api("/AI/Wrapped", "DELETE", token=token)
+    state = api("/AI/Wrapped", token=token)
+    assert state["Enabled"] is False and state["RecoveryRequired"] is False and state["Years"] == []
+    api(f"/AI/Wrapped/{year}", token=token, expect=(404,))
+    api("/AI/Wrapped", "POST", {}, token, expect=(400,))
+    api("/AI/Wrapped", "POST", {"Enabled": True}, token)
+    assert api("/AI/Wrapped", token=token)["Enabled"] is True
+
+    # Marking by hand, a whole film with a pause, and a song at the same time.
+    api("/UserPlayedItems/" + movie, "DELETE", token=token)
+    api("/UserPlayedItems/" + movie, "POST", token=token)
+    film, tune = Player("film", movie, 80), Player("song", song, 40)
+    begun = time.time()
+    film.report("", 0)
+    tune.report("", 0)
+    while (now := time.time() - begun) < 80:
+        time.sleep(5)
+        now = time.time() - begun
+        film.report("/Progress", now)
+        if tune and now < 40:
+            tune.report("/Progress", now)
+        elif tune:
+            tune.report("/Stopped", now)
+            tune = None
+    film.report("/Stopped", 595)
+    time.sleep(2)
+    rows = api(f"/AI/Wrapped/{year}", token=token)
+    assert sorted(r["Type"] for r in rows["Rows"]) == ["Audio", "Movie"], "expected one row for the film and one for the song"
+    watched = next(r for r in rows["Rows"] if r["Type"] == "Movie")
+    assert watched["Item"] == movie and watched["Finished"] is True and 70 <= watched["Seconds"] <= 90
+    assert next(r for r in rows["Rows"] if r["Type"] == "Audio")["Item"] == song
+    assert rows["Name"] == "Demo" and set(rows["Visible"]) == {movie, song} and rows["Finished"] == [] and not rows.get("Ranking")
+    assert state["Administrator"] is False and api("/AI/Wrapped", token=admin)["Administrator"] is True
+
+    # The background music of the Wrapped is only a file for Jellyfin.
+    assert len(api(f"/Audio/{song}/stream?static=true", token=token, expect=(200, 206))) > 1000
+    time.sleep(2)
+    assert not any(s.get("NowPlayingItem") for s in api("/Sessions", token=admin))
+    assert len(api(f"/AI/Wrapped/{year}", token=token)["Rows"]) == 2
+
+    # Nobody but the user and an administrator, and never an agent.
+    api("/AI/Wrapped/Users", token=token, expect=(403,))
+    api("/AI/Wrapped/Guests", token=token, expect=(403,))
+    api(f"/AI/Wrapped/Guests/{uid}/{year}", token=token, expect=(403,))
+    api(f"/AI/Wrapped/Guests/{uid}/{year}", token=admin, expect=(404,))
+    api(f"/AI/Wrapped/Users/{uid}/{year}", token=token, expect=(403,))
+    api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=token, expect=(403,))
+    people = api("/AI/Wrapped/Users", token=admin)
+    assert [(p["Id"], p["Name"], p["Years"]) for p in people] == [(uid, "Demo", [time.localtime().tm_year])]
+    assert api(f"/AI/Wrapped/Users/{uid}/{year}", token=admin) == api(f"/AI/Wrapped/{year}", token=token)
+    api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=admin, expect=(404,))
+    agent = api("/AI/Keys", "POST", {"Name": "Agent", "Permissions": {"History": True}}, admin)
+    for path in ("/AI/Wrapped", f"/AI/Wrapped/{year}", "/AI/Wrapped/Users", f"/AI/Wrapped/Users/{uid}/{year}",
+                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}"):
+        api(path, key=agent["Key"], expect=(401, 403))
+        api(path, token=admin, key=agent["Key"], expect=(403,))
+    api("/AI/Keys/" + agent["Id"], "DELETE", token=admin)
+    api("/Auth/Keys?app=wrapped-test", "POST", token=admin)
+    server = next(k["AccessToken"] for k in api("/Auth/Keys", token=admin)["Items"] if k["AppName"] == "wrapped-test")
+    api("/AI/Wrapped/Users", token=server, expect=(403,))
+    api("/Auth/Keys/" + server, "DELETE", token=admin)
+
+    # A title that the user can no longer see keeps its row, without its cover.
+    policy.update(EnableAllFolders=False, EnabledFolders=[])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+    hidden = api(f"/AI/Wrapped/{year}", token=token)
+    assert len(hidden["Rows"]) == 2 and hidden["Visible"] == []
+    api("/AI/Wrapped", "POST", {"Enabled": False}, token)
+    assert api("/AI/Wrapped", token=token)["Years"] and api("/AI/Wrapped/Users", token=admin) == []
+    api("/AI/Wrapped", "DELETE", token=token)
+    assert api("/AI/Wrapped", token=token)["Years"] == []
 
 
 if __name__ == "__main__":

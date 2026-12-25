@@ -1,0 +1,351 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.WebUtilities;
+
+namespace Jellyfin.Plugin.PersonalAI.Sync;
+
+internal sealed class SyncStore
+{
+    private readonly string _folder;
+    // Published snapshots are never mutated. An owner's lock survives cleanup and re-linking.
+    private readonly ConcurrentDictionary<Guid, object> _gates = new();
+    private object Gate(Guid owner) => _gates.GetOrAdd(owner, static _ => new object());
+    private readonly ConcurrentDictionary<Guid, SyncAccount> _accounts = new();
+    private readonly ConcurrentDictionary<Guid, byte> _unavailable = new();
+    private readonly ConcurrentDictionary<Guid, byte> _dirty = new();
+    private readonly ConcurrentDictionary<Guid, long> _saved = new();
+    private readonly ConcurrentDictionary<Guid, byte> _cleanup = new();
+    internal bool Unavailable(Guid owner) => _unavailable.ContainsKey(owner);
+    // A link may belong to an account file we could not read. Its absence does not prove a revocation.
+    internal bool Damaged => !_unavailable.IsEmpty;
+
+    internal SyncStore(string folder)
+    {
+        _folder = Path.Combine(folder, "sync");
+        Config = SyncConfig.Load(folder);
+        Libraries = new(Path.Combine(folder, "libraries.json"));
+        Excluded = new(Path.Combine(folder, "excluded.json"));
+        if (!(Config.Enabled || Config.Broken) || !Directory.Exists(_folder)) return;
+        var run = RandomNumberGenerator.GetInt32(1, int.MaxValue);
+        foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
+        {
+            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
+            // Without the configuration, the links of these accounts are unknown.
+            if (Config.Broken) { _unavailable[id] = 0; continue; }
+            try
+            {
+                var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
+                if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
+                    Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
+                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Files: not null, Titles: not null, Plain: not null, Pending: not null, Offline: not null }
+                    || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
+                    || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
+                    || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
+                if (account.Revision is < 0 or > ProgressPoint.MaxRevision || account.PastDeliveries == null ||
+                    account.PastDeliveries.Any(p => p.Key is not (1 or 2 or 4) || p.Value?.Deliveries == null) ||
+                    account.Conflicts.Any(c => c?.Options == null) || account.Covered.Values.Contains(null!)
+                    || account.Files.Values.Contains(null!) || account.Titles.Values.Any(t => t?.Complete() != true)) throw new InvalidDataException();
+                account.ObserveClocks(account.Events());
+                account.Begin(run);
+                _accounts[id] = account;
+                // The server may have stopped before the first connection was saved. Expire removes the accounts without one.
+                _cleanup[id] = 0;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // Preserve the damaged file for restoration. Other users must still be able to start Jellyfin.
+                _unavailable[id] = 0;
+            }
+        }
+    }
+
+    internal SyncConfig Config { get; }
+    internal LibraryMap Libraries { get; }
+    internal ExcludedTitles Excluded { get; }
+    internal static string Secret() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+    internal static bool Equal(string? a, string? b) => !string.IsNullOrEmpty(a) && b != null &&
+        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
+    internal SyncPeer? Peer(string name) => Config.Peers?.FirstOrDefault(p => p.Name == name);
+
+    // Whether the current call comes from a change that this account is applying.
+    internal bool Applying(Guid owner) => Monitor.IsEntered(Gate(owner));
+
+    internal Guid[] Owners() => _accounts.Keys.ToArray();
+    // Also the accounts that were not loaded.
+    internal Guid[] Stored() => SafeFile.Owners(_folder);
+    internal Guid[] Active()
+    {
+        return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
+            // A service with nothing to send, or that only sends by hand, still has a token to renew.
+            || e.Value.Drafts.Any(d => d.Prepared != null) || e.Value.Providers.Count > 0)
+            .Select(e => e.Key).ToArray();
+    }
+
+    // Writes an import in Jellyfin. Its events are ignored, see "Applying", and then the account learns the result.
+    internal bool Import(Guid owner, Func<bool> write, Action<SyncAccount>? record)
+    {
+        lock (Gate(owner))
+        {
+            if (!write()) return false;
+            if (record == null || !_accounts.ContainsKey(owner)) return true;
+            try
+            {
+                Record(owner, a =>
+                {
+                    record(a);
+                    return true;
+                });
+            }
+            // The title already changed in Jellyfin. If this file is in use, the next flush saves it.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return true;
+        }
+    }
+
+    internal Guid? Find(Func<SyncAccount, bool> predicate)
+    {
+        foreach (var (id, account) in _accounts)
+            if (predicate(account)) return id;
+        return null;
+    }
+
+    internal void Cleanup(Guid owner)
+    {
+        lock (Gate(owner))
+        {
+            _cleanup.TryRemove(owner, out _);
+            if (!_accounts.TryGetValue(owner, out var a) || a.Links.Count != 0 || a.Jellyfin.Count != 0 || a.Providers.Count != 0
+                || a.Invites.Any(i => i.Expires > DateTimeOffset.UtcNow)
+                || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
+            try { File.Delete(Path.Combine(_folder, owner.ToString("N") + ".json")); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _cleanup[owner] = 0;
+                throw;
+            }
+            _accounts.TryRemove(owner, out _);
+            _dirty.TryRemove(owner, out _);
+        }
+    }
+
+    // For a deleted user. Also covers an account that was not loaded, because its file is damaged or the sync is off.
+    internal void Erase(Guid owner)
+    {
+        var file = Path.Combine(_folder, owner.ToString("N") + ".json");
+        lock (Gate(owner))
+        {
+            // Without saving it first, which a full disk would prevent. The other servers find no link when they ask.
+            SafeFile.Erase(file);
+            _unavailable.TryRemove(owner, out _);
+            _accounts.TryRemove(owner, out _);
+            _dirty.TryRemove(owner, out _);
+            _cleanup.TryRemove(owner, out _);
+        }
+    }
+
+    // The change is already saved and Expire will try again. A file in use must not stop what comes next, such as
+    // closing the session on the other side.
+    internal void Tidy(Guid owner)
+    {
+        try { Cleanup(owner); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal void Expire(CancellationToken ct = default, Action<Exception>? warn = null)
+    {
+        foreach (var (owner, a) in _accounts)
+        {
+            ct.ThrowIfCancellationRequested();
+            var now = DateTimeOffset.UtcNow;
+            var expired = a.Invites.Any(i => i.Expires <= now) || a.Drafts.Any(d => d.Expires <= now);
+            if (!expired && !_cleanup.ContainsKey(owner)) continue;
+            try
+            {
+                lock (Gate(owner))
+                {
+                    if (!ReferenceEquals(_accounts.GetValueOrDefault(owner), a)) continue;
+                    if (expired) Update(owner, _ => true);
+                    Cleanup(owner);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                warn?.Invoke(ex);
+            }
+        }
+    }
+
+    internal T Read<T>(Guid owner, Func<SyncAccount, T> action)
+    {
+        return action(_accounts.GetValueOrDefault(owner) ?? new SyncAccount());
+    }
+
+    private sealed class StaleSnapshot() : InvalidOperationException("Changed");
+
+    // A concurrent poll or new local playback can replace the snapshot without invalidating the gathered
+    // frame, since apply compares it with the current clocks.
+    // Only the guard of each commit can request another scan, before the titles of that commit are written. A long merge
+    // has many commits, and something can be played during any of them. Titles that were written are progress, not an attempt.
+    internal T Reconcile<T>(Guid owner, SyncAccount source, Func<SyncAccount, T> apply)
+    {
+        var written = new HashSet<Guid>();
+        for (var attempt = 0; ; attempt++)
+        {
+            if (!_accounts.TryGetValue(owner, out var current) || current.Node != source.Node ||
+                current.PolicyRevision != source.PolicyRevision ||
+                !current.Links.Select(l => l.Id).SequenceEqual(source.Links.Select(l => l.Id)))
+                throw new InvalidOperationException("Changed");
+            if (current.Applied.Values.Count(p => written.Add(p.Id)) > 0) attempt = 0;
+            try { return apply(current); }
+            catch (StaleSnapshot) when (attempt < 10) { }
+        }
+    }
+
+    internal T Update<T>(Guid owner, Func<SyncAccount, T> action, SyncAccount? expected = null)
+    {
+        lock (Gate(owner))
+        {
+            if (Unavailable(owner)) throw new InvalidOperationException("Account data unavailable");
+            var before = _accounts.GetValueOrDefault(owner);
+            if (expected != null && !ReferenceEquals(before, expected)) throw new StaleSnapshot();
+            var original = before == null ? null : JsonSerializer.SerializeToUtf8Bytes(before);
+            var account = original == null ? new SyncAccount() : JsonSerializer.Deserialize<SyncAccount>(original)!;
+            account.Invites.RemoveAll(i => i.Expires <= DateTimeOffset.UtcNow);
+            account.Drafts.RemoveAll(d => d.Expires <= DateTimeOffset.UtcNow);
+            var result = action(account);
+            // A successful poll updates the live status, but is not itself a durable change.
+            var last = account.LastSync;
+            account.LastSync = before?.LastSync;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(account);
+            account.LastSync = last;
+            if (original == null || !original.AsSpan().SequenceEqual(bytes) || _dirty.ContainsKey(owner))
+                Persist(owner, last == before?.LastSync ? bytes : JsonSerializer.SerializeToUtf8Bytes(account));
+            _accounts[owner] = account;
+            return result;
+        }
+    }
+
+    // For work that can end after the user disconnected everything. It must not create the account again.
+    internal T? UpdateExisting<T>(Guid owner, Func<SyncAccount, T> action)
+    {
+        lock (Gate(owner)) return _accounts.ContainsKey(owner) ? Update(owner, action) : default;
+    }
+
+    // For data that cannot be asked for again. If the file is in use, it stays in memory and the next flush saves it.
+    // Returns false if there is no longer anything to keep.
+    internal bool Keep(Guid owner, Func<SyncAccount, bool> change)
+    {
+        lock (Gate(owner))
+        {
+            if (!_accounts.TryGetValue(owner, out var before)) return false;
+            var account = JsonSerializer.Deserialize<SyncAccount>(JsonSerializer.SerializeToUtf8Bytes(before))!;
+            if (!change(account)) return false;
+            _accounts[owner] = account;
+            _dirty[owner] = 0;
+            try { Persist(owner, JsonSerializer.SerializeToUtf8Bytes(account)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return true;
+        }
+    }
+
+    // Playback ticks touch only these collections. Readers keep an immutable snapshot.
+    internal void Progress(Guid owner, Func<SyncAccount, bool> track)
+    {
+        lock (Gate(owner))
+        {
+            if (!_accounts.TryGetValue(owner, out var a)) return;
+            var next = a with { Local = new(a.Local), Applied = new(a.Applied), Baseline = new(a.Baseline),
+                Imported = new(a.Imported), Conflicts = new(a.Conflicts), Restarted = new(a.Restarted), Titles = new(a.Titles),
+                Covered = new(a.Covered), Files = new(a.Files) };
+            if (!track(next)) return;
+            _accounts[owner] = next;
+            _dirty[owner] = 0;
+        }
+    }
+
+    // Marking a whole series changes hundreds of titles in a row. Save the first at once and the rest with the next flush.
+    internal void Record(Guid owner, Func<SyncAccount, bool> change)
+    {
+        lock (Gate(owner))
+        {
+            Progress(owner, change);
+            if (_dirty.ContainsKey(owner) && Stopwatch.GetElapsedTime(_saved.GetValueOrDefault(owner)) >= TimeSpan.FromSeconds(1))
+                Persist(owner, JsonSerializer.SerializeToUtf8Bytes(_accounts[owner]));
+        }
+    }
+
+    internal void Flush(Action<Exception>? warn = null)
+    {
+        foreach (var owner in _dirty.Keys)
+        {
+            try
+            {
+                lock (Gate(owner))
+                    if (_dirty.ContainsKey(owner) && _accounts.TryGetValue(owner, out var a))
+                        Persist(owner, JsonSerializer.SerializeToUtf8Bytes(a));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                warn?.Invoke(ex);
+            }
+        }
+    }
+
+    private void Persist(Guid owner, byte[] bytes)
+    {
+        Directory.CreateDirectory(_folder);
+        SafeFile.Write(Path.Combine(_folder, owner.ToString("N") + ".json"), bytes);
+        _dirty.TryRemove(owner, out _);
+        _saved[owner] = Stopwatch.GetTimestamp();
+    }
+
+    internal (Guid Node, string Peer, string Token, string Operation)? Revoke(Guid owner, Guid id)
+    {
+        lock (Gate(owner))
+        {
+            if (!_accounts.TryGetValue(owner, out var a)) return null;
+            if (a.Links.FirstOrDefault(l => l.Id == id) is { } link)
+            {
+                Unlink(owner,id);
+                return (a.Node,link.Peer,link.Token,"Remove");
+            }
+            if (a.Drafts.FirstOrDefault(d => d.Id == id) is not { } draft) return null;
+            Update(owner,current => current.Drafts.RemoveAll(d => d.Id == id));
+            Tidy(owner);
+            return (a.Node,draft.Peer,draft.Token,draft.Prepared == null ? "Cancel" : "Remove");
+        }
+    }
+
+    internal void Unlink(Guid owner, Guid link)
+    {
+        Update(owner, account =>
+        {
+            var closed = account.Links.Find(l => l.Id == link)?.Other;
+            account.Links.RemoveAll(l => l.Id == link);
+            account.Untold.Remove(link);
+            account.PolicyRevision++;
+            account.Pending = [];
+            account.Reconsider(p => p.Origin != closed);
+            account.Offline = [];
+            account.ForgetRemote();
+            if (account.Links.Count == 0 && account.Jellyfin.Count == 0 && account.Providers.Count == 0)
+            {
+                account.Local.Clear();
+                account.PastDeliveries.Clear();
+                account.Baseline.Clear();
+                account.Imported.Clear();
+                account.Restarted.Clear();
+                account.Files.Clear();
+                account.Titles.Clear();
+                account.Drafts.Clear();
+                account.Invites.Clear();
+                account.Node = Guid.NewGuid();
+            }
+            return true;
+        });
+        Tidy(owner);
+    }
+}

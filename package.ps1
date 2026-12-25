@@ -11,6 +11,11 @@ try {
     if (Test-Path -LiteralPath 'manifest.json') {
         $catalog = Get-Content -LiteralPath 'manifest.json' -Raw | ConvertFrom-Json -NoEnumerate -DateKind String
         if ($catalog.Count -ne 1 -or $catalog[0].guid -ne $metadata.guid) { throw 'Unexpected plugin ID' }
+        # Jellyfin removes the previous version by its name. With another one it keeps both and installs again on every start.
+        if ($catalog[0].name -cne $metadata.name -or
+            -not (Select-String -LiteralPath 'src/Plugin.cs' -SimpleMatch "string Name => `"$($metadata.name)`";" -CaseSensitive -Quiet)) {
+            throw 'The name of a published plugin cannot change, neither in meta.json nor in Plugin.cs'
+        }
         $history = @($catalog[0].versions)
         if ($history | Where-Object { [version]$_.version -ge [version]$version }) {
             throw 'Increase the version before preparing a new release.'
@@ -23,7 +28,13 @@ try {
     if ($LASTEXITCODE) { throw 'Test build failed' }
     dotnet tests/bin/Debug/net10.0/Tests.dll
     if ($LASTEXITCODE) { throw 'Tests failed' }
+    dotnet build tests/Engine/Engine.csproj -v q /clp:ErrorsOnly -p:UseSharedCompilation=false
+    if ($LASTEXITCODE) { throw 'Engine test build failed' }
+    dotnet tests/Engine/bin/Debug/net10.0/Engine.dll
+    if ($LASTEXITCODE) { throw 'Engine tests failed' }
     node --check src/Web/profile.js
+    if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
+    node --check src/Web/wrapped.js
     if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
 
     $dll = Get-Item -LiteralPath "src/bin/Release/net10.0/$($metadata.assemblies[0])"

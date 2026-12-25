@@ -1,4 +1,12 @@
-# Personal AI para Jellyfin
+# Jellyfin Personal Sync & AI
+
+Claves personales para agentes de IA, sincronización entre servidores de Jellyfin, peticiones en Seerr y un resumen anual para cada usuario. Lo nuevo de la 2.0 viene desactivado.
+
+La 2.0 [consulta la disponibilidad antes de pedir contenido](docs/SEERR.md#antes-de-pedir-una-copia). La IA puede localizar películas, calidades y episodios por identificador en tus cuentas autorizadas. Si ya hay una copia o algún servidor no responde, el perfil te permite decidir antes del envío a Seerr.
+
+También permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. Los proveedores externos solo se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de activarla.
+
+El apartado del perfil se llama **Jellyfin Personal Sync & AI**. Hasta la 1.5 era **Integraciones de IA**. En el catálogo y en la lista de plugins sigue siendo **Personal AI**. Las rutas `/AI` y el directorio de datos se conservan.
 
 **Jellyfin 12.4 · .NET 10 · [Descargas](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases) · [English](README.en.md)**
 
@@ -6,7 +14,7 @@ Desde su perfil web, cada usuario crea claves independientes para agentes y pued
 
 Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada clave puede incluir historial, favoritos, contenido en curso, catálogo, estadísticas y valoraciones opcionales. El resumen agrupa los episodios por serie. El agente realiza las recomendaciones y cualquier búsqueda externa. El plugin no llama a servicios de IA.
 
-**Al actualizar a 1.5**, las claves existentes siguen siendo de solo lectura. Para importar gustos, crea una clave nueva con **Catálogo** y los permisos de propuesta que necesites. Cada lote requiere tu confirmación en Jellyfin Web. Las recomendaciones habituales siguen funcionando sin activar las importaciones.
+**Al actualizar a 2.0**, las claves existentes conservan sus permisos. Haz antes una copia de seguridad de los datos de Jellyfin. Las claves anteriores a la 1.5 siguen siendo de solo lectura. Para importar gustos, crea una clave nueva con **Catálogo** y los permisos de propuesta que necesites. Cada lote requiere tu confirmación en Jellyfin Web. Las recomendaciones habituales siguen funcionando sin activar las importaciones.
 
 ## Instalar desde el catálogo de Jellyfin
 
@@ -22,16 +30,52 @@ Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada 
 
 ## Conectar un agente
 
-1. Abre Jellyfin Web desde la dirección HTTPS que utilizará el agente. Entra en **Menú de usuario → Perfil → Integraciones de IA**.
+1. Abre Jellyfin Web desde la dirección HTTPS que utilizará el agente. Entra en **Menú de usuario → Perfil → Jellyfin Personal Sync & AI**.
 2. Escribe el nombre del agente, marca los permisos deseados y pulsa **Crear clave**. No hay permisos preseleccionados.
 3. Usa **Copiar conexión**. Configura el agente con la URL de `GET /AI/Context` y la cabecera `X-AI-Key`. Guarda la clave como secreto en el agente. Evita ponerla en la URL o en conversaciones. La dirección privada del NAS solo sirve desde una red con acceso a él.
 4. Pulsa **Ocultar clave**. Si la pierdes, revócala y crea otra. **Revocar** impide futuras consultas, pero no borra los datos ya guardados por el agente.
 
 Se admiten hasta 10 claves por cuenta. Las cuentas limitadas a una lista de dispositivos no pueden crear ni usar claves de agente. Se comprueban el horario parental, la desactivación de la cuenta y las restricciones de acceso remoto en cada consulta.
 
+## Peticiones en Seerr
+
+El administrador puede [activar Seerr y consultar ejemplos para agentes](docs/SEERR.md). Cada usuario decide si una clave puede proponer peticiones para su revisión, enviarlas directamente o ambas cosas. Las dos opciones vienen desactivadas. Las claves actuales se mantienen sin cambios. El perfil y los agentes autorizados pueden consultar cuántas películas y temporadas le quedan a la cuenta vinculada en Seerr.
+
+## Wrapped
+
+Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se pueden compartir como imagen. Viene apagado. Cada uno lo activa en su perfil, en **Wrapped · Tu resumen del año**, y ve solo el suyo. El administrador del servidor puede ver el de quien lo tenga activado.
+
+- **Qué se guarda:** una línea por reproducción de película, episodio o canción, con el título, los géneros, sus identificadores, la fecha, los segundos vistos de verdad, la duración, si se terminó y el nombre del dispositivo. No se guarda la IP. Las pausas y los saltos no cuentan. Tampoco se guarda lo visto menos de 60 segundos ni una canción escuchada menos de 30.
+- **Dónde:** en `DataPath/personal-ai/wrapped/<id del usuario>/<año>.jsonl`, y las preferencias en `settings.json`. Nada sale del servidor.
+- **Cuándo se ve:** el de cada año aparece cuando termina. Los anteriores están en **Años anteriores**.
+- **Clasificación:** muestra las horas de vídeo de quienes lo tienen activado, sin nombres. Con menos de tres personas no sale. En un grupo pequeño, alguien podría adivinar de quién son.
+- **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer, y deja de apuntar hasta que se vuelva a marcar la casilla. Desmarcarla deja de apuntar y oculta el Wrapped, también al administrador, hasta que se marque de nuevo. Lo guardado se conserva. Al eliminar una cuenta de Jellyfin también se borra lo suyo. Si el plugin estaba apagado, se borra cuando la cuenta lleva 30 días sin aparecer en Jellyfin.
+
+### Importar un historial anterior
+
+El administrador puede dejar un archivo en `DataPath/personal-ai/wrapped/import.jsonl`, con una línea JSON por reproducción:
+
+```json
+{"User":"00000000000000000000000000000000","Id":"origen:1","Group":"origen:1","Item":null,"Type":"Movie","Title":"Ejemplo","Series":null,"SeriesItem":null,"Season":null,"Episode":null,"Year":2023,"Genres":["Drama"],"ProviderIds":{"Imdb":"tt0000000"},"Start":"2025-03-01T20:00:00Z","Seconds":4500,"Runtime":5400,"Finished":false,"Device":"TV"}
+```
+
+- `User` es el id de la cuenta de Jellyfin, no su nombre. `Id` evita importar dos veces una fila y `Group` une los trozos de una misma reproducción. Si entre todos suman menos del tiempo mínimo, no se importan.
+- `Type` es `Movie`, `Episode` o `Audio`. En un episodio, `ProviderIds` son los de la serie. Una canción lleva además `Artist` y `Album`.
+- `Start` necesita zona horaria. `Runtime` puede ser `null`, y entonces `Seconds` no puede pasar de cuatro horas.
+
+**Personas sin cuenta en Jellyfin.** Sustituye `User` por `Person`, con un nombre distinto para cada una. El administrador las verá en su perfil, en **Ver el Wrapped de otra persona**, y podrá enviarles las imágenes con **Compartir** o **Compartir todas**. No hace falta crearles una cuenta ni abrir nada a Internet, y no entran en la clasificación. Sus datos solo están en ese archivo: para eliminarlos, quita sus líneas. Avísalas antes de usar su historial.
+
+Cada usuario importa lo suyo al activar el Wrapped, solo de antes de ese momento. Si dejas un archivo más nuevo, reinicia Jellyfin para añadir lo que falte. Lo que alguien haya borrado no vuelve. Al arrancar, también se quitan del archivo las filas borradas y las de cuentas que llevan 30 días sin aparecer en Jellyfin. El registro indica cuántas filas se han importado, enlazado con la biblioteca y descartado, sin títulos ni nombres. Importar no cambia lo visto, las notas ni los favoritos.
+
+El archivo contiene el historial de todos. Protégelo como el resto de los datos de Jellyfin y elimínalo cuando no lo necesites. Si lo eliminas, dejarás de ver a las personas sin cuenta.
+
+## Buscar por título y año · Letterboxd
+
+Desde la 2.0, `POST /AI/Match` también admite `{"Items":[{"Type":"Movie","Title":"The Godfather","Year":1972}]}`. El agente extrae el título y el año del CSV. Se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay varias películas visibles del mismo año se devuelve `Ambiguous`. No se selecciona una automáticamente. Usa el `Id` verificado al enviar `/AI/Imports`.
+
 ## Importar gustos desde un agente
 
-1. En **Perfil → Integraciones de IA**, activa **Catálogo** y elige qué puede proponer el agente. Puedes autorizar notas, favoritos y vistos por separado. Estos permisos no le dan acceso de lectura al historial ni a las notas.
+1. En **Perfil → Jellyfin Personal Sync & AI**, activa **Catálogo** y elige qué puede proponer el agente. Puedes autorizar notas, favoritos y vistos por separado. Estos permisos no le dan acceso de lectura al historial ni a las notas.
 2. Pide al agente que convierta tu exportación de MovieLens, Trakt, AniList o MyAnimeList al formato de abajo. El agente se encarga de obtener los datos y adaptar la escala de las notas. El plugin recibe JSON y no necesita las contraseñas de esos servicios.
 3. En **Importaciones e historial**, pulsa **Actualizar → Revisar**. Comprueba los títulos, las notas anteriores y nuevas y cualquier cambio en las reproducciones. Elige **Confirmar cambios** o **Rechazar**. Si quieres corregir una fila, rechaza el lote y pide otro.
 4. Para revertirlo, abre **Ver cambios → Deshacer cambios**. Funciona incluso tras revocar la clave. **Borrar registro** elimina la opción de deshacer y conserva los cambios en Jellyfin.
@@ -64,13 +108,13 @@ Cada fila requiere `Type` y el `Id` local de Jellyfin o uno o varios `ProviderId
 
 Los campos omitidos se conservan. Cambiar a visto borra el punto de reanudación, asegura al menos una reproducción y conserva la fecha disponible. Cambiar a no visto borra el avance, la fecha y el contador. Una nota por sí sola no altera estos datos.
 
-El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, un `Id` de propuesta. `Unmatched`, `Ambiguous` y `Duplicate` se omiten. Una respuesta correcta aún requiere confirmación. Solo la sesión de la cuenta puede revisar, confirmar, rechazar o deshacer. Si falta un permiso se rechaza toda la petición (403). Una propuesta con datos inválidos devuelve 400. Al alcanzar diez propuestas abiertas se devuelve 429.
+El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, un `Id` de propuesta. `Unmatched`, `Ambiguous` y `Duplicate` se omiten. Dos versiones de una película en bibliotecas distintas cuentan como una al marcarla como vista o no vista: se usa la principal, y la otra sale como `Duplicate`. Una respuesta correcta aún requiere confirmación. Solo la sesión de la cuenta puede revisar, confirmar, rechazar o deshacer. Si falta un permiso se rechaza toda la petición (403). Una propuesta con datos inválidos devuelve 400. Al alcanzar diez propuestas abiertas se devuelve 429.
 
 ### Historial y seguridad
 
 Las propuestas pendientes caducan a los siete días y se retiran al revocar la clave. El historial conserva hasta 30 lotes terminados por cuenta, ordenados por fecha de revisión. Protege `DataPath/personal-ai/imports` y sus copias de seguridad. Allí se guardan referencias a títulos, la procedencia y los valores necesarios para revisar o deshacer las operaciones.
 
-Antes de confirmar y deshacer se revisan de nuevo el acceso, la identidad de cada título y los campos que van a cambiar. Si hay un conflicto (409), revisa los datos actuales. Jellyfin escribe por título. Si se interrumpe el proceso, abre el registro y usa **Deshacer cambios** para recuperar los elementos afectados. Los cambios posteriores en otros campos se conservan.
+Antes de confirmar se revisan de nuevo el acceso, la identidad de cada título y los campos que van a cambiar. Si algo ha cambiado (409), no se aplica nada: rechaza la propuesta y pide otra. Al deshacer, los títulos eliminados o modificados después se dejan como están y se deshace el resto. Si ya no queda nada que deshacer, se devuelve 409. Jellyfin escribe por título. Si se interrumpe el proceso, abre el registro y usa **Deshacer cambios** para recuperar los elementos afectados. Si en ese momento no tienes acceso a algún título, sigue en el historial para deshacerlo más adelante. Los cambios posteriores en otros campos se conservan.
 
 ## Consultas de lectura
 
@@ -123,13 +167,16 @@ Ejecuta estos comandos con el SDK .NET 10 desde la raíz del proyecto.
 dotnet build src/Jellyfin.Plugin.PersonalAI.csproj -c Release -v q /clp:ErrorsOnly
 dotnet build tests/Tests.csproj -v q /clp:ErrorsOnly
 dotnet tests/bin/Debug/net10.0/Tests.dll
+dotnet build tests/Engine/Engine.csproj -v q /clp:ErrorsOnly
+dotnet tests/Engine/bin/Debug/net10.0/Engine.dll
 node --check src/Web/profile.js
+node --check src/Web/wrapped.js
 ```
 
-La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
+La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Añade también una canción de tres minutos en `/media/Music/`. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
 
-Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
+Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` y `node tests/wrapped.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
 
 ## Publicar una actualización
 
-Incrementa la versión de cuatro componentes en el proyecto y en `meta.json`. Ejecuta `./package.ps1 -Changelog "Cambios de la versión"` con PowerShell 7.5 o superior. El script compila, prueba y crea el ZIP y el manifiesto actualizado. Publica el ZIP sin modificar en la release de GitHub con la etiqueta indicada. Comprueba la descarga antes de subir `manifest.json` a la rama `main`. Conserva las versiones anteriores para clientes compatibles.
+Incrementa la versión de cuatro componentes en el proyecto y en `meta.json`. No cambies su campo `name` ni `Name` en `src/Plugin.cs`: Jellyfin retira la versión anterior por ese nombre y, con otro, mantiene las dos. Ejecuta `./package.ps1 -Changelog "Cambios de la versión"` con PowerShell 7.5 o superior. El script compila, prueba y crea el ZIP y el manifiesto actualizado. Publica el ZIP sin modificar en la release de GitHub con la etiqueta indicada. Comprueba la descarga antes de subir `manifest.json` a la rama `main`. Conserva las versiones anteriores para clientes compatibles.

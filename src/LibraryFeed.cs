@@ -107,10 +107,10 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
             CollapseBoxSetItems = false,
             OrderBy = section switch
             {
-                "RecentlyAdded" => [(ItemSortBy.DateCreated, SortOrder.Descending), (ItemSortBy.SortName, SortOrder.Ascending)],
-                "Ranking" => [(ItemSortBy.PlayCount, SortOrder.Descending), (ItemSortBy.SortName, SortOrder.Ascending)],
-                "History" or "Progress" => [(ItemSortBy.DatePlayed, SortOrder.Descending), (ItemSortBy.SortName, SortOrder.Ascending)],
-                _ => [(ItemSortBy.SortName, SortOrder.Ascending)]
+                "RecentlyAdded" => Order((ItemSortBy.DateCreated, SortOrder.Descending)),
+                "Ranking" => Order((ItemSortBy.PlayCount, SortOrder.Descending)),
+                "History" or "Progress" => Order((ItemSortBy.DatePlayed, SortOrder.Descending)),
+                _ => Order()
             },
             EnableTotalRecordCount = section != "Ranking",
             StartIndex = countType != null || section == "Ranking" ? 0 : start,
@@ -126,6 +126,11 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
         return library.GetUserRootFolder().GetItems(query);
     }
 
+    // Jellyfin leaves titles that tie in no fixed order, so a page could repeat one and skip another.
+    // Many episodes share their sort name with those of other series.
+    internal static (ItemSortBy, SortOrder)[] Order(params (ItemSortBy, SortOrder)[] first) => [.. first,
+        (ItemSortBy.SortName, SortOrder.Ascending), (ItemSortBy.SeriesSortName, SortOrder.Ascending), (ItemSortBy.DateCreated, SortOrder.Ascending)];
+
     private Media[] Project(IReadOnlyList<BaseItem> items, string section, Scopes permissions)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -138,7 +143,7 @@ internal sealed class LibraryFeed(ILibraryManager library, IUserDataManager data
         var parents = items.OfType<Episode>().Select(e => e.Series).OfType<Series>()
             .DistinctBy(s => s.Id).Where(s => s.IsVisibleStandalone(user)).ToDictionary(s => s.Id);
         var states = votes || ratings || section is "History" or "Progress" or "Ranking"
-            ? data.GetUserDataBatch(ratings ? items.Concat(parents.Values).DistinctBy(i => i.Id).ToArray() : items, user)
+            ? Versions.Shown(data, ratings ? items.Concat(parents.Values).DistinctBy(i => i.Id).ToArray() : items, user)
             : null;
         var counts = completion && parents.Count > 0
             ? library.GetPlayedAndTotalCountBatch(parents.Keys.ToArray(), user) : null;

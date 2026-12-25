@@ -9,15 +9,68 @@
         Favorites: 'Favoritos',
         Progress: 'Contenido en curso y porcentaje visto. Con historial, también última reproducción, avance de series y siguiente episodio',
         Library: 'Catálogo, fechas de incorporación y novedades de mis bibliotecas',
+        Availability: 'Consultar por identificador dónde hay copias, calidades y episodios en este Jellyfin y los vínculos autorizados',
         Stats: 'Totales vistos. Con historial, también los 10 títulos más reproducidos',
         Ratings: 'Notas y «me gusta» solo en el historial, favoritos o contenido en curso que autorice',
         AllRatings: 'Lista completa de mis valoraciones, incluso de títulos que figuran como no vistos',
         WriteRatings: 'Proponer notas, votos o quitar valoraciones',
         WriteFavorites: 'Proponer añadir o quitar favoritos',
-        WritePlayed: 'Proponer marcar películas y episodios como vistos o no vistos'
+        WritePlayed: 'Proponer marcar películas y episodios como vistos o no vistos',
+        ProposeRequests: 'Proponer peticiones para que yo las revise',
+        SendRequests: 'Enviar peticiones directamente a Seerr en mi nombre'
     };
     const t = (obj, key) => obj[key] ?? obj[key[0].toLowerCase() + key.slice(1)];
     const normalized = value => String(value || '').replaceAll('-', '').toLowerCase();
+    // Keep private diary text in the browser. Only send the selected movie fields.
+    function filePage(text, watched, page) {
+        let fields = [], value = '', quoted = false, header, seen = 0, skipped = 0;
+        const items = [];
+        text = text.replace(/^\uFEFF/, '') + '\n';
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (ch === '"') {
+                if (quoted && text[i + 1] === '"') { value += '"'; i++; }
+                else quoted = !quoted;
+            } else if (!quoted && (ch === ',' || ch === '\n' || ch === '\r')) {
+                fields.push(value.trim()); value = '';
+                if (ch === ',') continue;
+                if (ch === '\r' && text[i + 1] === '\n') i++;
+                const row = fields; fields = [];
+                if (!row.some(Boolean)) continue;
+                if (!header) {
+                    header = row.map(col => col.toLowerCase());
+                    if (!header.some(h => ['title','name','tmdbid','imdbid'].includes(h)) ||
+                        (!watched && !header.some(h => h === 'rating' || h === 'rating10')))
+                        throw Error('Comprueba el archivo y la opción elegida. Usa ratings.csv para notas y watched.csv para vistos.');
+                    continue;
+                }
+                if (++seen <= (page - 1) * 200) continue;
+                if (seen > page * 200) return { items, skipped, more: true };
+                const col = name => row[header.indexOf(name)] || '';
+                const title = (col('name') || col('title')).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim(), year = Number(col('year'));
+                const tmdb = col('tmdbid'), imdb = col('imdbid');
+                const rating = Number(col('rating10') || Number(col('rating')) * 2);
+                if (row.length !== header.length || (!watched && (!Number.isInteger(rating) || rating < 1 || rating > 10))) {
+                    skipped++; continue;
+                }
+                const item = watched ? {} : { Rating: rating };
+                if (/^[1-9]\d{0,14}$/.test(tmdb)) item.ProviderIds = { Tmdb: tmdb };
+                else if (/^tt(?!0+$)\d{7,14}$/.test(imdb)) item.ProviderIds = { Imdb: imdb };
+                else if (!tmdb && !imdb && title && title.length <= 300 && Number.isInteger(year) && year >= 1870 && year <= 2200) {
+                    item.Title = title; item.Year = year;
+                } else { skipped++; continue; }
+                items.push(item);
+            } else value += ch;
+        }
+        if (quoted) throw Error('El CSV contiene una comilla sin cerrar.');
+        return { items, skipped, more: false };
+    }
+
+    function csvCell(value) {
+        let s = String(value ?? '').replace(/[\r\n]/g,' ');
+        if (/^\s*[=+\-@\t]/.test(s)) s = "'" + s;
+        return '"' + s.replaceAll('"','""') + '"';
+    }
     let active;
 
     function attach() {
@@ -53,13 +106,48 @@
           .personal-ai .ai-preview{margin:.65em 0;max-height:22em;overflow:auto}
           .personal-ai .ai-preview div{padding:.45em 0}
           .personal-ai .ai-proposals{border:1px solid #8886;border-radius:.5em;padding:.6em .8em;margin-top:.7em}
+          .personal-ai .sync-panel{margin-bottom:1.2em;border-bottom:1px solid #8886;padding-bottom:.8em;overflow-wrap:anywhere}
+          .personal-ai .sync-panel select{display:block;width:100%;margin:.3em 0;padding:.6em;font:inherit;border:1px solid #888;border-radius:.35em;color:inherit;background:#26282b}
+          .personal-ai .sync-panel small{display:block;opacity:.85}
+          .personal-ai .sync-panel article{margin:.75em 0;padding:.6em;border-left:3px solid #00a4dc}
+          .personal-ai .sync-panel details{padding:.35em 0;border-bottom:1px solid #8885}
+          .personal-ai .sync-panel summary{font-size:1em}
+          .personal-ai .sync-panel select,.personal-ai .sync-panel input[type=password]{box-sizing:border-box;width:100%;max-width:100%}
+          .personal-ai .sync-panel input[type=password],.personal-ai .sync-panel input[type=number]{background:#222;color:white;border:1px solid #888;border-radius:.35em;padding:.6em}
+          .personal-ai .sync-panel fieldset{margin:.55em 0;padding:.55em .75em;min-width:0;border:1px solid #8886;border-radius:.4em}
+          .personal-ai .sync-masks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14em,100%),1fr));gap:.5em}
+          .personal-ai .sync-panel a{color:#52c7fd}
+          .personal-ai .sync-panel [role=status]{overflow-wrap:anywhere}
+          .personal-ai .ai-files{margin:.5em 0 1.1em}
+          .personal-ai .ai-files summary{font-size:1em}
+          .personal-ai .ai-files input,.personal-ai .ai-files select{max-width:100%;margin:.3em 0;font:inherit}
+          .personal-ai .ai-files input[type=checkbox]{margin-right:.65em}
+          .personal-ai .ai-year small{display:block;opacity:.85;margin-bottom:.6em}
           .personal-ai button:disabled{opacity:.55;cursor:default}
           .personal-ai .ai-saved,.personal-ai .ai-key{border-top:1px solid rgba(127,127,127,.5);margin-top:1em;padding-top:1em;overflow-wrap:anywhere}
           .personal-ai .ai-saved small{display:block;opacity:.8}
           .personal-ai [role=alert]:not(:empty){padding:.55em 0;font-weight:600}
         </style>
-        <summary>Integraciones de IA</summary>
+        <summary>Jellyfin Personal Sync &amp; AI</summary>
         <div class="ai-card">
+          <div class="sync-panel" hidden></div>
+          <details class="ai-files ai-yearly">
+            <summary>Wrapped · Tu resumen del año</summary>
+            <div class="ai-year"></div>
+            <div class="ai-year-status" role="status"></div>
+          </details>
+          <details class="ai-files">
+            <summary>Letterboxd · Importar o exportar CSV</summary>
+            <p>Selecciona ratings.csv o watched.csv. Solo se envían a Jellyfin los títulos, años o identificadores y las notas elegidas. Cada página contiene hasta 200 filas.</p>
+            <input class="letterboxd-file" type="file" accept=".csv,text/csv" aria-label="Archivo de Letterboxd">
+            <label>Importar <select class="letterboxd-kind"><option value="ratings">Solo notas</option><option value="watched">Solo vistos</option></select></label>
+            <label>Página <input class="letterboxd-page" type="number" value="1" min="1" max="10000"></label>
+            <div class="letterboxd-import"></div>
+            <hr>
+            <label><input type="checkbox" class="letterboxd-ratings">Incluir mis notas al exportar películas vistas</label>
+            <div class="letterboxd-export"></div>
+            <div class="letterboxd-status" role="status"></div>
+          </details>
           <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí. Ninguna clave permite reproducir contenido.</p>
           <div class="ai-imports">
             <strong>Importaciones e historial</strong>
@@ -68,12 +156,25 @@
             <div class="ai-feedback" role="status" aria-live="polite"></div>
             <div class="ai-batches"></div>
           </div>
+          <div class="ai-imports ai-requests" hidden>
+            <strong>Peticiones de películas y series · Seerr</strong>
+            <button type="button" class="ai-request-reload">Actualizar peticiones</button>
+            <button type="button" class="ai-quota">Consultar cuota</button>
+            <small class="ai-quota-info" role="status"></small>
+            <small>Las propuestas caducan a los 7 días. Si ya hay una copia o no podemos comprobar un servidor autorizado, incluso los envíos directos se quedan aquí para que decidas.</small>
+            <div class="ai-request-feedback" role="status" aria-live="polite"></div>
+            <div class="ai-tickets"></div>
+          </div>
           <form>
             <label>Nombre del agente<input type="text" name="agent" maxlength="60" required autocomplete="off" placeholder="Ej. Sumomo"></label>
             <div class="ai-choices"></div>
             <div class="ai-proposals">
               <strong>Propuestas de cambios · Opcional</strong>
               <small>Requieren catálogo. El agente no puede confirmar ni deshacer cambios.</small>
+            </div>
+            <div class="ai-proposals ai-request-options" hidden>
+              <strong>Peticiones en Seerr · Opcional</strong>
+              <small>Ambos permisos permiten buscar en Seerr y consultar tu cuota de películas y temporadas. El envío directo puede consumir cuota e iniciar descargas sin pedirte confirmación.</small>
             </div>
             <button type="submit">Crear clave</button>
           </form>
@@ -94,7 +195,10 @@
         const secret = get('textarea');
         const box = get('.ai-key');
         const list = get('.ai-saved');
+        // The key that is on the screen now, shown only once.
+        let shown;
         const clear = () => {
+            shown = undefined;
             secret.value = '';
             box.hidden = true;
             get('.ai-copy').textContent = 'Copiar conexión';
@@ -105,7 +209,7 @@
             input.type = 'checkbox';
             input.name = key;
             label.append(input, text);
-            get(key.startsWith('Write') ? '.ai-proposals' : '.ai-choices').append(label);
+            get(key.endsWith('Requests') ? '.ai-request-options' : key.startsWith('Write') ? '.ai-proposals' : '.ai-choices').append(label);
         }
 
         async function request(method, suffix = '', body, section = 'Keys') {
@@ -120,6 +224,29 @@
                 },
                 body: body && JSON.stringify(body)
             });
+            // A refused list means that the account cannot use the plugin now. Seerr has not been asked.
+            if (!response.ok && section === 'Requests' && (suffix || response.status !== 403)) throw Error(response.status === 403 ?
+                'Seerr ha denegado la petición o se revocó la clave. Comprueba los permisos y la cuota.' :
+                'Comprueba la conexión, la cuenta vinculada en Seerr y el estado de la petición.');
+            if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
+                ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
+                : response.status === 422 ? 'Esa es otra cuenta. Entra con la que ya está conectada o desconéctala antes.'
+                : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
+            if (!response.ok && section === 'Wrapped') throw Error('No se pudo completar la operación del Wrapped. Vuelve a intentarlo.');
+            if (section === 'Letterboxd' && response.status === 429)
+                throw Error('Hay demasiadas importaciones pendientes. Confirma o rechaza alguna antes de preparar más páginas.');
+            if (section === 'Sync' && response.status === 429) throw Error('Espera tres segundos antes de volver a sincronizar.');
+            if (section === 'Sync' && suffix === '/Review' && response.status === 409)
+                throw Error('Comprueba que has reconocido la cuenta en el otro servidor. Si la invitación caducó o los datos cambiaron, cancela el vínculo pendiente y crea otra invitación.');
+            if (section === 'Sync' && suffix === '/Resolve' && response.status === 409)
+                throw Error('El conflicto ha cambiado o el título se está reproduciendo. Sincroniza y vuelve a elegir.');
+            if (section === 'Sync' && suffix.startsWith('/Jellyfin/') && response.status === 409)
+                throw Error('La conexión con el otro Jellyfin ha caducado, ha cambiado o no responde. Pulsa Actualizar conexiones y vuelve a intentarlo.');
+            if (section === 'Sync' && suffix === '/Preview' && response.status === 409)
+                throw Error('Código caducado o ya utilizado, alcance distinto del que se eligió al crearlo, o servidor desconectado. Comprueba el alcance y, si sigue fallando, crea otra invitación.');
+            if (!response.ok && section === 'Sync') throw Error(response.status === 409
+                ? 'Código caducado o ya utilizado, servidor desconectado o datos modificados. Actualiza la vista previa con una invitación nueva.'
+                : 'No se pudo acceder a la sincronización. Comprueba los permisos y la conexión.');
             if (!response.ok) throw Error(response.status === 403 ?
                 'Tu cuenta no admite claves de agente. Comprueba los permisos de dispositivos y acceso.' :
                 response.status === 409 ? 'El lote, la biblioteca o tus datos han cambiado. Actualiza la lista y revisa los cambios.' :
@@ -138,17 +265,592 @@
             parent.append(el);
             return el;
         }
-        function button(parent, text, run) {
+        // Where the focus goes after pressing a button, since its list may be drawn again meanwhile.
+        function place(el) {
+            const area = el.closest('.sync-panel,.ai-batches,.ai-tickets,.ai-request-feedback,.ai-year') || (list.contains(el) ? list : null);
+            const alike = () => [...(area?.querySelectorAll('button') || [])].filter(other => other.textContent === el.textContent);
+            const before = alike();
+            return () => {
+                if (el.isConnected || !area) return el;
+                const after = alike();
+                // With another number of them, the one in its place can be about something else.
+                let to = after.length === before.length ? after[before.indexOf(el)] : area;
+                for (let up = to; up !== area; up = up.parentElement) if (up.tagName === 'DETAILS' && !up.open) to = up.querySelector('summary');
+                if (to === area) area.tabIndex = -1;
+                return to;
+            };
+        }
+        // A button that is off loses the focus, and whoever uses the keyboard would not know where they are.
+        const lost = () => !document.activeElement || document.activeElement === document.body;
+        function ready(el, back = () => el) {
+            el.disabled = false;
+            if (lost()) back().focus({ preventScroll: true });
+            // The whole panel can be hidden now.
+            if (lost()) node.querySelector('summary').focus({ preventScroll: true });
+        }
+        // The answer of an older read of a list can arrive later, and it does not take the place of a newer one. One that
+        // fails is not drawn, and then the older one is better than nothing.
+        const turns = {}, drawn = {};
+        function turn(name) {
+            const mine = turns[name] = (turns[name] || 0) + 1;
+            return () => mine > (drawn[name] || 0) && !!(drawn[name] = mine);
+        }
+        function button(parent, text, run, errors = feedback) {
             const el = line(parent, 'button', text);
             el.type = 'button';
             el.onclick = async () => {
+                const back = place(el);
                 el.disabled = true;
                 status.textContent = '';
-                feedback.textContent = '';
-                try { await run(); } catch (error) { feedback.textContent = error.message; }
-                finally { el.disabled = false; }
+                errors.textContent = '';
+                // What it wrote to may have been drawn again meanwhile, and nobody would see it there.
+                try { await run(); } catch (error) { (errors.isConnected ? errors : status).textContent = error.message; }
+                finally { ready(el, back); }
             };
             return el;
+        }
+        const syncPanel = get('.sync-panel');
+        const yearly = get('.ai-year');
+        const yearlyStatus = get('.ai-year-status');
+        const wrapped = (method, suffix = '', body) => request(method, suffix, body, 'Wrapped');
+        // Loaded only when it is opened, and once, however many years are asked for before it arrives.
+        let arriving;
+        const wrappedScript = () => window.PersonalAIWrapped ? Promise.resolve() : (arriving ||= new Promise((done, fail) => {
+            const script = document.createElement('script');
+            script.src = new URL('Wrapped/wrapped.js', root).href;
+            script.onload = () => { arriving = undefined; done(); };
+            script.onerror = () => { script.remove(); arriving = undefined; fail(Error('No se pudo cargar el Wrapped. Vuelve a intentarlo.')); };
+            document.head.append(script);
+        }));
+        // "opener" is off while this loads, so it has lost the focus, and gets it back when the Wrapped closes.
+        async function openWrapped(opener, year, years, who) {
+            const [data] = await Promise.all([wrapped('GET', who + '/' + year), wrappedScript()]);
+            if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
+            await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
+                url: path => new URL('../' + path, root).href, back: opener });
+        }
+        // A year appears when it has ended.
+        function yearButtons(parent, years, user) {
+            if (!years) return line(parent, 'p', 'Su historial no se puede leer ahora. Vuelve a intentarlo más tarde.');
+            const last = new Date().getFullYear() - 1;
+            const old = years.filter(year => year < last).sort((a, b) => b - a);
+            const view = (where, text, year) => {
+                const opener = button(where, text, () => openWrapped(opener, year, years, user), yearlyStatus);
+                return opener;
+            };
+            if (years.includes(last)) view(parent, user ? 'Ver el Wrapped de ' + last : 'Ver mi Wrapped de ' + last, last).className = 'ai-approve';
+            else if (years.includes(last + 1)) line(parent, 'p', 'El Wrapped de ' + (last + 1) + ' se podrá ver cuando termine el año.');
+            else if (!old.length) line(parent, 'p', 'Todavía no hay nada que enseñar.');
+            if (!old.length) return;
+            const more = fold(parent, 'Años anteriores', 'ai-files');
+            for (const year of old) view(more, String(year), year);
+        }
+        // The block is drawn again after a change, and what had the focus is no longer there.
+        const refocus = () => { if (lost()) yearly.querySelector('input')?.focus(); };
+        async function refreshWrapped() {
+            const fresh = turn('Wrapped');
+            const info = await wrapped('GET');
+            const admin = t(info,'Administrator');
+            // Its own Wrapped does not depend on the lists of the others, which fail when the import file cannot be read.
+            const lists = admin ? await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null))) : [[], []];
+            const [people, guests] = lists.map(list => list || []);
+            if (!fresh()) return;
+            yearly.replaceChildren();
+            const on = toggle(yearly, 'Apuntar lo que veo y escucho', t(info,'Enabled'));
+            on.disabled = t(info,'RecoveryRequired');
+            on.onchange = async () => {
+                on.disabled = true;
+                yearlyStatus.textContent = '';
+                let saved = true;
+                try { await wrapped('POST', '', { Enabled: on.checked }); }
+                catch (error) { saved = false; yearlyStatus.textContent = error.message; }
+                await refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; });
+                // Still here when the block could not be drawn again. It shows what was saved, and can be tried again.
+                if (on.isConnected) { on.disabled = false; if (!saved) on.checked = !on.checked; }
+                refocus();
+            };
+            line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Si lo usan tres personas o más, tus horas de vídeo ' +
+                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado.');
+            if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
+            const years = t(info,'Years');
+            if (t(info,'Enabled')) yearButtons(yearly, years, '');
+            if (t(info,'Enabled') || years.length || t(info,'RecoveryRequired')) button(yearly, 'Borrar mis datos', async () => {
+                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borra el historial antiguo, y no se podrá recuperar. ' +
+                    'Se dejará de apuntar hasta que lo vuelvas a marcar.')) return;
+                // It may have stopped halfway, and then the box is no longer what the server has.
+                try { await wrapped('DELETE'); } catch (error) { await refreshWrapped().catch(() => {}); refocus(); throw error; }
+                await refreshWrapped();
+                yearlyStatus.textContent = 'Datos borrados.';
+                refocus();
+            }, yearlyStatus);
+            const others = [...people.filter(person => normalized(t(person,'Id')) !== id).map(p => ['/Users/' + t(p,'Id'), t(p,'Name'), t(p,'Years')]),
+                ...guests.map(p => ['/Guests/' + t(p,'Id'), t(p,'Name') + ' (sin cuenta)', t(p,'Years')])];
+            if (lists.includes(null)) line(yearly, 'p', 'No se pudo leer la lista de otras personas. Vuelve a intentarlo más tarde.');
+            if (!others.length) return;
+            const pick = choose(yearly, 'Ver el Wrapped de otra persona', [['', 'Elige a alguien'], ...others], '');
+            const choices = line(yearly, 'div', '');
+            pick.onchange = () => {
+                choices.replaceChildren();
+                const person = others.find(([value]) => value === pick.value);
+                if (person) yearButtons(choices, person[2], pick.value);
+            };
+        }
+        const fileMessage = get('.letterboxd-status');
+        button(get('.letterboxd-import'), 'Preparar CSV', async () => {
+            const file = get('.letterboxd-file').files[0];
+            const page = get('.letterboxd-page').valueAsNumber;
+            const watched = get('.letterboxd-kind').value === 'watched';
+            if (!file || file.size > 16 * 1024 * 1024 || !Number.isInteger(page) || page < 1 || page > 10000)
+                throw Error('Selecciona un CSV de hasta 16 MiB y una página válida.');
+            const part = filePage(await file.text(), watched, page);
+            if (!part.items.length) throw Error('No hay filas válidas en esta página.' + (part.more ? ' Continúa con la página ' + (page + 1) + '.' : ''));
+            const result = await request('POST', '/Import', { Items: part.items, Watched: watched }, 'Letterboxd');
+            fileMessage.textContent = t(result,'Matched') + ' cambios para revisar · ' + (t(result,'Skipped') + part.skipped) +
+                ' omitidos, incluidos ' + t(result,'Ambiguous') + ' dudosos.' + (part.more ? ' Continúa con la página ' + (page + 1) + '.' : '');
+            await refreshImports();
+        }, fileMessage);
+        button(get('.letterboxd-export'), 'Descargar películas vistas', async () => {
+            const ratings = get('.letterboxd-ratings').checked;
+            const lines = ['Title,Year,imdbID,tmdbID' + (ratings ? ',Rating10' : '')];
+            for (let page = 1; page <= 10000; page++) {
+                const data = await request('POST', '/Export', { Page: page, Ratings: ratings }, 'Letterboxd');
+                for (const movie of t(data,'Items')) {
+                    const row = ['Title','Year','Imdb','Tmdb'].map(k => t(movie,k));
+                    const rating = t(movie,'Rating');
+                    if (ratings) row.push(rating >= 1 && rating <= 10 ? Math.round(rating) : '');
+                    lines.push(row.map(csvCell).join(','));
+                }
+                if (!t(data,'More')) break;
+            }
+            if (lines.length < 2) throw Error('No se han encontrado películas vistas.');
+            if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
+            const url = URL.createObjectURL(new Blob([lines.join('\r\n')], {type:'text/csv;charset=utf-8'}));
+            const link = document.createElement('a');
+            link.href = url; link.download = 'jellyfin-letterboxd.csv'; link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+            fileMessage.textContent = (lines.length - 1) + ' películas vistas. Revisa las coincidencias al importar en Letterboxd.';
+        }, fileMessage);
+        const syncPost = (action, data) => request('POST', '/' + action, data, 'Sync');
+        const servicePost = (action, data) => request('POST', '/' + action, data, 'Sync/Services');
+        function toggle(parent, title, checked, style = '') {
+            const label = line(parent, 'label', '');
+            const box = line(label, 'input', '');
+            box.type = 'checkbox';
+            box.checked = checked;
+            box.className = style;
+            label.append(title);
+            return box;
+        }
+        function fold(parent, heading, css) {
+            const panel = line(parent, 'details', '');
+            panel.className = css;
+            line(panel, 'summary', heading);
+            return panel;
+        }
+        function choose(parent, title, choices, selected) {
+            const field = line(line(parent, 'label', title), 'select', '');
+            for (const [value, name] of choices) line(field, 'option', name).value = value;
+            field.value = selected;
+            return field;
+        }
+        function maskPicker(parent, heading, selected, supported = 15) {
+            const group = line(parent, 'fieldset', '');
+            line(group, 'legend', heading);
+            const boxes = [[1,'Películas vistas'],[2,'Progreso de películas'],[4,'Episodios vistos'],[8,'Progreso de episodios']]
+                .filter(([bit]) => supported & bit).map(([bit, name]) => [bit, toggle(group, name, !!(selected & bit))]);
+            return () => boxes.reduce((mask, [bit, box]) => mask | (box.checked ? bit : 0), 0);
+        }
+        function folderPicker(parent, folders, excluded) {
+            const group = fold(parent, 'Excluir bibliotecas', 'sync-folders');
+            const unseen = excluded.filter(id => !folders.some(f => t(f, 'Id') === id)).length;
+            group.hidden = !folders.length && !unseen;
+            const boxes = folders.map(f => [t(f, 'Id'), toggle(group, t(f, 'Name'), excluded.includes(t(f, 'Id')), 'sync-folder')]);
+            if (unseen) line(group, 'small', 'Bibliotecas que ahora no ves y siguen excluidas: ' + unseen + '.');
+            return () => boxes.filter(([, box]) => box.checked).map(([id]) => id);
+        }
+        function linkPicker(parent, rules, folders, plain = false) {
+            const send = t(rules, 'Send') ?? 15, receive = t(rules, 'Receive') ?? 15;
+            const direction = choose(parent, 'Dirección desde este servidor', [['both','Bidireccional'],['in','Solo recibir'],
+                ['out','Solo enviar'],['none','En pausa']], send ? (receive ? 'both' : 'out') : (receive ? 'in' : 'none'));
+            direction.className = 'sync-direction';
+            const masks = line(parent, 'div', '');
+            masks.className = 'sync-masks';
+            const incoming = maskPicker(masks, 'Recibir', receive || t(rules, 'LastReceive') || 15);
+            const outgoing = maskPicker(masks, 'Enviar', send || t(rules, 'LastSend') || 15);
+            direction.onchange = () => {
+                masks.children[0].hidden = ['out','none'].includes(direction.value);
+                masks.children[1].hidden = ['in','none'].includes(direction.value);
+            };
+            direction.onchange();
+            const excluded = folderPicker(parent, folders, t(rules, 'Exclude') || []);
+            const relay = toggle(parent, 'Reenviar actividad de otros Jellyfin', t(rules, 'Relay') ?? true);
+            const forward = toggle(parent, plain ? 'Reenviar lo recibido a mis otros Jellyfin' :
+                'Permitir que el otro servidor siga reenviando', t(rules, 'Forward') ?? true);
+            const availability = toggle(parent, plain ? 'Consultar disponibilidad con mi sesión de este servidor' :
+                'Permitir consultas de disponibilidad por este vínculo', !!t(rules, 'Availability'));
+            line(parent, 'small', plain ? 'Consulta las películas y episodios visibles con tu sesión de Conexión rápida.' :
+                'Actívalo en ambos extremos. Al enviar compartes disponibilidad y calidad. Al recibir puedes consultar al otro servidor. Se aplican las categorías y el reenvío del vínculo.');
+            if (plain) return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
+                Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
+                Availability: availability.checked,
+                Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Services: 0 });
+            const clears = toggle(parent, 'Sincronizar al quitar de vistos o borrar el progreso', !!t(rules, 'Clears'));
+            line(parent, 'small', 'Para enviar reproducciones a un servicio, permite el paso en cada enlace. Solo el servidor donde lo conectaste puede usar su cuenta.');
+            const trakt = toggle(parent, 'Permitir enviar actividad a Trakt por este vínculo', !!(t(rules, 'Services') & 1));
+            const mal = toggle(parent, 'Permitir enviar actividad a MyAnimeList por este vínculo', !!(t(rules, 'Services') & 4));
+            const ani = toggle(parent, 'Permitir enviar actividad a AniList por este vínculo', !!(t(rules, 'Services') & 2));
+            return () => ({ Send: ['out','both'].includes(direction.value) ? outgoing() : 0,
+                Receive: ['in','both'].includes(direction.value) ? incoming() : 0,
+                Relay: relay.checked, Forward: forward.checked, Exclude: excluded(), Clears: clears.checked,
+                // Without categories nothing passes, so a paused link keeps these permissions.
+                Availability: availability.checked,
+                Services: (trakt.checked ? 1 : 0) | (ani.checked ? 2 : 0) | (mal.checked ? 4 : 0) });
+        }
+        const signIn = (panel, control, errors, provider, name, enabled, post, verb) => {
+            if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
+                line(panel,'small','Entra en Jellyfin por HTTPS para autorizar tu cuenta.');
+                return;
+            }
+            if (provider === 4) {
+                const authorization = line(panel,'div','');
+                control(panel, verb + name,async () => {
+                    const ticket = await post('Start');
+                    const url = new URL(t(ticket,'Url'));
+                    if (url.origin !== 'https://myanimelist.net' || url.pathname !== '/v1/oauth2/authorize') throw Error('URL inválida');
+                    authorization.replaceChildren();
+                    const link = line(authorization,'a','Autorizar en MyAnimeList');
+                    link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+                    line(authorization,'p','Tras autorizar, copia la URL completa de la barra de direcciones, aunque localhost no responda. Es privada y caduca en 10 minutos.');
+                    const value = line(line(authorization,'label','URL de respuesta de MyAnimeList'),'input','');
+                    value.type = 'password'; value.autocomplete = 'off'; value.maxLength = 8192;
+                    control(authorization,'Validar MyAnimeList',async () => {
+                        const token = value.value.trim(); value.value = '';
+                        await post('Connect',{ Token: token }); await refreshSync();
+                    });
+                });
+            } else if (provider === 1) {
+                const authorization = line(panel, 'div', '');
+                control(panel, verb + name, async () => {
+                    const ticket = await post('Start');
+                    authorization.replaceChildren();
+                    const link = line(authorization,'a','Autorizar en Trakt');
+                    link.href = t(ticket,'Url'); link.target = '_blank'; link.rel = 'noopener noreferrer';
+                    line(authorization,'p','Código privado · ' + t(ticket,'UserCode'));
+                    control(authorization,'Comprobar autorización', async () => {
+                        if (t(await post('Poll'),'Connected')) await refreshSync();
+                        else errors.textContent = 'Autorización pendiente. Comprueba el código y espera unos segundos.';
+                    });
+                });
+            } else {
+                const link = line(panel,'a','Autorizar en AniList');
+                link.href = 'https://anilist.co/api/v2/oauth/authorize?client_id=' + encodeURIComponent(enabled) + '&response_type=token';
+                link.target = '_blank'; link.rel = 'noopener noreferrer';
+                const value = line(line(panel, 'label','Token privado de AniList'), 'input', '');
+                value.type = 'password'; value.autocomplete = 'off'; value.maxLength = 8192;
+                control(panel, verb + name, async () => {
+                    const token = value.value.trim(); value.value = '';
+                    await post('Connect', { Token: token }); await refreshSync();
+                });
+            }
+        };
+        function renderServices(info, control, errors, folders) {
+            const data = t(info, 'Services');
+            if (!data) return;
+            const list = t(data, 'Connections');
+            if (!list.length && !t(data, 'Trakt') && !t(data, 'AniList') && !t(data, 'Mal')) return;
+            const root = line(syncPanel, 'section', '');
+            line(root, 'strong', 'Servicios externos');
+            line(root, 'small', 'Solo tú decides qué sale. Las importaciones requieren revisión. Los envíos automáticos solo incluyen actividad nueva.');
+            for (const [provider, name] of [[1,'Trakt'],[2,'AniList'],[4,'MyAnimeList']]) {
+                const p = list.find(x => t(x, 'Provider') === provider);
+                const enabled = t(data, provider === 4 ? 'Mal' : name);
+                if (!p && !enabled) continue;
+                const panel = fold(root, name + (p ? ' · ' + t(p, 'Name') : ' · Sin conectar'), 'sync-service');
+                const post = (action, params = {}) => servicePost(action, { Provider: provider,
+                    Session: p ? t(p,'Session') : undefined, ...params });
+                if (p) {
+                    line(panel, 'small', 'Confirmados ' + t(p,'Confirmed') + ' · Por comprobar ' + t(p,'Uncertain') + ' · Omitidos ' + t(p,'Skipped'));
+                    if (t(p,'Error')) line(panel, 'p', t(p,'Error'));
+                    if (t(p,'Ready')) {
+                        const mask = maskPicker(panel, 'Enviar a ' + name, t(p, 'Mask'), provider === 1 ? 15 : 4);
+                        const freq = choose(panel, 'Frecuencia', [[0,'Manual'],[1,'Cada minuto'],[15,'Cada 15 minutos'],
+                            [60,'Cada hora'],[1440,'Cada día']], t(p, 'Minutes'));
+                        const excluded = folderPicker(panel, folders, t(p, 'Exclude') || []);
+                        const linked = toggle(panel, 'Enviar también lo que vea en mis Jellyfin vinculados', t(p, 'IncludeLinked'));
+                        line(panel, 'small', 'La credencial se queda aquí. Cambiar el alcance inicia un periodo nuevo. Los envíos ya hechos se conservan.');
+                        control(panel, 'Guardar ' + name, async () => {
+                            if (!confirm('¿Aplicar estos permisos de envío para ' + name + '?')) return;
+                            await post('Settings', { Mask: mask(), Minutes: Number(freq.value), Exclude: excluded(), IncludeLinked: linked.checked });
+                            await refreshSync();
+                        });
+                        const batch = fold(panel, 'Traer datos para revisar', 'sync-provider-import');
+                        const kind = choose(batch, 'Datos', [['Watched','Vistos'],['Ratings','Valoraciones']], 'Watched');
+                        const page = line(line(batch, 'label', 'Página '), 'input', '');
+                        page.type = 'number'; page.min = '1'; page.max = '10000'; page.value = '1';
+                        control(batch, 'Preparar importación', async () => {
+                            const result = await post('Import', { Kind: kind.value, Page: Number(page.value) });
+                            errors.textContent = t(result,'Matched') + ' cambios para revisar · ' + t(result,'Skipped') + ' omitidos. Consulta Importaciones e historial.';
+                            await refreshImports();
+                        });
+                        const again = fold(panel, 'Volver a autorizar', 'sync-provider-again');
+                        line(again, 'small', 'Úsalo si el acceso ha caducado, con la misma cuenta. Se conservan los ajustes y lo que falta por enviar.');
+                        signIn(again, control, errors, provider, name, enabled, post, 'Volver a autorizar ');
+                    } else line(panel, 'small', 'El administrador ha desactivado esta conexión.');
+                    control(panel, 'Desconectar ' + name, async () => {
+                        if (!confirm('¿Retirar el acceso a ' + name + ' en este servidor?')) return;
+                        const result = await post('Disconnect');
+                        await refreshSync();
+                        if (!t(result,'Revoked')) status.textContent = 'Acceso local retirado. Revoca también la autorización en ' + name + '.';
+                    });
+                    continue;
+                }
+                signIn(panel, control, errors, provider, name, enabled, post, 'Conectar ');
+            }
+        }
+        function renderJellyfin(info, control, errors, folders) {
+            const compatible = t(info, 'Jellyfin') || {};
+            const servers = t(compatible, 'Servers') || [], links = t(compatible, 'Links') || [];
+            if (!servers.length && !links.length) return;
+            const section = fold(syncPanel,'Jellyfin sin plugin','sync-compat');
+            line(section,'small','Usa Conexión rápida con tu propia cuenta. Este servidor guardará una sesión normal cifrada con los permisos de esa cuenta. El intercambio viaja por HTTPS. Comprueba el nombre antes de activarlo.');
+            for (const server of new Set(servers.concat(links.map(c => t(c,'Server'))))) {
+                const c = links.find(c => t(c,'Server') === server);
+                const label = c ? server + ' · ' + t(c,'Name') : server;
+                const row = fold(section,label,'sync-compat-server');
+                const post = (op, data = {}) => syncPost('Jellyfin/' + op,{ Server:server, Session:c ? t(c,'Session') : undefined, ...data });
+                if (!c) {
+                    if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
+                        line(row,'small','Entra en Jellyfin por HTTPS para conectar tu cuenta.');
+                        continue;
+                    }
+                    const mode = choose(row,'Historial',[['Future','Solo desde ahora'],['Merge','Combinar historial']],'Future');
+                    const ticket = line(row,'div','');
+                    control(row,'Conectar con ' + server, async () => {
+                        const result = await post('Start',{ Mode:mode.value });
+                        ticket.replaceChildren();
+                        line(ticket,'p','En ' + server + ', entra en Perfil → Conexión rápida e introduce el código privado ' + t(result,'Code') + '. Caduca en cinco minutos.');
+                        control(ticket,'Comprobar ' + server,async () => {
+                            if (t(await post('Poll'),'Connected')) await refreshSync();
+                            else errors.textContent = 'Pendiente de autorización en ' + server;
+                        });
+                    });
+                    continue;
+                }
+                const last = t(c,'LastSync');
+                line(row,'small',(t(c,'Mode') === 'Merge' ? 'Combinar historial' : 'Solo desde ahora') + ' · ' +
+                    (last ? new Date(last).toLocaleString() : 'Sin sincronizar') + ' · Envíos ' + t(c,'Sent') +
+                    ' · Recibidos ' + t(c,'Received') + ' · Conflictos sin sobrescribir ' + t(c,'Conflicts'));
+                if (t(c,'Error')) line(row,'p',t(c,'Error') === 'Authorization' ? 'Autorización caducada. Desconecta y vuelve a conectar.' :
+                    t(c,'Error') === 'Disabled' ? 'Servidor desactivado o modificado por el administrador.' :
+                    t(c,'Error') === 'Elsewhere' ? 'En espera. Otro de tus servidores vinculados ya está conectado con esta cuenta de ' + server + ', y usar los dos crearía conflictos. Desconéctala en uno de ellos.' : 'Sin conexión. Se volverá a intentar.');
+                if (servers.includes(server) && t(c,'Error') !== 'Disabled') {
+                    const current = linkPicker(row,t(c,'Rules'),folders,true);
+                    control(row,'Guardar permisos de ' + server,async () => {
+                        const rules = current();
+                        const counts = (rules.Send || rules.Receive) ? await post('Preview',{Rules:rules}) : [];
+                        const preview = counts.map(c => t(c,'Offline') ? t(c,'Server') + ' · sin respuesta, no se pueden calcular sus cambios' :
+                            t(c,'Server') + ' · ' + t(c,'Changes') + ' cambios · ' +
+                            t(c,'Missing') + ' sin copia · ' + t(c,'Conflicts') + ' conflictos · ' + t(c,'Ambiguous') + ' dudosos');
+                        if (!confirm(['¿Aplicar estos permisos a ' + label + '? Las invitaciones pendientes se cancelarán.',
+                            counts.length ? 'Cambios previstos con el historial actual' : 'Se pausará el intercambio.',...preview].join('\n'))) return;
+                        await post('Settings',{Rules:rules});
+                        // They are saved, whether or not it can synchronize at once.
+                        let later = '';
+                        if (rules.Send || rules.Receive) await syncPost('Now',{}).catch(error => { later = 'Permisos guardados. ' + error.message; });
+                        await refreshSync(later);
+                    });
+                }
+                control(row,'Desconectar de ' + server,async () => {
+                    if (!confirm('¿Retirar el acceso a ' + label + '?')) return;
+                    const result = await post('Disconnect');
+                    await refreshSync();
+                    if (!t(result,'Revoked')) status.textContent = 'Acceso retirado aquí. Cierra la sesión Personal Sync también en ' + server + '.';
+                });
+            }
+        }
+        async function refreshSync(message = '') {
+            const fresh = turn('Sync');
+            const info = await request('GET', '', null, 'Sync');
+            if (!fresh()) return;
+            syncPanel.replaceChildren();
+            if (t(info,'RecoveryRequired')) {
+                syncPanel.hidden = !node.open;
+                line(syncPanel,'p','La sincronización está pausada. Pide al administrador que restaure los datos de sincronización de tu cuenta desde una copia de seguridad.');
+                return;
+            }
+            syncPanel.hidden = !t(info, 'Enabled') || !node.open;
+            if (syncPanel.hidden) return;
+            line(syncPanel, 'strong', 'Sincronización entre cuentas · ' + t(info, 'Name'));
+            line(syncPanel, 'small', 'Solo para tus cuentas. Los servidores vinculados pueden reenviar tu progreso, incluso si no tienen el título. No compartas códigos ni uses claves de IA.');
+            const errors = line(syncPanel, 'div', message);
+            errors.setAttribute('role', 'status');
+            const control = (parent, label, run) => button(parent, label, run, errors);
+            const confirmDraft = async id => {
+                try { await syncPost('Confirm', { Id: id }); }
+                catch (error) { return refreshSync(error.message); }
+                await refreshSync();
+            };
+            const links = t(info, 'Links');
+            if (t(info, 'Restricted')) {
+                const names = { 1:'Trakt', 2:'AniList', 4:'MyAnimeList' };
+                const rows = [...links.map(l => [t(l,'Peer'), 'Unlink', { Id:t(l,'Id') }]),
+                    ...t(t(info,'Jellyfin'),'Links').map(c => [t(c,'Server'), 'Jellyfin/Disconnect', { Server:t(c,'Server'), Session:t(c,'Session') }]),
+                    ...t(t(info,'Services'),'Connections').map(p => [names[t(p,'Provider')], 'Services/Disconnect',
+                        { Provider:t(p,'Provider'), Session:t(p,'Session') }])];
+                syncPanel.hidden = !rows.length;
+                line(syncPanel, 'p', 'El administrador ha limitado el acceso remoto o los dispositivos de tu cuenta, así que no se sincroniza. Aún puedes retirar tus conexiones.');
+                for (const [name, action, data] of rows) control(syncPanel, 'Desconectar ' + name, async () => {
+                    if (!confirm('¿Retirar el acceso a ' + name + '? Se conservará lo ya aplicado.')) return;
+                    const result = await syncPost(action, data);
+                    await refreshSync();
+                    if (result && !t(result,'Revoked')) status.textContent = 'Acceso retirado aquí. Revoca también la autorización en ' + name + '.';
+                });
+                return;
+            }
+            const folders = t(info, 'Folders') || [];
+            const activating = t(info,'Activating') || [];
+            for (const draft of activating) {
+                const row = line(syncPanel,'article','Confirmación pendiente con ' + t(draft,'Peer') +
+                    '. Se reintentará automáticamente hasta ' + new Date(t(draft,'Expires')).toLocaleTimeString() + '.');
+                control(row,'Reintentar confirmación',() => confirmDraft(t(draft,'Id')));
+                control(row,'Cancelar vinculación pendiente',async () => {
+                    await syncPost('Unlink',{Id:t(draft,'Id')}); await refreshSync();
+                });
+            }
+            renderServices(info, control, errors, folders);
+            renderJellyfin(info, control, errors, folders);
+            const offline = t(info, 'Offline');
+            if (offline.length) line(syncPanel, 'p', 'Sin sincronizar · ' + offline.join(', '));
+            if (links.length) {
+                const last = t(info, 'LastSync');
+                line(syncPanel, 'small', (last ? 'Última comprobación · ' + new Date(last).toLocaleString() : 'Pendiente de sincronizar')
+                    + ' · Sin coincidencia local: ' + t(info, 'Pending'));
+                for (const link of links) {
+                    const row = line(syncPanel, 'article', t(link, 'Peer') + ' ');
+                    const editor = fold(row, 'Permisos del vínculo', 'sync-link');
+                    const current = linkPicker(editor, t(link, 'Rules') || {}, folders);
+                    control(editor, 'Guardar vínculo', async () => {
+                        if (!confirm('¿Aplicar estos permisos a este vínculo? Si amplías lo que se comparte, también pasará la actividad retenida desde que se vinculó, pero no el historial anterior que quedó fuera de la vista previa. Las invitaciones pendientes se cancelarán.')) return;
+                        await syncPost('Rules', { Id: t(link, 'Id'), Rules: current() });
+                        await refreshSync();
+                    });
+                    control(row, 'Desvincular', async () => {
+                        if (!confirm('¿Interrumpir el intercambio por este enlace? Se conservará lo ya aplicado.')) return;
+                        await syncPost('Unlink', { Id: t(link, 'Id') });
+                        await refreshSync();
+                    });
+                }
+            }
+            if (links.length || (t(t(info,'Jellyfin') || {},'Links') || []).length || (t(info, 'Services') && t(t(info, 'Services'), 'Connections').length))
+                control(syncPanel, 'Sincronizar ahora', async () => { await syncPost('Now', {}); await refreshSync(); });
+            control(syncPanel, 'Actualizar conexiones', refreshSync);
+            for (const conflict of t(info, 'Conflicts')) {
+                const row = line(syncPanel, 'article', 'Revisar · ' + t(conflict, 'Title'));
+                const local = t(conflict, 'Local');
+                if (local) {
+                    const seconds = Math.floor(t(local, 'Position') / 10000000);
+                    const state = t(local, 'Played') ? 'Visto' : Math.floor(seconds / 60) + ' min ' + (seconds % 60) + ' s';
+                    control(row, 'Conservar en este servidor · ' + state, async () => {
+                        if (!confirm('¿Conservar el estado local sin enviar este historial a otras cuentas?')) return;
+                        await syncPost('Resolve', { Item: t(conflict, 'Item'), Choice: '00000000-0000-0000-0000-000000000000', Version: t(conflict, 'Version') });
+                        await refreshSync();
+                    });
+                }
+                for (const option of t(conflict, 'Options')) {
+                    const secs = Math.floor(t(option, 'Position') / 10000000);
+                    const at = Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s';
+                    const label = (t(option, 'Cleared') ? 'Quitar de vistos y borrar progreso' : t(option, 'Played') ? 'Visto' : at) + ' · ' +
+                        (Date.parse(t(option, 'At')) > 0 ? new Date(t(option, 'At')).toLocaleString() : 'sin fecha');
+                    control(row, label, async () => {
+                        if (!confirm('¿Usar esta posición en tus cuentas vinculadas?')) return;
+                        await syncPost('Resolve', { Item: t(conflict, 'Item'), Choice: t(option, 'Id'), Version: t(conflict, 'Version') });
+                        await refreshSync();
+                    });
+                }
+            }
+            const waiting = t(info, 'Waiting') || [];
+            const reviewed = t(info, 'Reviewed') || [];
+            const historyScope = mode => mode === 'Merge'
+                ? 'Se combinará el historial de las cuentas ya vinculadas y de las que se vinculen más adelante, según los permisos de cada vínculo. Los títulos vistos y el progreso previo pueden compartirse a través de servidores que no tengan esos títulos. Se excluyen los borrados anteriores.'
+                : 'Solo se compartirán cambios futuros.';
+            for (const claim of t(info, 'Claims') || []) {
+                const name = t(claim, 'Claimant') + ' en ' + t(claim, 'Peer');
+                const row = line(syncPanel, 'article', 'Ha canjeado tu código · ' + name);
+                const scope = historyScope(t(claim, 'Mode'));
+                line(row, 'p', scope);
+                control(row, 'Reconozco esta cuenta', async () => {
+                    if (!confirm('¿Reconoces tu cuenta ' + name + ' y autorizas el intercambio cuando confirmes el vínculo allí?\n' + scope)) return;
+                    await syncPost('Approve', { Id: t(claim,'Id') });
+                    await refreshSync();
+                });
+                control(row, 'Rechazar cuenta', async () => {
+                    await syncPost('Decline', { Id: t(claim,'Id') });
+                    await refreshSync();
+                });
+            }
+            for (const draft of waiting.concat(reviewed)) {
+                const row = line(syncPanel, 'article', '');
+                const peer = t(draft, 'Peer');
+                const ready = 'Pendiente de confirmar con ' + peer + ' hasta ' + new Date(t(draft, 'Expires')).toLocaleTimeString() + '.';
+                const title = line(row, 'span', reviewed.includes(draft) ? ready :
+                    'En ' + peer + ', pulsa Actualizar conexiones y reconoce tu cuenta. Después vuelve aquí.');
+                line(row, 'p', historyScope(t(draft, 'Mode')));
+                const preview = line(row, 'div', '');
+                control(row, 'Vista previa', async () => {
+                    preview.replaceChildren();
+                    const plan = await syncPost('Review', { Id:t(draft, 'Id') });
+                    for (const result of t(plan, 'Counts')) {
+                        line(preview, 'div', t(result, 'Server') + ' · ' + t(result, 'Changes') + ' cambios · ' +
+                            t(result, 'Missing') + ' sin copia · ' + t(result, 'Conflicts') + ' conflictos · ' +
+                            t(result, 'Ambiguous') + ' dudosos');
+                    }
+                    if (t(plan, 'Partial')) {
+                        line(preview, 'p', 'Vista parcial. No se ha podido comparar con ' + t(plan, 'Offline').join(', ') + '. Vuelve a intentarlo más tarde.');
+                        return;
+                    }
+                    title.textContent = ready;
+                    control(preview, 'Confirmar y vincular', async () => {
+                        if (!confirm('¿Vincular las cuentas y compartir el progreso con la red indicada?\n' + historyScope(t(plan, 'Mode')))) return;
+                        preview.replaceChildren();
+                        await confirmDraft(t(plan, 'Id'));
+                    }).className = 'ai-approve';
+                });
+                control(row, 'Cancelar', async () => {
+                    await syncPost('Unlink', { Id: t(draft, 'Id') });
+                    await refreshSync();
+                });
+            }
+            const available = t(info, 'Peers').filter(peer => !links.concat(activating, waiting, reviewed).some(l => t(l, 'Peer') === peer));
+            if (!available.length) return;
+            const peer = line(line(syncPanel, 'label', 'Otro servidor'), 'select', '');
+            for (const name of available) line(peer, 'option', name).value = name;
+            const mode = line(line(syncPanel, 'label', 'Alcance · elige la misma opción en ambos servidores'), 'select', '');
+            line(mode, 'option', 'Solo desde ahora').value = 'Future';
+            line(mode, 'option', 'Combinar el historial existente').value = 'Merge';
+            const scopeNote = line(syncPanel, 'small', historyScope(mode.value));
+            mode.onchange = () => { scopeNote.textContent = historyScope(mode.value); };
+            const setup = fold(syncPanel, 'Permisos del nuevo vínculo', 'sync-invite');
+            const getRules = linkPicker(setup, {}, folders);
+            const hint = line(syncPanel, 'small', 'Crea el código aquí y úsalo en tu perfil del otro servidor. Si ya tienes un código, pégalo abajo.');
+            const code = line(line(syncPanel, 'label', 'Código de un solo uso'), 'input', '');
+            code.type = 'text';
+            code.className = 'sync-code';
+            code.autocomplete = 'off';
+            code.maxLength = 64;
+            control(syncPanel, 'Crear invitación', async () => {
+                const scope = mode.value === 'Merge' ? 'comparar tu historial y el de tus cuentas vinculadas' : 'compartir solo cambios futuros';
+                if (!confirm('¿Crear una invitación para ' + scope + ' con ' + peer.value + '? Tendrás que reconocer la cuenta.')) return;
+                const result = await syncPost('Invite', { Peer: peer.value, Mode: mode.value, Rules: getRules() });
+                code.value = t(result, 'Code');
+                code.select();
+                hint.textContent = 'Caduca en 10 minutos. Cuando lo canjees en tu otra cuenta, pulsa Actualizar conexiones aquí y confirma el usuario.';
+            });
+            control(syncPanel, 'Canjear invitación', async () => {
+                if (!confirm('¿Mostrar tu nombre de usuario en ' + peer.value + ' para que reconozcas esta cuenta?')) return;
+                await syncPost('Preview', { Peer: peer.value, Mode: mode.value, Code: code.value.trim(), Rules: getRules() });
+                code.value = '';
+                await refreshSync();
+            });
         }
         function describe(row) {
             const before = t(row, 'Before'), after = t(row, 'After');
@@ -165,8 +867,109 @@
             diff('LastPlayed', 'Última reproducción', v => v ? new Date(v).toLocaleString() : 'sin fecha');
             return changes.join(' · ') || 'Sin cambios';
         }
+        const tickets = get('.ai-tickets'), ticketFeedback = get('.ai-request-feedback');
+        const quotaInfo = get('.ai-quota-info');
+        function showQuota(quota) {
+            const describe = (name, value) => {
+                const limit = t(value, 'Limit'), days = t(value, 'Days');
+                if (t(value, 'Restricted') && !limit) return name + ' · Sin cuota disponible';
+                if (!limit) return name + ' · sin límite';
+                return name + ' · quedan ' + t(value, 'Remaining') + ' de ' + limit +
+                    (days ? ' en ' + days + (days === 1 ? ' día' : ' días') : '');
+            };
+            quotaInfo.textContent = describe('Películas', t(quota, 'Movie')) + '  |  ' + describe('Temporadas', t(quota, 'Tv'));
+        }
+        get('.ai-quota').onclick = async event => {
+            const el = event.currentTarget;
+            el.disabled = true;
+            // An offer to ask anyway stays: the quota is what helps to decide.
+            const offer = ticketFeedback.querySelector('button');
+            quotaInfo.textContent = '';
+            if (!offer) ticketFeedback.textContent = '';
+            try {
+                const quota = await request('GET', '/Quota', null, 'Requests');
+                if (node.open && node.isConnected && normalized(client.getCurrentUserId()) === id) showQuota(quota);
+            } catch (error) { (offer ? quotaInfo : ticketFeedback).textContent = error.message; }
+            finally { ready(el); }
+        };
+        const ticketStates = { Pending: 'Pendiente de tu confirmación', Rejected: 'Rechazada', Submitted: 'Enviada a Seerr',
+            Revoked: 'Clave revocada', Expired: 'Caducada', Unavailable: 'Ya disponible, solicitada o bloqueada',
+            Mismatch: 'La ficha ha cambiado', InvalidSeasons: 'Revisa las temporadas', SeerrDenied: 'Denegada por Seerr',
+            RateLimited: 'Límite de Seerr alcanzado', SeerrRejected: 'Rechazada por Seerr', Dismissed: 'Archivada',
+            Uncertain: 'Envío sin confirmar. Comprueba en Seerr si llegó antes de volver a pedirlo.' };
+        async function refreshRequests() {
+            const fresh = turn('Requests');
+            const data = await request('GET', '', null, 'Requests');
+            if (!fresh() || !node.isConnected || !node.open || normalized(client.getCurrentUserId()) !== id) return;
+            const enabled = t(data, 'Enabled'), items = t(data, 'Items');
+            get('.ai-request-options').hidden = !enabled;
+            get('.ai-quota').hidden = !enabled;
+            quotaInfo.textContent = '';
+            get('.ai-requests').hidden = !enabled && !items.length;
+            if (!enabled) form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
+            tickets.replaceChildren();
+            if (!items.length) line(tickets, 'small', 'Sin peticiones.');
+            for (const item of items) {
+                const state = t(item, 'Status'), media = t(item, 'Media'), seasons = t(media, 'Seasons') || [];
+                const title = [t(media, 'Title'), t(media, 'Year'), seasons.length ? 'Temporadas ' + seasons.join(', ') : 'Película']
+                    .filter(Boolean).join(' · ');
+                const card = document.createElement('article');
+                tickets.append(card);
+                line(card, 'strong', title);
+                line(card, 'small', [t(item, 'Agent'), new Date(t(item, 'Created')).toLocaleString(), ticketStates[state] || state,
+                    t(item, 'SeerrId') && '#' + t(item, 'SeerrId')].filter(Boolean).join(' · '));
+                const tmdb = t(media, 'Tmdb');
+                if (Number.isSafeInteger(tmdb) && tmdb > 0) {
+                    const link = line(card, 'a', 'TMDB ' + tmdb);
+                    link.href = 'https://www.themoviedb.org/' + (t(media, 'Type') === 'Movie' ? 'movie/' : 'tv/') + tmdb;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                }
+                const review = async (decision, body = {}) => {
+                    let result;
+                    try { result = await request('POST', '/' + t(item, 'Id') + '/' + decision, body, 'Requests'); }
+                    finally { await refreshRequests(); }
+                    if (!node.isConnected || !node.open || normalized(client.getCurrentUserId()) !== id) return;
+                    ticketFeedback.replaceChildren();
+                    if (result && t(result, 'Review') && t(result, 'Availability')) {
+                        line(ticketFeedback, 'strong', title + ' · Aún no se ha enviado');
+                        for (const site of t(t(result, 'Availability'), 'Servers')) {
+                            const state = t(site,'Status');
+                            if (state === 'NotFound') continue;
+                            const details = [t(site,'Server'), state === 'Unknown' ? 'Disponibilidad desconocida' :
+                                state === 'EpisodesAvailable' ? 'Episodios disponibles' : 'Disponible',
+                                ...(t(site,'Qualities') || [])];
+                            for (const season of t(site,'Seasons') || [])
+                                details.push('T' + t(season,'Season') + ' · Episodios ' + t(season,'Episodes').join(', '));
+                            line(ticketFeedback, 'div', details.join(' · '));
+                        }
+                        line(ticketFeedback, 'small', 'La petición se enviará solo al Seerr de este servidor y podrá consumir tu cuota.');
+                        const errors = line(ticketFeedback, 'div', '');
+                        button(ticketFeedback, 'Pedir igualmente', async () => {
+                            if (confirm('¿Solicitar igualmente en este servidor?\n' + title))
+                                await review('ConfirmAnyway', { Review: t(result,'Review') });
+                        }, errors);
+                    }
+                    if (result && t(result, 'Status') === 'QuotaExceeded') {
+                        showQuota(t(result, 'Quota'));
+                        ticketFeedback.textContent = 'Cuota insuficiente. La propuesta sigue pendiente. Necesitas ' +
+                            t(result, 'Required') + (seasons.length ? ' de la cuota de temporadas.' : ' de la cuota de películas.');
+                    }
+                };
+                if (state === 'Pending' && enabled) button(card, 'Enviar a Seerr', async () => {
+                    if (confirm('¿Enviar a Seerr en tu nombre?\n' + title)) await review('Confirm');
+                }, ticketFeedback);
+                if (state === 'Pending') button(card, 'Rechazar petición', () => review('Reject'), ticketFeedback);
+                if (state === 'Uncertain') button(card, 'Archivar tras comprobar', async () => {
+                    if (confirm('¿Has comprobado en Seerr si llegó? Archivar permitirá volver a pedirlo.')) await review('Reject');
+                }, ticketFeedback);
+            }
+        }
+        get('.ai-request-reload').onclick = () => { status.textContent = ''; return refreshRequests().catch(report); };
         async function refreshImports() {
+            const fresh = turn('Imports');
             const batches = await imports('GET');
+            if (!fresh()) return;
             const area = get('.ai-batches');
             area.replaceChildren();
             if (!batches.length) line(area, 'small', 'Sin importaciones.');
@@ -192,7 +995,16 @@
                     }
                     if (state === 'Undone') return;
                     const label = pending ? 'Confirmar cambios' : 'Deshacer cambios';
-                    if (interrupted) line(details, 'small', 'Se restaurarán los cambios que llegaron a aplicarse.');
+                    const kept = t(preview, 'Kept');
+                    const hidden = t(preview, 'Hidden');
+                    const titles = count => count + (count === 1 ? ' título' : ' títulos');
+                    const left = [
+                        interrupted && 'Se restaurarán los cambios que llegaron a aplicarse.',
+                        kept && 'No se tocará lo que se eliminó o modificó después: ' + titles(kept) + '.',
+                        hidden && 'Ahora no tienes acceso a ' + titles(hidden) + '. Se podrá deshacer más adelante desde este historial.'
+                    ].filter(Boolean).join(' ');
+                    if (left) line(details, 'small', left);
+                    if (state === 'Applied' && !t(preview, 'Rows').length) return;
                     button(details, label, async () => {
                         if (!confirm('¿' + label + ' de ' + t(batch, 'Agent') + ' en tu cuenta?')) return;
                         await imports('POST', path + (pending ? '/Confirm' : '/Undo'));
@@ -201,6 +1013,12 @@
                     }).className = 'ai-approve';
                 });
                 if (!interrupted) button(card, pending ? 'Rechazar' : 'Borrar registro', async () => {
+                    // Another tab may have applied it meanwhile, and erasing it then would leave no way to undo it.
+                    const now = (await imports('GET')).find(other => t(other, 'Id') === t(batch, 'Id'));
+                    if (!now || t(now, 'Status') !== state) {
+                        await refreshImports();
+                        throw Error('La importación ha cambiado. Revisa la lista antes de seguir.');
+                    }
                     if (!confirm(pending ? '¿Descartar esta propuesta?' : '¿Borrar el registro? Ya no podrás deshacerlo.')) return;
                     await imports('DELETE', path);
                     await refreshImports();
@@ -208,14 +1026,24 @@
                 card.append(details);
             }
         }
-        get('.ai-reload').onclick = () => refreshImports().catch(report);
+        get('.ai-reload').onclick = () => { status.textContent = ''; return refreshImports().catch(report); };
         async function refresh() {
-            const entries = await request('GET');
+            // Seerr or another server can take long, and none of these depends on the others.
+            const parts = await Promise.allSettled([refreshKeys(), refreshImports(), refreshRequests(),
+                refreshWrapped().catch(error => { yearlyStatus.textContent = error.message; }), refreshSync()]);
+            const failed = parts.find(part => part.status === 'rejected');
+            if (failed) throw failed.reason;
+        }
+        async function refreshKeys() {
+            const fresh = turn('Keys');
+            let problem;
+            const entries = await request('GET').catch(error => { problem = error; });
+            if (!fresh()) return;
             list.replaceChildren();
             const heading = document.createElement('strong');
-            heading.textContent = entries.length ? 'Claves activas (' + entries.length + '/10)' : 'Sin claves activas';
+            heading.textContent = !entries ? 'No se han podido leer tus claves.' : entries.length ? 'Claves activas (' + entries.length + '/10)' : 'Sin claves activas';
             list.append(heading);
-            for (const entry of entries) {
+            for (const entry of entries || []) {
                 const row = document.createElement('div');
                 row.className = 'ai-saved';
                 const name = document.createElement('strong');
@@ -223,26 +1051,34 @@
                 const info = document.createElement('small');
                 info.textContent = new Date(t(entry, 'Created')).toLocaleDateString() + ' · ' +
                     Object.keys(labels).filter(k => t(t(entry, 'Permissions'), k)).map(k => labels[k]).join(', ');
-                const revoke = document.createElement('button');
-                revoke.type = 'button';
-                revoke.textContent = 'Revocar';
-                revoke.onclick = async () => {
-                    if (!confirm('¿Revocar el acceso de ' + name.textContent + '?')) return;
-                    try {
-                        await request('DELETE', '/' + t(entry, 'Id'));
-                        clear();
-                        status.textContent = 'Clave revocada.';
-                        await refresh();
-                    } catch (error) { report(error); }
-                };
-                row.append(name, info, revoke);
+                row.append(name, info);
                 list.append(row);
+                button(row, 'Revocar', async () => {
+                    if (!confirm('¿Revocar el acceso de ' + name.textContent + '?')) return;
+                    // It may be gone already, revoked from another tab.
+                    try { await request('DELETE', '/' + t(entry, 'Id')); }
+                    catch (error) { await refresh().catch(() => {}); throw error; }
+                    // A key that was just made to take the place of this one stays, to be copied.
+                    if (!shown || shown === normalized(t(entry, 'Id'))) clear();
+                    status.textContent = 'Clave revocada.';
+                    await refresh().catch(error => { status.textContent = 'Clave revocada. ' + error.message; });
+                }, status);
             }
-            await refreshImports();
+            if (problem) throw problem;
         }
         node.ontoggle = () => {
             clear();
+            get('.letterboxd-file').value = '';
+            fileMessage.textContent = '';
+            syncPanel.replaceChildren();
+            yearly.replaceChildren();
+            yearlyStatus.textContent = '';
             status.textContent = '';
+            tickets.replaceChildren();
+            ticketFeedback.textContent = '';
+            quotaInfo.textContent = '';
+            get('.ai-request-options').hidden = get('.ai-requests').hidden = true;
+            form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
             if (node.open) refresh().catch(report);
         };
         get('.ai-done').onclick = clear;
@@ -272,6 +1108,7 @@
                 status.textContent = 'Selecciona al menos un permiso.';
                 return;
             }
+            if (permissions.SendRequests && !confirm('¿Permitir que este agente envíe peticiones a Seerr sin tu confirmación? Puede consumir tu cuota e iniciar descargas.')) return;
             const submit = get('button[type=submit]');
             submit.disabled = true;
             try {
@@ -279,15 +1116,27 @@
                 form.reset();
                 clear();
                 if (node.open && node.isConnected && normalized(client.getCurrentUserId()) === id) {
-                    secret.value = 'GET ' + new URL('Context', root).href + '\nX-AI-Key: ' + t(issued, 'Key');
+                    const endpoints = [];
+                    if (['History','Favorites','Progress','Stats','Library','AllRatings'].some(k => permissions[k]))
+                        endpoints.push('GET ' + new URL('Context', root).href);
+                    if (permissions.Availability)
+                        endpoints.push('POST ' + new URL('Availability', root).href + ' {"Type":"Movie","ProviderIds":{"Tmdb":"157336"}}');
+                    if (permissions.ProposeRequests || permissions.SendRequests) {
+                        endpoints.push('GET ' + new URL('Requests/Quota', root).href);
+                        endpoints.push('POST ' + new URL('Requests/Search', root).href + ' {"Type":"Movie","Title":"Dune","Year":2021}');
+                    }
+                    if (permissions.ProposeRequests) endpoints.push('POST ' + new URL('Requests/Propose', root).href);
+                    if (permissions.SendRequests) endpoints.push('POST ' + new URL('Requests/Send', root).href);
+                    secret.value = endpoints.join('\n') + '\nX-AI-Key: ' + t(issued, 'Key');
                     box.hidden = false;
+                    shown = normalized(t(issued, 'Id'));
                     secret.focus();
                     secret.select();
                     if (root.protocol !== 'https:') status.textContent = 'Para un agente externo, usa la URL HTTPS pública de Jellyfin. Nunca envíes la clave por HTTP a través de Internet.';
                 }
                 await refresh();
             } catch (error) { report(error); }
-            finally { submit.disabled = false; }
+            finally { ready(submit); }
         };
     }
 
@@ -299,7 +1148,7 @@
     }
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     window.addEventListener('hashchange', schedule);
-    document.addEventListener('pageshow', schedule);
+    window.addEventListener('pageshow', schedule);
     window.addEventListener('pagehide', () => { active?.node.remove(); active = undefined; });
     schedule();
 })();

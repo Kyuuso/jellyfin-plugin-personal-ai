@@ -1,8 +1,42 @@
-# Personal AI for Jellyfin
+# Jellyfin Personal Sync & AI
+
+Personal keys for AI agents, sync between Jellyfin servers, Seerr requests and a yearly summary for each user. Everything new in 2.0 is off by default.
+
+Version 2.0 adds [availability checks before Seerr requests](docs/SEERR.md#antes-de-pedir-una-copia). Agents with the separate availability permission can look up copies, video quality and individual episodes across authorized accounts. When a copy exists or a server cannot be checked, only the account owner can approve the request in Jellyfin.
+
+It also links Jellyfin accounts, with permissions for each direction and library. It includes Quick Connect for servers without the plugin, optional Trakt, AniList and MyAnimeList connections, and Letterboxd CSV files. The providers have only been tested with simulated responses. See the [setup and limitations](docs/LOCAL-SYNC.md), in Spanish, before turning it on.
+
+The section in the profile is called **Jellyfin Personal Sync & AI**. Up to 1.5 it was **Integraciones de IA**. The catalog and the list of plugins still use **Personal AI**. The `/AI` routes and data directory are unchanged.
 
 [Español](README.md) · [Releases](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases)
 
 Give a recommendation agent a personal key for your own Jellyfin profile. Each agent can read only the categories you select. Optionally authorize proposals for changes you review and confirm in Jellyfin Web. No server API key or account password is required. The plugin does not contact an AI provider.
+
+## Seerr requests
+
+Administrators can [configure Seerr and review API examples](docs/SEERR.md). Each user chooses whether an agent can propose requests for review, submit requests directly, or both. Both options default to off. Existing keys retain their original permissions. Requests use the linked user's Seerr account. The profile and authorized agents can check the remaining movie and season quotas.
+
+## Wrapped
+
+A yearly summary of what each user watches and listens to, with screens that can be shared as images. It is off by default. Each user turns it on in their profile, under **Wrapped · Tu resumen del año**, and sees only their own. The server administrator can see the one of anyone who has it on.
+
+- **What is stored:** one line for each film, episode or song played, with its title, genres, IDs, date, seconds really watched, length, whether it was finished, and the device name. No IP address. Pauses and jumps do not count. Less than 60 seconds, or 30 for a song, is not stored.
+- **Where:** in `DataPath/personal-ai/wrapped/<user id>/<year>.jsonl`, with the preferences in `settings.json`. Nothing leaves the server.
+- **When it can be seen:** each year appears once it has ended.
+- **Ranking:** video hours of those who have it on, without names. It needs at least three people. In a small group, someone could still guess whose they are.
+- **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox stops recording and hides the Wrapped, also from the administrator, until it is checked again. What was saved is kept. Deleting a Jellyfin account erases its data too. If the plugin was not running then, it does so once the account has been missing from Jellyfin for 30 days.
+
+To import an older history, the administrator can leave `DataPath/personal-ai/wrapped/import.jsonl`, with one JSON line for each playback:
+
+```json
+{"User":"00000000000000000000000000000000","Id":"source:1","Group":"source:1","Item":null,"Type":"Movie","Title":"Example","Series":null,"SeriesItem":null,"Season":null,"Episode":null,"Year":2023,"Genres":["Drama"],"ProviderIds":{"Imdb":"tt0000000"},"Start":"2025-03-01T20:00:00Z","Seconds":4500,"Runtime":5400,"Finished":false,"Device":"TV"}
+```
+
+`User` is the Jellyfin account ID, not its name. `Id` prevents importing a row twice, and `Group` joins the pieces of one playback. `Type` is `Movie`, `Episode` or `Audio`. In an episode, `ProviderIds` are those of the series. A song also has `Artist` and `Album`. `Start` needs a time zone. When `Runtime` is `null`, `Seconds` cannot exceed four hours.
+
+**People without a Jellyfin account.** Use `Person` instead of `User`, with a different name for each one. The administrator sees them in their own profile and can send them the images. They need no account, nothing is opened to the Internet, and they are not in the ranking. Their data is only in that file: to remove someone, remove their lines. Tell them before using their history.
+
+Each user imports their own rows when they turn the Wrapped on, only from before that moment. After leaving a newer file, restart Jellyfin to add what is missing. What someone erased does not come back. The log only has counts, without titles or names. Importing never changes watched states, ratings or favorites. The file holds everyone's history, so protect it and delete it when it is no longer needed.
 
 ## Server setup
 
@@ -17,7 +51,7 @@ Give a recommendation agent a personal key for your own Jellyfin profile. Each a
 
 ## Connect an agent
 
-Open **Profile → Integraciones de IA** in Jellyfin Web. The current controls are in Spanish. Enter a name, choose permissions and press **Crear clave**. Copy your connection details once and keep the key in the agent's secret store. Use HTTPS for remote access. The agent must support custom HTTP headers.
+Open **Profile → Jellyfin Personal Sync & AI** in Jellyfin Web. The current controls are in Spanish. Enter a name, choose permissions and press **Crear clave**. Copy your connection details once and keep the key in the agent's secret store. Use HTTPS for remote access. The agent must support custom HTTP headers.
 
 ```http
 GET /AI/Context
@@ -26,9 +60,9 @@ X-AI-Key: <personal key>
 
 The response includes only approved sections. It groups episodes by series on each page of history, progress and favorites. Individual routes include `/AI/History`, `/AI/Progress`, `/AI/Favorites`, `/AI/Library`, `/AI/Profile`, `/AI/Stats` and the three feeds below. Pagination uses `?startIndex=0&limit=100` with a maximum of 200 per section. History means items marked as played, with their most recent playback date when available. Genre counts reflect distinct titles from the selected page of permitted personal data. Stats count watched movies and episodes across accessible libraries.
 
-## Importing preferences in 1.5
+## Importing preferences
 
-Existing keys stay read-only. For imports, create a new key with **Catálogo** and the proposal permissions you want. Authorizing proposals does not grant read access to viewing history or ratings. The agent converts exports from MovieLens, Trakt, AniList or MyAnimeList into the JSON below. No external service credentials are needed by the plugin.
+When updating to 2.0, existing keys keep their permissions. Back up the Jellyfin data first. Keys from before 1.5 stay read-only. For imports, create a new key with **Catálogo** and the proposal permissions you want. Authorizing proposals does not grant read access to viewing history or ratings. The agent converts exports from MovieLens, Trakt, AniList or MyAnimeList into the JSON below. No external service credentials are needed by the plugin.
 
 1. Send HTTPS requests with `X-AI-Key` and `Content-Type: application/json`. Both routes require `Library`.
 2. Use `POST /AI/Match` with `{"Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"}}]}` for a read-only lookup.
@@ -38,13 +72,13 @@ Existing keys stay read-only. For imports, create a new key with **Catálogo** a
 {"Source":"MovieLens","Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"},"Rating":9,"Favorite":true}]}
 ```
 
-Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or the item's own `ProviderIds`. All supplied IDs must agree. Convert source-specific IDs to recognized provider IDs first. Use episode IDs for episodes. The agent receives a proposal ID if any rows matched, counts and zero-based results. Unmatched, ambiguous and duplicate items are skipped. The response never reveals previous preferences.
+Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or the item's own `ProviderIds`. All supplied IDs must agree. Convert source-specific IDs to recognized provider IDs first. Use episode IDs for episodes. The agent receives a proposal ID if any rows matched, counts and zero-based results. Unmatched, ambiguous and duplicate items are skipped. Two versions of a film in different libraries count as one when marking it watched or unwatched: the main one is used and the other is a duplicate. The response never reveals previous preferences.
 
 - `WriteRatings` accepts one of `Rating` (0–10), `Likes` (true maps to 10, false to 1) or `ClearRating: true`.
 - `WriteFavorites` accepts `Favorite` (boolean).
 - `WritePlayed` accepts `Played` on movies and individual episodes. Changing watched status resets the resume point. Marking watched ensures at least one play without inventing a date. Marking unwatched clears the date and play count.
 
-Omitted fields are preserved. In **Perfil → Integraciones de IA → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the operation (409). Writes are per item. Interrupted batches can be undone from the same panel.
+Omitted fields are preserved. In **Perfil → Jellyfin Personal Sync & AI → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the confirmation (409). Undoing leaves alone the titles that were deleted or changed since then, and undoes the rest. Writes are per item. Interrupted batches can be undone from the same panel.
 
 Requests are limited to 256 KiB. Invalid rows (400) and missing permissions (403) reject the request. Up to ten open batches are allowed per account (429). Pending batches expire after seven days or on key revocation. Protect `DataPath/personal-ai/imports` and backups. The journal stores titles and changes for up to 30 completed batches ordered by review date.
 
