@@ -125,6 +125,7 @@ internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dic
     }
 }
 
+internal sealed record Replay(MediaKey Media, DateTimeOffset At);
 internal sealed record ChosenEvent(Guid Id, Guid Origin, long Sequence, DateTimeOffset At);
 internal sealed record ProgressPoint(Guid Id, Guid Origin, long Sequence, MediaKey Media, long Position,
     bool Played, DateTimeOffset At, Dictionary<Guid, long> Clock, bool Historical = false,
@@ -568,6 +569,20 @@ internal sealed record SyncAccount
         return true;
     }
 
+    internal static readonly TimeSpan Memory = TimeSpan.FromDays(30);
+    // A title that was already watched has been played to its end again. Before Observe, which forgets what an import left.
+    internal bool Repeat(Guid item, MediaKey? media, LocalPlayback state, DateTimeOffset now)
+    {
+        if (media == null || state is not { Played: true, Position: 0 } || !Providers.Any(p => p.Provider != 1 && p.Mask != 0)) return false;
+        var known = Known(item, media);
+        if (Imported.TryGetValue(item, out var last) || Baseline.TryGetValue(item, out last) ? last != -1 : known?.Played != true) return false;
+        // Closed in the credits and finished later is still the first time.
+        if (known?.PlayedAt > now.AddDays(-1)) return false;
+        foreach (var old in Replays.Where(r => r.Value.At < now - Memory).ToArray()) Replays.Remove(old.Key);
+        Replays[item] = new(media, now);
+        return true;
+    }
+
     // What an import had left in the title is not there any more.
     private bool Clean(Guid item) => Imported.Remove(item) | Baseline.Remove(item);
 
@@ -851,6 +866,11 @@ internal sealed record SyncAccount
     // Titles whose known event was in another file than the one that stands for them.
     public Dictionary<Guid, PlayedFile> Files { get; set; } = [];
     public List<SyncConflict> Conflicts { get; set; } = [];
+    // What has been watched again here. For the other servers and for Trakt it is no activity, since the title stays the same,
+    // but a second viewing counts in AniList and MyAnimeList. See ProviderHub.Repeats.
+    public Dictionary<Guid, Replay> Replays { get; set; } = [];
+    // The entries of those two that the user has corrected.
+    public List<AnimeFix> Fixes { get; set; } = [];
     public ProgressPoint[] Pending { get; set; } = [];
     public DateTimeOffset? LastSync { get; set; }
     public string[] Offline { get; set; } = [];

@@ -10,6 +10,15 @@ void Check(bool ok, string why)
     count++;
 }
 
+// Only what decides and sends the entries of anime, to try it quickly.
+if (args is ["anime"])
+{
+    AnimeChecks.Run(Check);
+    await ProviderChecks.Run(Check);
+    Console.WriteLine($"{count} checks passed");
+    return;
+}
+
 try
 {
     var user = Guid.NewGuid();
@@ -229,6 +238,7 @@ try
     await CompatChecks.Closing(Check);
     await CompatChecks.SignIn(Check);
     LoadChecks.Run(Check);
+    AnimeChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);
     WrappedChecks.Run(Check);

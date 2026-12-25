@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Jellyfin.Data;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations;
@@ -105,6 +106,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     private Func<Guid, bool> Within(BaseItem item, User user) => id => library.GetItemById(id) is { } file && Main(file, user)?.Id == item.Id
         && (item is Video { PrimaryVersionId: null } || file.IsVisibleStandalone(user));
 
+    // What is being played now and has got past its half.
+    private readonly ConcurrentDictionary<(Guid User, Guid Item), byte> _halfway = new();
+
     private static bool Same(ProgressPoint p, UserItemData d) =>
         p.Played == d.Played && (d.Played || p.Position == d.PlaybackPositionTicks);
 
@@ -139,7 +143,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // from before the connection.
         var again = !main && !playback.Played && data.GetUserData(user, item) is { Played: true };
         if (again) playback = playback with { Played = true };
-        Put(account => account.Observe(item.Id, Describe(item), playback, again && args.SaveReason != UserDataSaveReason.Import ? LocalChange.Start : args.SaveReason switch
+        // Seeking to the end is not watching it. What the player says on the way tells them apart.
+        var whole = false;
+        if (args.SaveReason == UserDataSaveReason.PlaybackStart) _halfway.TryRemove((user.Id, item.Id), out _);
+        else if (args.SaveReason == UserDataSaveReason.PlaybackProgress && args.UserData.PlaybackPositionTicks * 2 > args.Item.RunTimeTicks) _halfway[(user.Id, item.Id)] = 0;
+        else if (args.SaveReason == UserDataSaveReason.PlaybackFinished) whole = _halfway.TryRemove((user.Id, item.Id), out _);
+        Put(account => (whole && !again && account.Repeat(item.Id, Describe(item), playback, DateTimeOffset.UtcNow)) | account.Observe(item.Id, Describe(item), playback, again && args.SaveReason != UserDataSaveReason.Import ? LocalChange.Start : args.SaveReason switch
         {
             UserDataSaveReason.TogglePlayed => LocalChange.Mark,
             UserDataSaveReason.UpdateUserData => LocalChange.Edit,

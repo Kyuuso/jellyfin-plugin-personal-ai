@@ -4,7 +4,7 @@ internal static class MalChecks
 {
     internal static async Task Run(Action<bool, string> check)
     {
-        check(ProviderFlow.Supported(4) == 4, "MAL only supports watched episodes");
+        check(ProviderFlow.Supported(4) == 5, "MAL only supports watched episodes and films");
         var owner = Guid.NewGuid();
         var options = new ProviderOptions(MalId:"client", MalRedirectUri:"http://localhost:8765/callback");
         check(options.Enabled(4) && !(options with { MalRedirectUri="http://public.test/callback" }).Enabled(4), "MAL callback restrictions");

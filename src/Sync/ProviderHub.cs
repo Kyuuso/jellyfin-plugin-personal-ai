@@ -4,23 +4,25 @@ using System.Security.Cryptography;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed class ProviderHub : IDisposable
+internal sealed partial class ProviderHub : IDisposable
 {
     private readonly SyncStore _store;
     private readonly HttpClient _client;
     private readonly ProviderApi _api;
     private readonly ProviderOptions _options;
     private readonly ProviderVault? _vault;
+    private readonly AnimeLists? _lists;
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
     private readonly ConcurrentDictionary<Guid, (DeviceTicket Ticket, DateTimeOffset Next)> _pending = new();
 
-    public ProviderHub(SyncStore store) : this(store, new HttpClient(new HttpClientHandler
+    public ProviderHub(SyncStore store, AnimeLists lists) : this(store, new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false
-    }) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 4 * 1024 * 1024 }, Vault()) { }
+    }) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 4 * 1024 * 1024 }, Vault(), lists) { }
 
-    internal ProviderHub(SyncStore store, HttpClient http, ProviderVault? vault)
+    internal ProviderHub(SyncStore store, HttpClient http, ProviderVault? vault, AnimeLists? lists = null)
     {
+        _lists = lists;
         _store = store;
         _client = http;
         _options = store.Config.Providers ?? new();
@@ -57,14 +59,15 @@ internal sealed class ProviderHub : IDisposable
     private SemaphoreSlim Gate(Guid owner) => _locks.GetOrAdd(owner, _ => new(1, 1));
     internal object Status(SyncAccount a) => new
     {
-        Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null,
+        Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null, Lists = Ready(2) || Ready(4) ? _lists?.Current?.At : null,
         Connections = a.Providers.Select(p => new
         {
             p.Provider, Session = p.Authorization, p.Name, p.Mask, p.IncludeLinked, p.Minutes, p.Exclude,
             Error = p.Error ?? (p.RenewAfter == DateTimeOffset.MaxValue ? Unauthorized : null), Ready = Ready(p.Provider),
             Confirmed = p.Deliveries.Count(d => d.Value.State == "Confirmed"),
             Uncertain = p.Deliveries.Count(d => d.Value.State == "Uncertain"),
-            Skipped = p.Deliveries.Count(d => d.Value.State is "Skipped" or "Gap")
+            Skipped = p.Deliveries.Count(d => d.Value.State is "Skipped" or "Gap" or "Unknown"),
+            Again = Asking(p)
         }).ToArray()
     };
 
@@ -251,7 +254,8 @@ internal sealed class ProviderHub : IDisposable
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _written = new();
 
     internal async Task Dispatch(Guid owner, SyncFrame frame, long revision, bool manual,
-        Func<LinkRules,SyncFrame,SyncFrame> restrict, CancellationToken ct, Func<ProgressPoint[], ProgressPoint[]>? complete = null)
+        Func<LinkRules,SyncFrame,SyncFrame> restrict, CancellationToken ct, Func<ProgressPoint[], ProgressPoint[]>? complete = null,
+        Func<MediaKey, (int Season, int Episode)[]>? shelf = null)
     {
         await Gate(owner).WaitAsync(ct);
         try
@@ -266,9 +270,15 @@ internal sealed class ProviderHub : IDisposable
                 // Sending by hand goes on in the next cycles until nothing is left of what there was at that moment.
                 var until = p.Minutes > 0 ? DateTimeOffset.MaxValue : manual ? now : p.Until;
                 var waiting = p.Mask == 0 || until == null || (!manual && p.Next > now);
-                var jobs = waiting ? [] : ProviderFlow.Queue(p, ProviderFlow.Named(p, restrict(new(Exclude: p.Exclude),
-                    ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame))).Points.Where(e => e.At <= until).ToArray(),
-                    complete ?? (points => points)), now, BatchSize);
+                var points = waiting ? [] : restrict(new(Exclude: p.Exclude),
+                    ProviderFlow.Eligible(snapshot, p, frame, titles ??= ProviderFlow.Candidates(snapshot, frame))).Points.Where(e => e.At <= until).ToArray();
+                Dictionary<Guid, AnimeTarget> targets = [];
+                if (p.Provider == 1) points = ProviderFlow.Named(p, points, complete ?? (all => all));
+                else (points, targets) = Aim(owner, revision, snapshot, p, points, complete ?? (all => all), shelf ?? (_ => []), now);
+                AnimeTarget? To(ProgressPoint point) => targets.GetValueOrDefault(point.Id);
+                // With what has just been decided about them.
+                var jobs = ProviderFlow.Queue(p.Provider == 1 ? p : _store.Read(owner, a => a.Providers.Find(x => x.Id == p.Id)) ?? p, points, now, BatchSize, To);
+                var again = waiting ? [] : Repeats(owner, snapshot, p, restrict, shelf ?? (_ => []), now);
                 bool Leave(DateTimeOffset? left) => p.Minutes == 0 && _store.UpdateExisting(owner, a =>
                 {
                     if (a.PolicyRevision != revision || a.Providers.SingleOrDefault(x => x.Id == p.Id) is not { } current || current.Until == left) return false;
@@ -277,8 +287,9 @@ internal sealed class ProviderHub : IDisposable
                 });
                 if (!waiting) Leave(jobs.Length < BatchSize ? null : until);
                 // With nothing to send, a token that can be renewed is still looked at, so that it is renewed in time.
-                if (jobs.Length == 0 && p.Provider is not (1 or 4)) continue;
+                if (jobs.Length == 0 && again.Length == 0 && p.Provider is not (1 or 4)) continue;
                 string? held = null;
+                var failed = false;
                 try
                 {
                     var token = await Token(owner, p, ct);
@@ -291,7 +302,7 @@ internal sealed class ProviderHub : IDisposable
                     });
                     foreach (var point in jobs)
                     {
-                        if (ProviderFlow.Title(p.Provider, point) == held) continue;
+                        if (ProviderFlow.Title(point, To(point)) == held) continue;
                         // Wait before the claim. Shutting down here must not leave an uncertain delivery.
                         if (p.Provider == 1 && _written.TryGetValue(owner, out var last) && last + TraktPause - DateTimeOffset.UtcNow is var left
                             && left > TimeSpan.Zero) await Task.Delay(left, ct);
@@ -308,7 +319,7 @@ internal sealed class ProviderHub : IDisposable
                         string result;
                         var denied = false;
                         // Once claimed, closing the page must not cut the request. HttpClient limits its duration.
-                        try { result = await _api.Send(p.Provider, token, point, claim == "Check", CancellationToken.None); }
+                        try { result = await _api.Send(p.Provider, token, point, claim == "Check", CancellationToken.None, To(point)); }
                         catch (Exception ex) when (claim == "Check" && ProviderFlow.Transient(ex))
                         {
                             _store.UpdateExisting(owner, a => a.Providers.SingleOrDefault(x => x.Id == p.Id)?.Unasked(point.Id));
@@ -332,10 +343,11 @@ internal sealed class ProviderHub : IDisposable
                             if (result == "Retry") current.Next = current.RetryAfter = now.AddMinutes(15);
                             return true;
                         });
-                        if (result == "Retry") { Leave(until); break; }
+                        if (result == "Retry") { Leave(until); failed = true; break; }
                         // The later episodes of a series cannot go before this one.
-                        if (result is "Uncertain" or "Gap") held = ProviderFlow.Title(p.Provider, point);
+                        if (result is "Uncertain" or "Gap") held = ProviderFlow.Title(point, To(point));
                     }
+                    if (!failed) await Repeat(owner, revision, snapshot, p, token, again, ct);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
@@ -346,7 +358,7 @@ internal sealed class ProviderHub : IDisposable
                         if (current == null) return false;
                         // Nothing was being sent when only the token was looked at.
                         current.Error = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } ? Unauthorized
-                            : jobs.Length > 0 ? "No se pudo verificar el envío. Se comprobará más tarde." : Unrenewed;
+                            : jobs.Length > 0 || again.Length > 0 ? "No se pudo verificar el envío. Se comprobará más tarde." : Unrenewed;
                         current.RetryAfter = now.AddMinutes(15);
                         return true;
                     });

@@ -193,10 +193,10 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         return result.ToArray();
     }
 
-    internal async Task<string> Send(int provider, ProviderToken token, ProgressPoint point, bool reconcile, CancellationToken ct)
+    internal async Task<string> Send(int provider, ProviderToken token, ProgressPoint point, bool reconcile, CancellationToken ct,
+        AnimeTarget? to = null)
     {
-        if (provider == 4) return await MalSend(token, point, reconcile, ct);
-        if (provider == 2) return await AniList(token, point, reconcile, ct);
+        if (provider != 1) return await SendAnime(provider, token, point, to ?? AnimeTarget.OwnOf(provider, point.Media), reconcile, ct);
         var media = point.Media;
         var type = media.Kind == "Movie" ? "movie" : "episode";
         var ids = new Dictionary<string,object>();
@@ -241,47 +241,5 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         var added = await Call(Trakt + "sync/history", token, new Dictionary<string,object>
             { [group] = new[] { new { watched_at = point.At.UtcDateTime, ids } } }, ct);
         return added.GetProperty("added").GetProperty(group).GetInt32() == 1 ? "Confirmed" : "Skipped";
-    }
-
-    private async Task<string> AniList(ProviderToken token, ProgressPoint point, bool reconcile, CancellationToken ct)
-    {
-        var m = point.Media;
-        if (!point.Played || m.Kind != "Episode" || m.Season != 1 || m.Episode is not > 0 ||
-            !int.TryParse(m.Series?.GetValueOrDefault("AniList"), out var id)) return "Skipped";
-        // A file can hold several episodes. All of them have been watched.
-        var last = m.Last ?? m.Episode;
-        JsonElement state;
-        try
-        {
-            state = await Call(Ani, token, new {
-                query = "query($id:Int!){Media(id:$id,type:ANIME){episodes mediaListEntry{progress status}}}", variables = new { id } }, ct);
-        }
-        catch (Exception ex) when (!reconcile && !ct.IsCancellationRequested &&
-            ex is HttpRequestException { StatusCode: not (HttpStatusCode.Unauthorized or HttpStatusCode.NotFound) }
-                or TaskCanceledException or InvalidDataException or JsonException)
-        {
-            // Only a read was attempted. Retrying cannot duplicate a mutation.
-            return "Retry";
-        }
-        var media = state.GetProperty("Media");
-        var entry = media.GetProperty("mediaListEntry");
-        var progress = (int)Number(entry, "progress");
-        if (progress >= last) return "Confirmed";
-        if (reconcile) return "Missing";
-        var count = media.GetProperty("episodes");
-        if ((count.ValueKind == JsonValueKind.Number && last > count.GetInt32()) ||
-            (entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() is "DROPPED" or "PAUSED" or "COMPLETED"))
-            return "Skipped";
-        // The episode before it is missing there. It is sent when that one has gone. See ProviderFlow.Queue.
-        if (progress + 1 < m.Episode) return "Gap";
-        // Move a planned series to the ones being watched, and complete it at the end. A second viewing keeps its status.
-        var s = count.ValueKind == JsonValueKind.Number && last == count.GetInt32() ? "COMPLETED" : "CURRENT";
-        var again = entry.ValueKind != JsonValueKind.Null && entry.GetProperty("status").ToString() == "REPEATING";
-        var mutation = await Call(Ani, token, again ? new {
-            query = "mutation($id:Int!,$n:Int!){SaveMediaListEntry(mediaId:$id,progress:$n){progress}}",
-            variables = new { id, n = last } } : new {
-            query = "mutation($id:Int!,$n:Int!,$s:MediaListStatus!){SaveMediaListEntry(mediaId:$id,progress:$n,status:$s){progress}}",
-            variables = new { id, n = last, s } }, ct);
-        return mutation.GetProperty("SaveMediaListEntry").GetProperty("progress").GetInt32() == last ? "Confirmed" : "Uncertain";
     }
 }

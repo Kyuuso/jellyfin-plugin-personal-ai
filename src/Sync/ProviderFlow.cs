@@ -58,6 +58,12 @@ internal sealed class ProviderAccount : DeliveryLog
     // With no frequency, the moment when the user asked to send, while there is something left. See ProviderHub.Dispatch.
     public DateTimeOffset? Until { get; set; }
     public string? Error { get; set; }
+    // What has been watched again, by entry of the service. See ProviderApi.Repeat.
+    public Dictionary<int, SecondView> Again { get; set; } = [];
+    // The last thing watched again that was looked at.
+    public DateTimeOffset Looked { get; set; }
+    // What was left out, or sent to a wrong entry, before there was a table has been looked at with it. See ProviderHub.Aim.
+    public bool Mapped { get; set; }
 
     internal bool Allowed(Guid node, ProgressPoint point) =>
         (Mask & point.Category) != 0 && point.ClearedCategory == 0 && !point.Historical && point.DecisionOrigin == null &&
@@ -69,7 +75,7 @@ internal sealed class ProviderAccount : DeliveryLog
     internal string? Claim(ProgressPoint point, DateTimeOffset now)
     {
         var id = point.Id;
-        if (!Deliveries.TryGetValue(id, out var previous) || previous.State == "Gap" || (previous.State == "Retry" && previous.At.AddMinutes(15) <= now))
+        if (!Deliveries.TryGetValue(id, out var previous) || previous.State is "Gap" or "Open" or "Unknown" || (previous.State == "Retry" && previous.At.AddMinutes(15) <= now))
         {
             if (previous == null && Covers(point)) return null;
             // Keep the checks already made. They limit how often a verified absence can lead to another attempt.
@@ -118,30 +124,30 @@ internal static class ProviderFlow
         { StatusCode: null or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests
             or >= HttpStatusCode.InternalServerError };
 
-    // AniList and MyAnimeList count episodes and only accept the next one. Trakt records each title on its own.
-    internal static string Title(int provider, ProgressPoint point) =>
-        (provider == 1 ? null : point.Media.Series?.GetValueOrDefault(provider == 2 ? "AniList" : "Mal")) ?? point.Id.ToString("N");
+    // Still to be sent, one way or another. "Open" is what goes again after a change of the entries, and "Unknown" what had none.
+    internal static bool Pending(DeliveryState? state) => state is null or { State: "Retry" or "Open" or "Unknown" } or { State: "Uncertain", Checks: < 3 };
 
-    internal static ProgressPoint[] Queue(ProviderAccount account, IEnumerable<ProgressPoint> points, DateTimeOffset now, int size)
+    // AniList and MyAnimeList count episodes and only accept the next one of each entry. Trakt records each title on its own.
+    internal static string Title(ProgressPoint point, AnimeTarget? to) => to == null ? point.Id.ToString("N") : to.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    internal static ProgressPoint[] Queue(ProviderAccount account, IEnumerable<ProgressPoint> points, DateTimeOffset now, int size,
+        Func<ProgressPoint, AnimeTarget?>? aim = null)
     {
+        aim ??= p => account.Provider == 1 ? null : AnimeTarget.OwnOf(account.Provider, p.Media);
         DeliveryState? State(ProgressPoint p) => account.Deliveries.GetValueOrDefault(p.Id);
-        bool Due(ProgressPoint p) => State(p) is not { } s || s.State == "Gap" || s.At.AddMinutes(s.State == "Retry" ? 15 : 10) <= now;
+        int? Episode(ProgressPoint p) => aim(p)?.Episode ?? p.Media.Episode;
+        bool Due(ProgressPoint p) => State(p) is not { } s || s.State is "Gap" or "Open" or "Unknown" || s.At.AddMinutes(s.State == "Retry" ? 15 : 10) <= now;
         // An episode waits for the earlier ones of its series. Sent before them, the service leaves it out ("Gap"), and it
         // is not asked about again until an earlier one of that series is still to be sent, or has been sent since. If a later
         // one is left out too, the first of them is asked about once more, since the user may have changed the list there.
         // Titles that already failed go last, so one that always fails cannot hold back the others.
         bool Filled(ProgressPoint gap, DeliveryState left, IEnumerable<ProgressPoint> series) => series.Any(p =>
-            p.Media.Episode < gap.Media.Episode && State(p) switch
-            {
-                null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 } => true,
-                { State: "Confirmed" } sent => sent.At > left.At,
-                _ => false
-            }) || (series.Any(p => p.Media.Episode > gap.Media.Episode && State(p) is { State: "Gap" } later && later.At > left.At)
-                && !series.Any(p => p.Media.Episode < gap.Media.Episode && State(p)?.State == "Gap"));
-        return points.DistinctBy(p => p.Id).GroupBy(p => Title(account.Provider, p))
-            .Select(g => g.Where(p => State(p) is null or { State: "Retry" } or { State: "Uncertain", Checks: < 3 }
-                    || (State(p) is { State: "Gap" } left && Filled(p, left, g)))
-                .OrderBy(p => p.Media.Episode).ThenBy(p => p.Sequence).TakeWhile(Due).ToArray())
+            Episode(p) < Episode(gap) && (Pending(State(p)) || (State(p) is { State: "Confirmed" } sent && sent.At > left.At)))
+            || (series.Any(p => Episode(p) > Episode(gap) && State(p) is { State: "Gap" } later && later.At > left.At)
+                && !series.Any(p => Episode(p) < Episode(gap) && State(p)?.State == "Gap"));
+        return points.DistinctBy(p => p.Id).GroupBy(p => Title(p, aim(p)))
+            .Select(g => g.Where(p => Pending(State(p)) || (State(p) is { State: "Gap" } left && Filled(p, left, g)))
+                .OrderBy(Episode).ThenBy(p => p.Sequence).TakeWhile(Due).ToArray())
             .Where(g => g.Length > 0)
             .OrderBy(g => State(g[0])?.At ?? DateTimeOffset.MinValue).ThenBy(g => g[0].Sequence).ThenBy(g => g[0].Origin)
             .SelectMany(g => g).Take(size).ToArray();
@@ -230,8 +236,9 @@ internal static class ProviderFlow
     // Another server may know a title by fewer identifiers than this one. Without the one of the service, it would be left out.
     internal static ProgressPoint[] Named(ProviderAccount account, ProgressPoint[] points, Func<ProgressPoint[], ProgressPoint[]> complete)
     {
-        bool Known(MediaKey m) => account.Provider == 1 ? m.Ids.Keys.Any(k => k is "Imdb" or "Tmdb" or "Tvdb")
-            : m.Series?.ContainsKey(account.Provider == 2 ? "AniList" : "Mal") == true;
+        // A series can be found by the numbers of these two or by its own, and which one wins depends on having them all.
+        bool Known(MediaKey m) => (account.Provider == 1 || m.Kind == "Movie" ? m.Ids : m.Series) is { } ids && (account.Provider == 1 || m.Kind == "Movie"
+            ? ids.Keys.Any(k => k is "Imdb" or "Tmdb" or "Tvdb") : ids.ContainsKey(AnimeTarget.Service(account.Provider)) || (ids.ContainsKey("Tvdb") && ids.ContainsKey("Tmdb")));
         var partial = points.Where(p => !Known(p.Media) && account.Deliveries.GetValueOrDefault(p.Id)?.State != "Skipped").ToArray();
         if (partial.Length == 0) return points;
         var named = complete(partial).ToDictionary(p => p.Id);
@@ -262,12 +269,12 @@ internal static class ProviderFlow
                 if ((p.Services & bit) == 0) return p;
                 var sent = p.Delivery;
                 var state = provider.Deliveries.GetValueOrDefault(sent.Id)?.State;
-                if (state is "Skipped" or "Gap" || (state == null && !eligible.Contains(sent.Id) && !provider.Covers(sent))) return p;
+                if (state is "Skipped" or "Gap" or "Unknown" || (state == null && !eligible.Contains(sent.Id) && !provider.Covers(sent))) return p;
                 return p with { Handled = p.Handled | bit, Confirmed = state == "Confirmed" ? p.Confirmed | bit : p.Confirmed };
             }).ToArray() };
         }
         return frame;
     }
 
-    internal static int Supported(int provider) => provider == 1 ? 15 : provider is 2 or 4 ? 4 : 0;
+    internal static int Supported(int provider) => provider == 1 ? 15 : provider is 2 or 4 ? 5 : 0;
 }

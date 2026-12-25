@@ -47,6 +47,8 @@ public sealed class Services : IPluginServiceRegistrator
             allowHttp: bool.TryParse(Environment.GetEnvironmentVariable("JELLYFIN_PERSONAL_SEERR_ALLOW_HTTP"), out var allow) && allow,
             availability: (owner, media, ct) => provider.GetRequiredService<SyncEngine>()
                 .Availability(owner, AvailabilityQuery.From(media), ct)));
+        services.AddSingleton(provider => new AnimeLists(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "anime-lists.json")));
         services.AddSingleton<SyncLibrary>();
         services.AddSingleton<ProviderHub>();
         services.AddSingleton<CompatHub>();

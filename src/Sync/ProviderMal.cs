@@ -72,13 +72,12 @@ internal sealed partial class ProviderApi
         return ReadToken(await response.Content.ReadFromJsonAsync<JsonElement>(ct));
     }
 
-    private async Task<JsonElement> MalCall(string path, ProviderToken token, int? episode, CancellationToken ct, string? list = null)
+    private async Task<JsonElement> MalCall(string path, ProviderToken token, Dictionary<string, string>? changes, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(episode == null ? HttpMethod.Get : HttpMethod.Patch,
+        using var request = new HttpRequestMessage(changes == null ? HttpMethod.Get : HttpMethod.Patch,
             "https://api.myanimelist.net/v2/" + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Access);
-        if (episode.HasValue) request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
-            { ["num_watched_episodes"] = episode.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), ["status"] = list! });
+        if (changes != null) request.Content = new FormUrlEncodedContent(changes);
         using var response = await http.SendAsync(request, ct);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -99,32 +98,5 @@ internal sealed partial class ProviderApi
                 kind == "Ratings" ? score : null, movie ? 0 : progress));
         }
         return result.ToArray();
-    }
-
-    private async Task<string> MalSend(ProviderToken token, ProgressPoint point, bool reconcile, CancellationToken ct)
-    {
-        var m = point.Media;
-        if (!point.Played || m.Kind != "Episode" || m.Season != 1 || m.Episode is not > 0 ||
-            !int.TryParse(m.Series?.GetValueOrDefault("Mal"), out var id) || id <= 0) return "Skipped";
-        var last = m.Last ?? m.Episode;
-        JsonElement anime;
-        try { anime = await MalCall($"anime/{id}?fields=my_list_status,num_episodes,media_type", token, null, ct); }
-        catch (Exception ex) when (!reconcile && !ct.IsCancellationRequested &&
-            ex is HttpRequestException { StatusCode: not (HttpStatusCode.Unauthorized or HttpStatusCode.NotFound) }
-                or TaskCanceledException or InvalidDataException or JsonException)
-        { return "Retry"; }
-        if (anime.GetProperty("id").GetInt32() != id || Text(anime, "media_type") == "movie") return "Skipped";
-        var has = anime.TryGetProperty("my_list_status", out var status) && status.ValueKind == JsonValueKind.Object;
-        var progress = (int)Number(status, "num_episodes_watched");
-        if (progress >= last) return "Confirmed";
-        if (reconcile) return "Missing";
-        var count = (int)Number(anime, "num_episodes");
-        if ((count > 0 && last > count) ||
-            (has && status.GetProperty("status").GetString() is "on_hold" or "dropped" or "completed")) return "Skipped";
-        // The episode before it is missing there. It is sent when that one has gone. See ProviderFlow.Queue.
-        if (progress + 1 < m.Episode) return "Gap";
-        var result = await MalCall($"anime/{id}/my_list_status", token, last, ct,
-            count > 0 && last == count ? "completed" : "watching");
-        return result.GetProperty("num_episodes_watched").GetInt32() == last ? "Confirmed" : "Uncertain";
     }
 }
