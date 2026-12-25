@@ -2,11 +2,19 @@
   {
     "guid": "a4198b25-662f-4296-871b-e40e1fb166a1",
     "name": "Personal AI",
-    "description": "Claves por agente, recomendaciones e importaciones con confirmación desde el perfil web.",
-    "overview": "Integraciones de IA",
+    "description": "Sincronización entre cuentas, peticiones en Seerr, resumen anual, claves por agente e importaciones con revisión personal.",
+    "overview": "Sincronización personal e integraciones de IA",
     "owner": "Kyuuso",
     "category": "General",
     "versions": [
+      {
+        "version": "2.0.0.0",
+        "changelog": "Sincronización de vistos y progreso entre servidores de Jellyfin, con permisos por usuario, dirección y biblioteca. Conexión rápida con servidores sin el plugin. Trakt, AniList, MyAnimeList y CSV de Letterboxd. Peticiones en Seerr desde agentes, con cuotas y aviso si ya hay una copia. Wrapped, un resumen anual para cada usuario. Todo lo nuevo viene desactivado y las claves anteriores conservan sus permisos.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.0.0.0/personal-ai_2.0.0.0.zip",
+        "checksum": "3c18e3f0df8bceaa2a5e6bb4e44654ca",
+        "timestamp": "2026-12-25T11:11:37Z"
+      },
       {
         "version": "1.5.0.0",
         "changelog": "Importación opcional de notas, favoritos y vistos. Propuestas de hasta 200 títulos, coincidencias por identificadores externos, revisión, confirmación y deshacer desde el perfil. Las claves anteriores siguen siendo de solo lectura.",
