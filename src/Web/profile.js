@@ -10,6 +10,7 @@
         Progress: 'Contenido en curso y porcentaje visto. Con historial, también última reproducción, avance de series y siguiente episodio',
         Library: 'Catálogo, fechas de incorporación y novedades de mis bibliotecas',
         Availability: 'Consultar por identificador dónde hay copias, calidades y episodios en este Jellyfin y los vínculos autorizados',
+        Wrapped: 'Ver y descargar los vídeos de mi Wrapped. Muestran también mi puesto en la clasificación, las horas de los demás sin nombres y la hora más tardía',
         Stats: 'Totales vistos. Con historial, también los 10 títulos más reproducidos',
         Ratings: 'Notas y «me gusta» solo en el historial, favoritos o contenido en curso que autorice',
         AllRatings: 'Lista completa de mis valoraciones, incluso de títulos que figuran como no vistos',
@@ -1473,6 +1474,7 @@
                     const endpoints = [];
                     if (['History','Favorites','Progress','Stats','Library','AllRatings'].some(k => permissions[k]))
                         endpoints.push('GET ' + new URL('Context', root).href);
+                    if (permissions.Wrapped) endpoints.push('GET ' + new URL('WrappedVideos', root).href);
                     if (permissions.Availability)
                         endpoints.push('POST ' + new URL('Availability', root).href + ' {"Type":"Movie","ProviderIds":{"Tmdb":"157336"}}');
                     if (permissions.ProposeRequests || permissions.SendRequests) {

@@ -26,7 +26,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     private PlayFilms Films => services.GetRequiredService<PlayFilms>();
     private PlaySummary Summary => services.GetRequiredService<PlaySummary>();
 
-    // Only the web session of a user. An agent key never gets here, not even one of an administrator.
+    // Only the web session of a user. An agent key never gets here, not even one of an administrator: AgentVideos.cs has what it can ask for.
     private Guid? Caller => Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") ? null : AccessStore.Owner(User);
 
     [HttpGet("wrapped.js"), AllowAnonymous]

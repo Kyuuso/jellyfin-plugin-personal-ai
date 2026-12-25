@@ -482,12 +482,20 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     assert api(f"/AI/Wrapped/Users/{uid}/{year}", token=admin) == api(f"/AI/Wrapped/{year}", token=token)
     api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=admin, expect=(404,))
     agent = api("/AI/Keys", "POST", {"Name": "Agent", "Permissions": {"History": True}}, admin)
+    recap = api("/AI/Keys", "POST", {"Name": "Recap", "Permissions": {"Wrapped": True}}, admin)
     for path in ("/AI/Wrapped", f"/AI/Wrapped/{year}", "/AI/Wrapped/Users", f"/AI/Wrapped/Users/{uid}/{year}",
                  "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}", "/AI/Wrapped/Links", "/AI/Wrapped/Videos",
                  "/AI/Wrapped/Users/Videos"):
-        api(path, key=agent["Key"], expect=(401, 403))
-        api(path, token=admin, key=agent["Key"], expect=(403,))
-    api("/AI/Keys/" + agent["Id"], "DELETE", token=admin)
+        for allowed in (agent, recap):
+            api(path, key=allowed["Key"], expect=(401, 403))
+            api(path, token=admin, key=allowed["Key"], expect=(403,))
+    api("/AI/WrappedVideos", key=agent["Key"], expect=(403,))
+    api(f"/AI/WrappedVideos/{year}", key=agent["Key"], expect=(403,))
+    # The one of an administrator does not reach the others either. This one has the Wrapped off.
+    assert api("/AI/WrappedVideos", key=recap["Key"]) == {"Enabled": False, "Videos": []}
+    api(f"/AI/WrappedVideos/{year}", key=recap["Key"], expect=(404,))
+    for unused in (agent, recap):
+        api("/AI/Keys/" + unused["Id"], "DELETE", token=admin)
     api("/Auth/Keys?app=wrapped-test", "POST", token=admin)
     server = next(k["AccessToken"] for k in api("/Auth/Keys", token=admin)["Items"] if k["AppName"] == "wrapped-test")
     api("/AI/Wrapped/Users", token=server, expect=(403,))
@@ -574,7 +582,31 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
                   {"Pages": [{**screen, "Image": base64.b64encode(b"<svg onload=x>").decode()}]}):
         api(film, "POST", wrong, token, expect=(400,))
     assert state() == [] and channel(token) == []
+    bot = api("/AI/Keys", "POST", {"Name": "Recap", "Permissions": {"Wrapped": True}}, token)
+    others_bot = api("/AI/Keys", "POST", {"Name": "Recap", "Permissions": {"Wrapped": True}}, admin)
+    mine, file = lambda: api("/AI/WrappedVideos", key=bot["Key"]), f"/AI/WrappedVideos/{year}"
+    assert mine() == {"Enabled": True, "Videos": []}
+    api(file, key=bot["Key"], expect=(404,))
     place, videos = made()
+    # An agent with the permission gets the file of its user, and only that.
+    listed = mine()["Videos"]
+    assert [(v["Year"], v["Seconds"]) for v in listed] == [(year, 5)] and set(listed[0]) == {"Year", "Seconds", "Size", "Made"}
+    sent = api(file, key=bot["Key"])
+    assert sent[4:8] == b"ftyp" and len(sent) == listed[0]["Size"]
+    with urllib.request.urlopen(urllib.request.Request(BASE + file, headers={"X-AI-Key": bot["Key"], "Range": "bytes=4-7"}), timeout=20) as part:
+        assert part.status == 206 and part.read() == b"ftyp" and part.headers["Content-Type"] == "video/mp4"
+        assert f"wrapped-{year}.mp4" in part.headers["Content-Disposition"] and "no-store" in part.headers["Cache-Control"]
+    for path in ("/AI/WrappedVideos", file):
+        api(path, expect=(401,))
+        api(path, token=token, expect=(401,))
+        api(path, key="jfai_" + "x" * 43, expect=(401,))
+        api(path + "?userId=" + uid, key=bot["Key"], expect=(400,))
+        api(path, "DELETE", key=bot["Key"], expect=(404, 405))
+        api(path, "POST", {}, key=bot["Key"], expect=(404, 405))
+    api(f"/AI/WrappedVideos/{year - 1}", key=bot["Key"], expect=(404,))
+    api("/AI/Context", key=bot["Key"], expect=(403,))
+    api(file, key=others_bot["Key"], expect=(404,))
+    api("/AI/Keys/" + others_bot["Id"], "DELETE", token=admin)
     assert [v["Name"] for v in videos] == [f"Wrapped {year}"] and videos[0]["RunTimeTicks"] == 5 * 10**7
     assert len(api(f"/Videos/{videos[0]['Id']}/stream?static=true", token=token)) > 1000
     own = api(f"/Items?parentId={place}&userId={admin_id}", token=admin, expect=(200, 401, 403, 404))
@@ -658,11 +690,17 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     api("/AI/Wrapped", "POST", {"Enabled": False}, token)
     assert api("/AI/Wrapped", token=token)["Years"] and api("/AI/Wrapped/Users", token=admin) == [] and everyone() == []
     api(others, "POST", frames, token=admin, expect=(404,))
+    assert mine() == {"Enabled": False, "Videos": []}
+    api(file, key=bot["Key"], expect=(404,))
     api("/AI/Wrapped", "POST", {"Enabled": True}, token)
     api("/AI/Wrapped/Shared/Data", link=off, expect=(404,))
     assert state() == [] and channel(token) == [], "off takes the videos away"
+    assert mine() == {"Enabled": True, "Videos": []}
     assert everyone() == [(uid, "Demo", [])]
     made()
+    api(file, key=bot["Key"])
+    api("/AI/Keys/" + bot["Id"], "DELETE", token=token)
+    api(file, key=bot["Key"], expect=(401,))
     erased = api(create, "POST", screens, token)["Token"]
     api("/AI/Wrapped/Shared/Data", link=erased)
     api("/AI/Wrapped", "DELETE", token=token)
