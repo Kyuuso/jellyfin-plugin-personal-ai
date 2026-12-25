@@ -2080,7 +2080,7 @@ def lists_lab():
             "TypeOptions":[{"Type":t,"MetadataFetchers":[],"ImageFetchers":[]} for t in ('Series','Season','Episode')]}},admin)
         api("/Library/Refresh","POST",token=admin)
     for _ in range(90):
-        items = [e for e in call('c',"/Items?recursive=true&includeItemTypes=Episode&fields=ProviderIds")["Items"] if e["SeriesName"].startswith("Seasons")]
+        items = [e for e in call('c',"/Items?recursive=true&includeItemTypes=Episode&fields=ProviderIds")["Items"] if e.get("SeriesName", "").startswith("Seasons")]
         if len(items) == 3 and all(e.get("RunTimeTicks") for e in items): break
         time.sleep(1)
     episodes = {(e["ParentIndexNumber"],e["IndexNumber"]):e["Id"] for e in items}
