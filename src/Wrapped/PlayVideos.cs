@@ -120,6 +120,8 @@ internal sealed class PlayVideos(string folder)
 internal static class PlayFilm
 {
     internal const int Width = 1920, Height = 1080, Rate = 25;
+    // ffmpeg counts the pixels of a picture as if its sides were multiples of 16.
+    private const int Most = 1088;
     private const string Fade = "0.4";
 
     // Enough to read what the screen says.
@@ -130,9 +132,9 @@ internal static class PlayFilm
         + string.Concat(seconds.Select((s, i) => $"file {i}.jpg\nduration {s}\n")) + $"file {seconds.Length - 1}.jpg\n";
 
     // Few threads, so that it needs little memory and Jellyfin can go on playing. A picture that is not one of ours is not opened.
-    internal static string[] Pictures(int[] seconds)
+    internal static string[] Pictures(int[] seconds, int width = Width, int height = Height)
     {
-        var filter = $"scale={Width}:{Height}:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,fps={Rate}";
+        var filter = $"scale={width}:{height}:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,fps={Rate}";
         var start = 0;
         foreach (var length in seconds)
         {
@@ -142,7 +144,7 @@ internal static class PlayFilm
                 + $",fade=t=out:st={leave}:d={Fade}:enable='between(t,{leave},{end})'";
             start = end;
         }
-        return ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "1", "-max_pixels", $"{Width * Height}", "-f", "concat", "-i", "list.txt",
+        return ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "1", "-max_pixels", $"{Width * Most}", "-f", "concat", "-i", "list.txt",
             "-filter_threads", "1", "-vf", filter, "-an", "-t", $"{start}", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage",
             "-crf", "21", "-profile:v", "high", "-g", $"{Rate * 2}", "pictures.mp4"];
     }

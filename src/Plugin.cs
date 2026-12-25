@@ -61,6 +61,7 @@ public sealed class Services : IPluginServiceRegistrator
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "wrapped", "videos")));
         services.AddSingleton<PlayChannels>();
         services.AddSingleton<PlayFilms>();
+        services.AddSingleton<PlaySummary>();
         AddChannels(services);
         services.AddSingleton<PlayLibrary>();
         services.AddSingleton(provider => new PlayImport(provider.GetRequiredService<PlayStore>(), provider.GetRequiredService<PlayLibrary>().Titles));

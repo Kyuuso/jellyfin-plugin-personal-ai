@@ -336,6 +336,7 @@ internal static class WrappedChecks
         check(pictures[Array.IndexOf(pictures, "-vf") + 1].EndsWith(",fade=t=in:st=5:d=0.4:enable='between(t,5,5.4)',fade=t=out:st=14.6:d=0.4:enable='between(t,14.6,15)'", StringComparison.Ordinal)
             && pictures[Array.IndexOf(pictures, "-t") + 1] == "15", "videos: each screen comes and goes, whatever the language of the server");
         check(!pictures.Contains("-stream_loop") && Array.IndexOf(pictures, "-max_pixels") < Array.IndexOf(pictures, "-i"), "videos: with no music next to the pictures, and no picture larger than ours");
+        check(PlayFilm.Pictures([5], PlayFilm.Height, PlayFilm.Width).Any(a => a.StartsWith("scale=1080:1920:", StringComparison.Ordinal)), "videos: as tall as a phone for a link");
         var music = PlayFilm.Music("/media/a.mp3", 15);
         check(music[(Array.IndexOf(music, "-stream_loop"))..].Take(6).SequenceEqual(["-stream_loop", "-1", "-t", "15", "-i", "file:/media/a.mp3"]), "videos: a song that repeats has an end");
         check(!PlayFilm.Music(null, 15).Contains("-stream_loop") && PlayFilm.Music(null, 15).Contains("anullsrc=r=48000:cl=stereo"), "videos: or silence");
@@ -358,6 +359,12 @@ internal static class WrappedChecks
         check(again.Token == first.Token && again.Expires > first.Expires && links.List().Length == 1 && links.Image(links.Find(first.Token)!, 0) is [.., 3],
             "links: made again, the address already sent shows the new one");
         check(Directory.GetDirectories(folder).Length == 1, "links: and the pictures of before are gone");
+        check(links.Place(first.Id) == null && links.Place(again.Id) == Path.GetDirectoryName(links.Film(again)), "links: a video of the ones of before has no place");
+        links.Filmed(first.Id, true);
+        check(links.List() is [{ Music: null }] && Directory.GetDirectories(folder).Length == 1, "links: and one that ends late changes nothing");
+        File.WriteAllText(Path.Combine(links.Place(again.Id)!, "film.mp4"), "x");
+        links.Filmed(again.Id, false);
+        check(links.Find(first.Token) is { Music: false } filmed && File.Exists(links.Film(filmed)) && Open().Find(first.Token) is { Music: false }, "links: with a video, also after a restart");
         var others = new[] { links.Create(user, null, "Yo", 2024, Screens(4)), links.Create(other, null, "Otra", 2025, Screens(5)), links.Create(user, guest, "Ana", 2025, Screens(6)) };
         check(others.Append(again).Select(l => l.Token).Distinct().Count() == 4, "links: one for each person and year");
         check(links.Create(other, guest, "Ana", 2025, Screens(7)).Token == others[2].Token && links.List().Length == 4, "links: another administrator does not make a second one");
@@ -418,6 +425,16 @@ internal static class WrappedChecks
         check(!store.Add(user, Row("e", day), false) && store.Read(user, 2026).Length == 1, "wrapped: turning it off keeps the rows and adds none");
         store.Enable(user, true, day.AddDays(2));
         check(new PlayStore(folder).Settings(user) is { Enabled: true } kept && kept.ActivatedAt == day, "wrapped: the first activation is the one that counts");
+
+        store.Filmed(user, 2025);
+        store.Filmed(user, 2023);
+        check(new PlayStore(folder).Settings(user) is { Enabled: true, Filmed: 2025 }, "wrapped: the video of a year is made only once without asking");
+        store.Enable(user, true, day.AddDays(3));
+        check(store.Settings(user)!.Filmed == 2025, "wrapped: turning on what was on changes nothing");
+        store.Enable(user, false, day.AddDays(4));
+        store.Filmed(user, 2025);
+        store.Enable(user, true, day.AddDays(5));
+        check(store.Settings(user)!.Filmed == null, "wrapped: and turned off and on, there is a new one");
 
         File.WriteAllText(Path.Combine(folder, user.ToString("N"), "settings.json"), "{");
         store = new PlayStore(folder);

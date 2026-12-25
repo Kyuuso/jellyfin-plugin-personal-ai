@@ -515,7 +515,7 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     assert b"X-Wrapped-Link" in api("/AI/Wrapped/shared.js")
     seen = api("/AI/Wrapped/Shared/Data", link=first)
     assert (seen["Name"], seen["Year"], [p["Alt"] for p in seen["Pages"]]) == ("Demo", year, ["Uno", "Dos"])
-    assert set(seen) == {"Name", "Year", "Expires", "Pages"}, "nothing else goes out"
+    assert set(seen) == {"Name", "Year", "Expires", "Pages", "Film", "Music", "Working"}, "nothing else goes out"
     assert api("/AI/Wrapped/Shared/1", link=first) == picture
     for page, secret in (("Data", None), ("Data", "0" * 32), ("Data", first[:-1]), ("Data", link["Id"]), ("2", first), ("0", None), ("Data?link=" + first, None)):
         api("/AI/Wrapped/Shared/" + page, link=secret, expect=(404,))
@@ -536,6 +536,23 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     one = ("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////"
            "wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
     frames, film = {"Pages": [{**screen, "Image": one}], "Tracks": [str(uuid.uuid4())]}, f"/AI/Wrapped/{year}/Video"
+    # Also for whoever has the link, without an account. Here nothing has music, and pictures that cannot be read leave no video.
+    api(create, "POST", {**frames, "Tracks": ["x"]}, token, expect=(400,))
+    raw = base64.b64decode(one)
+    size = raw.index(b"\xff\xc2") + 5
+    tall = {"Pages": [{**screen, "Image": base64.b64encode(raw[:size] + bytes((1920 >> 8, 1920 & 255, 1080 >> 8, 1080 & 255)) + raw[size + 4:]).decode()}]}
+    for sent, ready in ((screens, False), (frames, True), (tall, True)):
+        off = api(create, "POST", sent, token)["Token"]
+        for _ in range(120):
+            seen = api("/AI/Wrapped/Shared/Data", link=off)
+            if not seen["Working"]:
+                break
+            time.sleep(0.25)
+        assert (seen["Film"], seen["Music"], seen["Working"]) == (ready, False, False)
+        movie = api("/AI/Wrapped/Shared/Film", link=off, expect=(200 if ready else 404,))
+        assert not ready or movie[4:8] == b"ftyp" and len(movie) > 1000
+    api("/AI/Wrapped/Shared/Film", expect=(404,))
+    api("/AI/Wrapped/Shared/Film", token=token, expect=(404,))
     channel = lambda who: [v for v in api("/UserViews", token=who)["Items"] if v["Type"] == "Channel"]
     state = lambda: [(v["Year"], v["State"]) for v in api("/AI/Wrapped/Videos", token=token)["Videos"]]
 
@@ -597,6 +614,17 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=token)
     assert state() == [] and channel(token) == [], "and that person can take it away"
     made(others, admin)
+
+    # The task that makes the videos of the last finished year. This account has none.
+    task = next(t for t in api("/ScheduledTasks", token=admin) if t["Key"] == "PersonalAIWrappedVideos")
+    assert task["Category"] == "Personal AI" and [t["Type"] for t in task["Triggers"]] == ["DailyTrigger"]
+    api("/ScheduledTasks/Running/" + task["Id"], "POST", token=admin)
+    for _ in range(120):
+        task = api("/ScheduledTasks/" + task["Id"], token=admin)
+        if task["State"] == "Idle" and task.get("LastExecutionResult"):
+            break
+        time.sleep(0.25)
+    assert task["LastExecutionResult"]["Status"] == "Completed" and state() == [(year, "Ready")]
 
     # A title that the user can no longer see keeps its row, without its cover.
     policy.update(EnableAllFolders=False, EnabledFolders=[])

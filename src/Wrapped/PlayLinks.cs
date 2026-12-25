@@ -7,10 +7,11 @@ namespace Jellyfin.Plugin.PersonalAI.Wrapped;
 // "Alt" says in words what the picture shows.
 internal sealed record PlayLinkPage(string Key, string Alt);
 
-// "Guest" is somebody without an account, and then "Owner" is the administrator who shared it.
-internal sealed record PlayLink(Guid Id, string Token, Guid Owner, Guid? Guest, string Name, int Year, DateTime Expires, PlayLinkPage[] Pages);
+// "Guest" is somebody without an account, and then "Owner" is the administrator who shared it. "Music" says whether its video has
+// any, and it is null when there is no video.
+internal sealed record PlayLink(Guid Id, string Token, Guid Owner, Guid? Guest, string Name, int Year, DateTime Expires, PlayLinkPage[] Pages, bool? Music = null);
 
-// DataPath/personal-ai/wrapped/links/<id>/link.json, with the picture of each screen next to it. A link only has the pictures:
+// DataPath/personal-ai/wrapped/links/<id>/link.json, with the picture of each screen and the video next to it. A link has nothing else:
 // Jellyfin plays a song without a password for whoever knows its ID, so no ID of the library can go out with them.
 internal sealed class PlayLinks(string folder, TimeProvider clock)
 {
@@ -80,6 +81,27 @@ internal sealed class PlayLinks(string folder, TimeProvider clock)
         if (page < 0 || page >= link.Pages.Length) return null;
         try { return File.ReadAllBytes(ImageFile(link.Id, page)); }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
+    // Where its video is made, next to the pictures. Null when it was withdrawn meanwhile.
+    internal string? Place(Guid id)
+    {
+        lock (_gate) return Load().Exists(l => l.Id == id) ? Folder(id) : null;
+    }
+
+    internal string Film(PlayLink link) => Path.Combine(Folder(link.Id), "film.mp4");
+
+    // The video is ready.
+    internal void Filmed(Guid id, bool music)
+    {
+        lock (_gate)
+        {
+            var at = Load().FindIndex(l => l.Id == id);
+            if (at < 0) return;
+            var link = _known![at] with { Music = music };
+            SafeFile.Write(LinkFile(id), JsonSerializer.SerializeToUtf8Bytes(link));
+            _known[at] = link;
+        }
     }
 
     // One that cannot be withdrawn now does not leave the rest working.

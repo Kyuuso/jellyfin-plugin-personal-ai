@@ -450,7 +450,27 @@ async function links() {
     press(open.node, 'ArrowRight'); await wait();
     assert.equal(drawings.length, 3, 'what failed is asked for again');
     same(got.filter(page => page === '0'), ['0'], 'and what did not, is not');
+    // The video of the link comes later, with the music inside. It is brought once for both.
+    const bar = open.node.querySelector('.sound');
+    assert.ok(!bar && !open.node.querySelector('.video'));
+    let brought = 0, broke = true;
+    open.offer(async () => { brought++; if (broke) throw Error('Ahora no'); return new window.Blob(['mp4']); }, true);
+    const [sound, take] = [open.node.querySelector('.sound'), open.node.querySelector('.video')], status = open.node.querySelector('.note');
+    assert.ok(sound.textContent.includes('Poner música') && take.textContent.includes('Descargar vídeo'));
+    take.click(); await until(() => status.textContent === 'Ahora no');
+    broke = false;
+    const saves = [];
+    window.HTMLAnchorElement.prototype.click = function () { saves.push(this.download); };
+    take.click(); await until(() => status.textContent === 'Vídeo descargado.');
+    same(saves, ['wrapped-2026.mp4']);
+    sound.click(); await until(() => sound.textContent.includes('Quitar música'));
+    assert.equal(brought, 2, 'what failed is asked for again, and what is here is not');
     open.close();
+    const quiet = await api.shared(info, async () => new window.Blob(['jpg']));
+    quiet.offer(async () => assert.fail(), false);
+    assert.ok(!quiet.node.querySelector('.sound') && quiet.node.querySelector('.video'), 'a video without music has no button for it');
+    quiet.close();
+    quiet.offer(async () => assert.fail(), true);
     delete context.drawImage;
 
     // The page itself.
@@ -458,10 +478,13 @@ async function links() {
         const dom = new JSDOM(readFileSync('src/Web/shared.html', 'utf8').replace(/<script.*<\/script>/g, ''), { url: 'https://example.test/jellyfin/AI/Wrapped/Shared?x=1' + hash, runScripts: 'outside-only' });
         const calls = [], shows = [];
         dom.window.fetch = async (url, options) => { calls.push([String(url), options.headers['X-Wrapped-Link']]); return reply(String(url)); };
-        dom.window.PersonalAIWrapped = { shared: async (data, fetched) => { shows.push(data); await fetched('0'); } };
+        const offers = [];
+        dom.window.PersonalAIWrapped = { shared: async (data, fetched) => { shows.push(data); await fetched('0'); return { offer: (bring, music) => offers.push([bring, music]) }; } };
+        dom.window.setTimeout = done => setTimeout(done, 0);
         dom.window.eval(readFileSync('src/Web/shared.js', 'utf8'));
-        await wait();
-        const result = { calls, shows, text: dom.window.document.querySelector('p')?.textContent, title: dom.window.document.title };
+        await wait(); await wait(); await wait();
+        for (const [bring] of offers) await bring();
+        const result = { calls, shows, offers, text: dom.window.document.querySelector('p')?.textContent, title: dom.window.document.title };
         dom.window.close();
         return result;
     };
@@ -469,6 +492,14 @@ async function links() {
     const good = await visit('#' + secret, () => ({ ok: true, json: async () => info, blob: async () => 'x' }));
     same(good.calls, ['Data', '0'].map(what => ['https://example.test/jellyfin/AI/Wrapped/Shared/' + what, secret]), 'the secret is never in an address');
     assert.ok(good.shows.length === 1 && good.text === undefined && good.title === 'Wrapped 2026 de Ana');
+    assert.equal(good.offers.length, 0, 'an older link has no video');
+    let looked = 0;
+    const later = await visit('#' + secret, url => ({ ok: true, blob: async () => 'x', json: async () => ({ ...info, Working: ++looked < 3, Film: looked >= 3, Music: true }) }));
+    same(later.calls.map(call => call[0].split('/').pop()), ['Data', '0', 'Data', 'Data', 'Film'], 'the video is waited for, and only asked for when wanted');
+    assert.ok(later.shows.length === 1 && later.offers.length === 1 && later.offers[0][1] === true && later.calls.every(call => call[1] === secret));
+    let tries = 0;
+    const cut = await visit('#' + secret, () => { if (++tries > 2) return { ok: false, status: 503 }; return { ok: true, blob: async () => 'x', json: async () => ({ ...info, Working: true }) }; });
+    assert.ok(cut.text === undefined && cut.offers.length === 0, 'without the video the screens stay');
     const ended = await visit('#' + secret, () => ({ ok: false, status: 404 }));
     assert.match(ended.text, /ha caducado o se ha anulado/);
     assert.match((await visit('#' + secret, () => ({ ok: false, status: 503 }))).text, /Ahora no se puede abrir/);

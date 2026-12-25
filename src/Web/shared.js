@@ -13,12 +13,23 @@
         if (!response.ok) throw Error(response.status === 404 ? gone : 'Ahora no se puede abrir. Vuelve a intentarlo más tarde.');
         return response;
     }
+    // The server makes the video after the link, so it may not be there yet. Without it, the screens are seen all the same.
+    async function film(data, shown) {
+        try {
+            while (data.Working ?? data.working) {
+                await new Promise(done => setTimeout(done, 5000));
+                data = await (await ask('Data')).json();
+            }
+            if (data.Film ?? data.film) shown.offer(async () => (await ask('Film')).blob(), data.Music ?? data.music);
+        } catch { }
+    }
     try {
         if (!secret) throw Error(gone);
         const data = await (await ask('Data')).json();
-        await window.PersonalAIWrapped.shared(data, async page => (await ask(page)).blob());
+        const shown = await window.PersonalAIWrapped.shared(data, async page => (await ask(page)).blob());
         document.title = `Wrapped ${data.Year ?? data.year} de ${data.Name ?? data.name}`;
         say.remove();
+        film(data, shown);
     } catch (error) {
         say.textContent = error instanceof TypeError ? 'No se pudo conectar con el servidor. Vuelve a intentarlo más tarde.' : error.message;
     }

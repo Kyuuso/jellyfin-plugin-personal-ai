@@ -334,9 +334,10 @@
             await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
                 url: inJellyfin, back: opener, link: who.startsWith('/Users/') ? null : {
                     ask: '¿Crear un enlace para compartir? Quien lo tenga podrá ver estas pantallas sin cuenta, con ' + (who ? 'su' : 'tu') +
-                        ' nombre, los títulos y las horas vistas. No incluye la clasificación. Caduca a los 30 días y puedes anularlo antes en tu perfil.',
-                    create: async pages => {
-                        const made = await wrapped('POST', who + '/' + year + '/Link', { Pages: pages });
+                        ' nombre, los títulos y las horas vistas, y descargarlas en un vídeo con su música. No incluye la clasificación. ' +
+                        'Caduca a los 30 días y puedes anularlo antes en tu perfil.',
+                    create: async (pages, tracks) => {
+                        const made = await wrapped('POST', who + '/' + year + '/Link', { Pages: pages, Tracks: tracks });
                         showLinks();
                         return { address: linkAddress(made), about: linkUntil(made) + (local ? ' Has abierto Jellyfin con una dirección de tu red, ' +
                             'así que solo funcionará en ella. Para compartirlo fuera, créalo desde la dirección pública.' : '') };
@@ -507,7 +508,7 @@
                 refocus();
             };
             line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped y crear su vídeo para tu cuenta. Si lo usan tres personas o más, tus horas de vídeo ' +
-                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado, se anulan tus enlaces y se quitan tus vídeos.');
+                'salen sin tu nombre en la clasificación de los demás. Cuando termine cada año, su vídeo aparecerá solo en tus aplicaciones. Al desmarcarlo se conserva lo apuntado, se anulan tus enlaces y se quitan tus vídeos.');
             if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
             const years = t(info,'Years');
             if (t(info,'Enabled')) yearButtons(yearly, years, '');

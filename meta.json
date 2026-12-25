@@ -8,5 +8,5 @@
   "category": "General",
   "status": "Active",
   "autoUpdate": true,
-  "assemblies": ["Jellyfin.Plugin.PersonalAI.dll"]
+  "assemblies": ["Jellyfin.Plugin.PersonalAI.dll", "Jint.dll", "Acornima.dll"]
 }

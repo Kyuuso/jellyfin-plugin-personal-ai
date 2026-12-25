@@ -163,7 +163,7 @@ async function run() {
         else if (path === 'GET Wrapped/Links') { if (links === null) return {ok:false,status:500}; body = links; }
         else if (/^POST Wrapped\/(Guests\/g1\/)?\d+\/Link$/.test(path)) {
             if (tooBig) return {ok:false,status:413};
-            assert.deepEqual(JSON.parse(opts.body), {Pages:[{Key:'intro'}]});
+            assert.deepEqual(JSON.parse(opts.body), {Pages:[{Key:'intro'}], Tracks:['t1']});
             body = {Id:'l1',Token:'a'.repeat(32),Name:'<img src=x>',Guest:path.includes('Guests'),Year:last,Expires:'2027-01-24T12:00:00Z'};
             links = [body];
         }
@@ -545,7 +545,8 @@ async function run() {
     await reopen();
     await click('Ver mi Wrapped de ' + last);
     assert.match(offered.ask, /sin cuenta.*tu nombre.*30 días/);
-    const made = await offered.create([{Key:'intro'}]);
+    assert.match(offered.ask, /vídeo con su música/);
+    const made = await offered.create([{Key:'intro'}], ['t1']);
     await tick();
     assert.equal(made.address, 'https://example.test/jellyfin/AI/Wrapped/Shared#' + 'a'.repeat(32), 'the secret goes where no log has it');
     assert.equal(made.about, 'Caduca el 24 de enero de 2027.');
@@ -632,7 +633,7 @@ async function run() {
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Guests/g1/' + last);
     assert.match(offered.ask, /con su nombre/);
     assert.equal(filmed, null, 'there is no account to show the video to');
-    await offered.create([{Key:'intro'}]); await tick();
+    await offered.create([{Key:'intro'}], ['t1']); await tick();
     assert.match(block.textContent, /\(sin cuenta\)\. Caduca/, 'the ones of somebody without an account say so');
     await choose('/Users/def');
     await click('Ver el Wrapped de ' + last);

@@ -58,9 +58,9 @@ for s in 'abcd':
     d = w/s
     for folder in ['plugin', 'media', 'keys', 'tls']:
         (d/folder).mkdir(parents=True)
-    name = 'Jellyfin.Plugin.PersonalAI.dll'
     if s != 'd':
-        shutil.copy('src/bin/Release/net10.0/'+name, d/'plugin'/name)
+        for name in json.loads(Path('meta.json').read_text(encoding='utf-8'))['assemblies']:
+            shutil.copy('src/bin/Release/net10.0/'+name, d/'plugin'/name)
         shutil.copy('meta.json', d/'plugin/meta.json')
     peers = [dict(Name=t.upper(), Url=f'https://{t}.pai.test/{t}/', Secret=shared[''.join(sorted(s+t))])
              for t in 'abc' if s != 'd' and t != s]

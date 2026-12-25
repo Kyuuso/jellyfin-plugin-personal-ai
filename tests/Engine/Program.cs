@@ -11,18 +11,16 @@ void Check(bool ok, string why)
 }
 void Shows(Network net, int film, string expected, string why) => Check(net.Row(film) == expected, $"{why}: {net.Row(film)}");
 
-await Restored();
-await Unsaved();
-await Forged();
-await Broken();
-await Hidden();
-await Long();
-await Deleted();
-await Watched();
-VersionChecks.Run(Check);
-ImportChecks.Run(Check);
-await EdgeChecks.Run(Check);
-await TitleChecks.Run(Check);
+// All of them, or only the ones named, to run several at the same time.
+(string Name, Func<Task> Run)[] parts =
+[
+    ("restored", Restored), ("unsaved", Unsaved), ("forged", Forged), ("broken", Broken), ("hidden", Hidden), ("long", Long), ("deleted", Deleted), ("watched", Watched),
+    ("versions", () => { VersionChecks.Run(Check); return Task.CompletedTask; }), ("imports", () => { ImportChecks.Run(Check); return Task.CompletedTask; }),
+    ("edges", () => EdgeChecks.Run(Check)), ("titles", () => TitleChecks.Run(Check)), ("years", () => YearChecks.Run(Check))
+];
+if (args.Except(parts.Select(p => p.Name)).Any()) throw new ArgumentException("Unknown part");
+foreach (var part in parts)
+    if (args.Length == 0 || args.Contains(part.Name)) await part.Run();
 Console.WriteLine($"{count} checks passed");
 
 // A returns to a state in which it does not know what it had already shared.
@@ -516,7 +514,8 @@ async Task Deleted()
     var links = new PlayLinks(Path.Combine(folder, "wrapped", "links"), clock);
     var videos = new PlayVideos(Path.Combine(folder, "wrapped", "videos"));
     var films = new PlayFilms(videos, new PlayChannels(videos, Double.Of<IUserManager>(), Double.Of<MediaBrowser.Controller.Channels.IChannelManager>(),
-        Double.Of<ILibraryManager>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PlayChannels>.Instance), Double.Of<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>(),
+        Double.Of<ILibraryManager>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PlayChannels>.Instance), plays, links,
+        Double.Of<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>(),
         Double.Of<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PlayFilms>.Instance);
     async Task Sweep(params Guid[] users) => await new DeletedUsers(Double.Of<IUserManager>(("GetUsersIds", _ => users)), a.Engine, keys, imports,
         requests, plays, new PlayTracker(plays, TimeProvider.System), links, videos, films, new Absences(Path.Combine(folder, "missing.json"), clock)).Sweep();
