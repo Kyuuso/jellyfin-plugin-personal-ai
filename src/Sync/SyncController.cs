@@ -19,7 +19,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
     {
         if (AccessStore.Owner(User) is not { } id || Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key"))
             return StatusCode(403);
-        if (!Engine.Store.Config.Enabled) return Ok(new { Enabled = false });
+        if (!Engine.Store.Config.Enabled) return Ok(new { Enabled = false, Administrator = User.IsInRole("Administrator") });
         if (Engine.Store.Unavailable(id)) return Ok(new { Enabled = false, RecoveryRequired = true });
         var config = Engine.Store.Config;
         // An account that can no longer take part still sees its connections, to be able to withdraw them.
@@ -32,7 +32,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
         return Engine.Store.Read(id, a => Ok(new
         {
             config.Enabled, config.Name, Peers = config.Peers!.Select(p => p.Name).ToArray(),
-            Services = Engine.Providers.Status(a), Jellyfin = Engine.Compat.Status(a),
+            Administrator = User.IsInRole("Administrator"), Services = Engine.Providers.Status(a), Jellyfin = Engine.Compat.Status(a),
             Folders = Engine.Catalog.Folders(user).Select(f => new { Id = f.Key, Name = f.Value }).ToArray(),
             Links = a.Links.Select(l => new { l.Id, l.Peer, l.Start, Rules = l.Policy }).ToArray(),
             Claims = a.Invites.Where(i => !i.Approved && i.Claimant != null && i.Expires > DateTimeOffset.UtcNow)

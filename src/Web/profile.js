@@ -112,8 +112,8 @@
           .personal-ai .sync-panel article{margin:.75em 0;padding:.6em;border-left:3px solid #00a4dc}
           .personal-ai .sync-panel details{padding:.35em 0;border-bottom:1px solid #8885}
           .personal-ai .sync-panel summary{font-size:1em}
-          .personal-ai .sync-panel select,.personal-ai .sync-panel input[type=password]{box-sizing:border-box;width:100%;max-width:100%}
-          .personal-ai .sync-panel input[type=password],.personal-ai .sync-panel input[type=number]{background:#222;color:white;border:1px solid #888;border-radius:.35em;padding:.6em}
+          .personal-ai .sync-panel select,.personal-ai .sync-panel input[type=password],.personal-ai .sync-panel input[type=text]{box-sizing:border-box;width:100%;max-width:100%}
+          .personal-ai .sync-panel input[type=password],.personal-ai .sync-panel input[type=text],.personal-ai .sync-panel input[type=number]{background:#222;color:white;border:1px solid #888;border-radius:.35em;padding:.6em}
           .personal-ai .sync-panel fieldset{margin:.55em 0;padding:.55em .75em;min-width:0;border:1px solid #8886;border-radius:.4em}
           .personal-ai .sync-masks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14em,100%),1fr));gap:.5em}
           .personal-ai .sync-panel a{color:#52c7fd}
@@ -230,6 +230,7 @@
                 'Comprueba la conexión, la cuenta vinculada en Seerr y el estado de la petición.');
             if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
+                : response.status === 404 ? 'Esa ficha no existe o tiene menos episodios. Comprueba el enlace y los números.'
                 : response.status === 422 ? 'Esa es otra cuenta. Entra con la que ya está conectada o desconéctala antes.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
             if (section === 'Wrapped' && response.status === 413) throw Error('El proxy del servidor no admite un envío tan grande. ' +
@@ -711,14 +712,105 @@
                 });
             }
         };
+        // Without this, whoever looks for their accounts here finds nothing and does not know why.
+        const missing = (root, names, administrator) => line(root, 'small', 'Sin configurar en este servidor: ' + names.join(', ') + '. ' + (administrator
+            ? 'Como administrador, crea la aplicación de cada servicio y añade sus claves como explica docs/LOCAL-SYNC.md. Después cada persona enlaza su propia cuenta desde aquí.'
+            : 'Cuando el administrador lo configure, podrás enlazar aquí tu propia cuenta.')).className = 'sync-missing';
+        const entryPages = { 2: ['anilist.co', 'https://anilist.co/anime/'], 4: ['myanimelist.net', 'https://myanimelist.net/anime/'] };
+        // The number of an entry, or its address in the same service.
+        function entryOf(provider, text) {
+            const [host, page] = entryPages[provider];
+            const value = text.trim();
+            const id = /^\d{1,9}$/.test(value) ? value : new RegExp('^(?:https?://)?(?:www\\.)?' + host.replace('.', '\\.') + '/anime/(\\d{1,9})(?:[/?#]|$)', 'i').exec(value)?.[1];
+            if (!Number(id)) throw Error('Pega el enlace de la ficha, como ' + page + '1, o su número.');
+            return Number(id);
+        }
+        function renderEntries(panel, provider, name, control, post) {
+            const root = fold(panel, 'Fichas de lo que has visto', 'sync-entries');
+            line(root, 'small', 'Cada temporada, película y especial va a su propia ficha de ' + name + '. Si alguna no es la correcta, indícala aquí. Lo que ya se envió a otra ficha no se borra de ella.');
+            const found = line(root, 'div', '');
+            const number = (parent, label) => {
+                const field = line(line(parent, 'label', label + ' '), 'input', '');
+                field.type = 'number'; field.min = '1'; field.max = '100000'; field.value = '1';
+                return () => {
+                    if (!Number.isInteger(Number(field.value)) || !field.checkValidity() || !field.value) throw Error('Revisa los números de episodio.');
+                    return Number(field.value);
+                };
+            };
+            const link = (parent, id, text) => {
+                const a = line(parent, 'a', text);
+                a.href = entryPages[provider][1] + Number(id); a.target = '_blank'; a.rel = 'noopener noreferrer';
+            };
+            async function load() {
+                const fresh = turn('Entries' + provider);
+                const titles = await post('Titles');
+                if (!fresh()) return;
+                found.replaceChildren();
+                if (!titles.length) line(found, 'p', 'Todavía no hay nada que enviar a ' + name + '.');
+                const others = titles.filter(x => !t(x, 'Anime'));
+                const draw = (parent, title) => {
+                    const series = t(title, 'Kind') === 'Episode', season = t(title, 'Season');
+                    const row = line(parent, 'article', t(title, 'Name') + (!series ? '' : season === 0 ? ' · Especiales' : ' · Temporada ' + season));
+                    const entries = t(title, 'Entries'), fixes = t(title, 'Fixes');
+                    for (const e of entries) {
+                        const text = line(row, 'small', '');
+                        link(text, t(e, 'Id'), 'Ficha ' + t(e, 'Id'));
+                        if (series) text.append(' · vista desde el episodio ' + t(e, 'From'));
+                    }
+                    if (t(title, 'Missing')) line(row, 'small', series ? t(title, 'Missing') + ' episodios vistos sin ficha' : 'Sin ficha');
+                    for (const f of fixes) line(row, 'small', 'Corregido por ti · ' + (series ? 'desde el episodio ' + t(f, 'From') + ' · ' : '')
+                        + (t(f, 'Entry') ? (t(f, 'Title') || 'Ficha ' + t(f, 'Entry')) + (series ? ', a partir de su episodio ' + t(f, 'Start') : '') : 'no se envía'));
+                    const item = { Item: t(title, 'Item') };
+                    const editor = fold(row, 'Corregir', 'sync-entry');
+                    // There can be many, and almost none is opened.
+                    editor.ontoggle = () => {
+                        if (!editor.open || editor.children.length > 1) return;
+                        const entry = line(line(editor, 'label', 'Enlace o número de la ficha en ' + name), 'input', '');
+                        entry.type = 'text'; entry.autocomplete = 'off'; entry.maxLength = 300;
+                        const from = series ? number(editor, 'Desde el episodio de esta temporada') : () => 1;
+                        const start = series ? number(editor, 'Que en la ficha es el episodio') : () => 1;
+                        control(editor, 'Guardar ficha', async () => {
+                            await post('Match', { ...item, Entry: entryOf(provider, entry.value), From: from(), Start: start() });
+                            await load();
+                        });
+                        control(editor, 'No enviar', async () => {
+                            await post('Match', { ...item, Entry: 0, From: from(), Start: 1 });
+                            await load();
+                        });
+                        if (fixes.length) control(editor, 'Quitar correcciones', async () => { await post('Unmatch', item); await load(); });
+                    };
+                };
+                for (const title of titles.filter(x => t(x, 'Anime'))) draw(found, title);
+                if (others.length) {
+                    const rest = fold(found, 'Sin ficha de anime · ' + others.length, 'sync-others');
+                    line(rest, 'small', 'Lo que no es anime no se envía. Si aquí hay alguno que sí lo es, indica su ficha.');
+                    for (const title of others) draw(rest, title);
+                }
+                if (titles.length === 200) line(found, 'small', 'Se muestran los 200 más recientes.');
+            }
+            control(root, 'Ver fichas', load);
+        }
         function renderServices(info, control, errors, folders) {
             const data = t(info, 'Services');
             if (!data) return;
             const list = t(data, 'Connections');
-            if (!list.length && !t(data, 'Trakt') && !t(data, 'AniList') && !t(data, 'Mal')) return;
             const root = line(syncPanel, 'section', '');
             line(root, 'strong', 'Servicios externos');
-            line(root, 'small', 'Solo tú decides qué sale. Las importaciones requieren revisión. Los envíos automáticos solo incluyen actividad nueva.');
+            const off = ['Trakt','AniList','MyAnimeList'].filter(name => !t(data, name === 'MyAnimeList' ? 'Mal' : name));
+            if (off.length < 3 || list.length)
+                line(root, 'small', 'Solo tú decides qué sale. Las importaciones requieren revisión. Los envíos automáticos solo incluyen actividad nueva.');
+            if (off.length) missing(root, off, t(info, 'Administrator'));
+            for (const p of list) for (const again of t(p, 'Again') || []) {
+                const provider = t(p, 'Provider'), name = provider === 2 ? 'AniList' : 'MyAnimeList';
+                const row = line(root, 'article', '¿Estás volviendo a ver «' + t(again, 'Title') + '»? En ' + name + ' ya consta como terminada. ');
+                row.className = 'sync-again';
+                const answer = yes => async () => {
+                    await servicePost('Again', { Provider: provider, Session: t(p, 'Session'), Entry: t(again, 'Entry'), Yes: yes });
+                    await refreshSync();
+                };
+                control(row, 'Sí, empezar otra vuelta', answer(true));
+                control(row, 'No, dejarla como está', answer(false));
+            }
             for (const [provider, name] of [[1,'Trakt'],[2,'AniList'],[4,'MyAnimeList']]) {
                 const p = list.find(x => t(x, 'Provider') === provider);
                 const enabled = t(data, provider === 4 ? 'Mal' : name);
@@ -730,7 +822,10 @@
                     line(panel, 'small', 'Confirmados ' + t(p,'Confirmed') + ' · Por comprobar ' + t(p,'Uncertain') + ' · Omitidos ' + t(p,'Skipped'));
                     if (t(p,'Error')) line(panel, 'p', t(p,'Error'));
                     if (t(p,'Ready')) {
-                        const mask = maskPicker(panel, 'Enviar a ' + name, t(p, 'Mask'), provider === 1 ? 15 : 4);
+                        const mask = maskPicker(panel, 'Enviar a ' + name, t(p, 'Mask'), provider === 1 ? 15 : 5);
+                        if (provider !== 1) line(panel, 'small', t(data, 'Lists')
+                            ? 'Correspondencias de anime actualizadas el ' + new Date(t(data, 'Lists')).toLocaleDateString() + '.'
+                            : 'Aún no se han descargado las correspondencias de anime. Hasta entonces solo se envía la primera temporada de lo que ya trae su ficha.');
                         const freq = choose(panel, 'Frecuencia', [[0,'Manual'],[1,'Cada minuto'],[15,'Cada 15 minutos'],
                             [60,'Cada hora'],[1440,'Cada día']], t(p, 'Minutes'));
                         const excluded = folderPicker(panel, folders, t(p, 'Exclude') || []);
@@ -750,6 +845,7 @@
                             errors.textContent = t(result,'Matched') + ' cambios para revisar · ' + t(result,'Skipped') + ' omitidos. Consulta Importaciones e historial.';
                             await refreshImports();
                         });
+                        if (provider !== 1) renderEntries(panel, provider, name, control, post);
                         const again = fold(panel, 'Volver a autorizar', 'sync-provider-again');
                         line(again, 'small', 'Úsalo si el acceso ha caducado, con la misma cuenta. Se conservan los ajustes y lo que falta por enviar.');
                         signIn(again, control, errors, provider, name, enabled, post, 'Volver a autorizar ');
@@ -836,8 +932,13 @@
                 line(syncPanel,'p','La sincronización está pausada. Pide al administrador que restaure los datos de sincronización de tu cuenta desde una copia de seguridad.');
                 return;
             }
-            syncPanel.hidden = !t(info, 'Enabled') || !node.open;
+            syncPanel.hidden = !node.open;
             if (syncPanel.hidden) return;
+            if (!t(info, 'Enabled')) {
+                line(syncPanel, 'strong', 'Servicios externos');
+                missing(syncPanel, ['Trakt','AniList','MyAnimeList'], t(info, 'Administrator'));
+                return;
+            }
             line(syncPanel, 'strong', 'Sincronización entre cuentas · ' + t(info, 'Name'));
             line(syncPanel, 'small', 'Solo para tus cuentas. Los servidores vinculados pueden reenviar tu progreso, incluso si no tienen el título. No compartas códigos ni uses claves de IA.');
             const errors = line(syncPanel, 'div', message);

@@ -30,6 +30,7 @@ async function run() {
     let prompt;
     const last = new Date().getFullYear() - 1;
     let another = false;
+    let syncOff, titles, noEntry = false, extra = [], keyed = {Mal:true,Trakt:true,AniList:'123'};
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
     let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false, theirs = [], tooLarge = '';
     let full = false, removed = false, hold, keys = [], listed = false;
@@ -88,6 +89,7 @@ async function run() {
         else if (path === 'GET Sync' && withdrawn) body = { Enabled: true, Name: 'A', Restricted: true, Jellyfin: { Links: [] },
             Links: withdrawn.length > 0 ? [] : [{Id:'link-1',Peer:'B'}],
             Services: { Connections: withdrawn.length > 1 ? [] : [{Provider:1,Session:'trakt-1'}] } };
+        else if (path === 'GET Sync' && syncOff) body = syncOff;
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
             Waiting: waiting ? [draft] : [],
             Reviewed: reviewed ? [draft] : [],
@@ -95,7 +97,7 @@ async function run() {
             Jellyfin:{Servers:['D'],Links:remote ? [{Server:'D',Session:'session-1',Name:'Other <img src=x>',Mode:'Future',
                 Rules:remoteRules,Sent:0,Received:0,Conflicts:0}] : []},
             Folders: [{Id:'folder',Name:'Movies <img src=x>'}],
-            Services:{Mal:true,Trakt:true,AniList:'123', Connections:[{Provider:1,Session:'trakt-1',Name:'Tester',Mask:0,Minutes:15,
+            Services:{...keyed, Connections:[...extra,{Provider:1,Session:'trakt-1',Name:'Tester',Mask:0,Minutes:15,
                 Ready:true,IncludeLinked:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}]},
             Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Offline: [], Pending: 0,
             Conflicts: linked && keepLocal ? [{ Item:'movie', Title:'Film', Version:'snapshot',
@@ -129,6 +131,14 @@ async function run() {
             if (another) return {ok:false,status:422};
             body = {Connected:true};
         } else if (path === 'POST Sync/Services/Connect') options = JSON.parse(opts.body);
+        else if (path === 'POST Sync/Services/Titles') { options = JSON.parse(opts.body); body = titles; }
+        else if (/^POST Sync\/Services\/(Match|Unmatch|Again)$/.test(path)) {
+            options = {...JSON.parse(opts.body), Operation:path.split('/')[2]};
+            if (noEntry) return {ok:false,status:404};
+            if (path.endsWith('Again')) extra[0].Again = [];
+            else titles[0].Fixes = path.endsWith('/Match') ? [{Entry:options.Entry,Title:'Other <img src=x>',From:options.From,Start:options.Start}] : [];
+            if (path.endsWith('/Match')) body = {Title:'Other'};
+        }
         else if (path === 'POST Sync/Services/Settings') options = JSON.parse(opts.body);
         else if (path === 'DELETE Imports/123') removed = true;
         else if (path === 'POST Letterboxd/Import') {
@@ -438,6 +448,75 @@ async function run() {
     await click('Desvincular');
     assert.ok(!linked);
     assert.equal(panel.querySelector('img'), null);
+    // The entries of AniList: the question about a second viewing, and what the user corrects.
+    extra = [{Provider:2,Session:'ani-1',Name:'Tester',Mask:5,Minutes:1,Ready:true,IncludeLinked:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0,
+        Again:[{Entry:101,Title:'Again <img src=x>'}]}];
+    titles = [{Item:'e1',Kind:'Episode',Season:2,Name:'Show <img src=x>',Anime:true,Entries:[{Id:101,From:1},{Id:102,From:13}],Missing:1,Fixes:[]},
+        {Item:'e2',Kind:'Episode',Season:0,Name:'Show',Anime:true,Entries:[{Id:190,From:1}],Missing:0,Fixes:[]},
+        {Item:'m1',Kind:'Movie',Season:null,Name:'Plain film',Anime:false,Entries:[],Missing:1,Fixes:[]}];
+    await click('Actualizar conexiones');
+    const services = () => [...panel.querySelectorAll('.sync-service')].find(s => s.querySelector('summary').textContent.startsWith('AniList'));
+    assert.match(services().textContent, /Aún no se han descargado las correspondencias/);
+    assert.deepEqual([...services().querySelector('fieldset').querySelectorAll('label')].map(l => l.textContent), ['Películas vistas','Episodios vistos']);
+    keyed.Lists = '2026-12-24T12:00:00Z';
+    await click('Actualizar conexiones');
+    assert.match(services().textContent, /Correspondencias de anime actualizadas el /);
+    assert.match(panel.querySelector('.sync-again').textContent, /¿Estás volviendo a ver «Again <img src=x>»\? En AniList/);
+    await click('Sí, empezar otra vuelta');
+    assert.deepEqual(options, {Provider:2,Session:'ani-1',Entry:101,Yes:true,Operation:'Again'});
+    assert.ok(!panel.querySelector('.sync-again'), 'an answered question goes away');
+    await click('Ver fichas');
+    assert.deepEqual(options, {Provider:2,Session:'ani-1'});
+    const entries = () => [...services().querySelectorAll('.sync-entries article')];
+    assert.equal(entries().length, 3);
+    assert.match(entries()[0].textContent, /^Show <img src=x> · Temporada 2.*Ficha 102 · vista desde el episodio 13.*1 episodios vistos sin ficha/);
+    assert.match(entries()[1].textContent, /Especiales/);
+    assert.equal(entries()[0].querySelector('a').href, 'https://anilist.co/anime/101');
+    assert.ok(entries()[2].closest('.sync-others') && !entries()[0].closest('.sync-others'), 'what is not anime is apart');
+    const correct = async (at, entry, ...numbers) => {
+        entries()[at].querySelector('details').open = true;
+        await tick();
+        const fields = entries()[at].querySelectorAll('input');
+        fields[0].value = entry;
+        numbers.forEach((n, i) => { fields[i + 1].value = n; });
+        return [...entries()[at].querySelectorAll('button')];
+    };
+    const press = async (buttons, text) => { options = null; buttons.find(b => b.textContent === text).click(); await tick(); };
+    for (const bad of ['', '0', 'abc', 'https://myanimelist.net/anime/700', 'https://anilist.co/manga/700', 'https://evil.test/https://anilist.co/anime/700']) {
+        await press(await correct(0, bad, 1, 1), 'Guardar ficha');
+        assert.ok(options === null && /Pega el enlace de la ficha/.test(panel.textContent), bad);
+    }
+    await press(await correct(0, '700', '1.5', 1), 'Guardar ficha');
+    assert.ok(options === null && /Revisa los números de episodio/.test(panel.textContent));
+    noEntry = true;
+    await press(await correct(0, '700', 1, 1), 'Guardar ficha');
+    assert.match(panel.textContent, /Esa ficha no existe o tiene menos episodios/);
+    noEntry = false;
+    // The list is asked for again after it, so the correction is read from what it leaves.
+    await press(await correct(0, 'https://anilist.co/anime/700/Some-Title/', 13, 2), 'Guardar ficha');
+    assert.deepEqual(titles[0].Fixes, [{Entry:700,Title:'Other <img src=x>',From:13,Start:2}]);
+    assert.match(entries()[0].textContent, /Corregido por ti · desde el episodio 13 · Other <img src=x>, a partir de su episodio 2/);
+    await press(await correct(0, '', 3, 1), 'No enviar');
+    assert.deepEqual(titles[0].Fixes[0].Entry, 0);
+    assert.match(entries()[0].textContent, /desde el episodio 3 · no se envía/);
+    await press(await correct(0, ''), 'Quitar correcciones');
+    assert.ok(titles[0].Fixes.length === 0 && !/Corregido por ti/.test(entries()[0].textContent));
+    assert.equal((await correct(2, '')).length, 2);
+    assert.equal(entries()[2].querySelectorAll('input').length, 1, 'a film has no episodes');
+    assert.equal(panel.querySelector('img'), null);
+    // A server where something is not configured says so.
+    extra = [];
+    keyed = {Mal:false,Trakt:true,AniList:null};
+    await click('Actualizar conexiones');
+    assert.match(panel.querySelector('.sync-missing').textContent, /Sin configurar en este servidor: AniList, MyAnimeList\. Cuando el administrador lo configure/);
+    syncOff = {Enabled:false,Administrator:true};
+    await click('Actualizar conexiones');
+    assert.ok(!panel.querySelector('.sync-panel').hidden && !find('Crear invitación'));
+    assert.match(panel.querySelector('.sync-missing').textContent, /Trakt, AniList, MyAnimeList\. Como administrador/);
+    syncOff = undefined;
+    keyed = {Mal:true,Trakt:true,AniList:'123'};
+    panel.open = false; await tick(); panel.open = true; await tick(); await tick();
+    assert.ok(!panel.querySelector('.sync-missing'));
     withdrawn = [];
     await click('Actualizar conexiones');
     assert.ok(!find('Crear invitación') && !find('Sincronizar ahora') && !find('Guardar Trakt'), 'an excluded account can only withdraw');
