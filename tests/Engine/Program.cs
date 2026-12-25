@@ -513,8 +513,9 @@ async Task Deleted()
     void List() => File.WriteAllText(plays.ImportFile, $"{{\"User\":\"{listed:N}\",\"Start\":\"2025-01-01T00:00:00Z\"}}\n");
     List();
     var clock = new Later();
+    var links = new PlayLinks(Path.Combine(folder, "wrapped", "links"), clock);
     async Task Sweep(params Guid[] users) => await new DeletedUsers(Double.Of<IUserManager>(("GetUsersIds", _ => users)), a.Engine, keys, imports,
-        requests, plays, new PlayTracker(plays, TimeProvider.System), new Absences(Path.Combine(folder, "missing.json"), clock)).Sweep();
+        requests, plays, new PlayTracker(plays, TimeProvider.System), links, new Absences(Path.Combine(folder, "missing.json"), clock)).Sweep();
     bool Whole() => Left(gone).Length == 4 && new[] { damaged, agent, requested }.All(u => Left(u).Length == 1) && plays.Owners().Contains(listed);
     clock.Days = -40;
     await Sweep();
@@ -536,11 +537,16 @@ async Task Deleted()
     clock.Days = 69;
     await Sweep(stays);
     Check(Whole(), "the time starts again when they go missing again");
+    foreach (var owner in new[] { gone, stays }) links.Create(owner, null, "Nombre", 2025, [(new PlayLinkPage("intro", ""), [1])]);
     clock.Days = 70;
     await Sweep(stays);
+    Check(links.Owners() is [var sharer] && sharer == stays, "the links of a deleted user go too");
     Check(new[] { gone, damaged, agent, requested }.All(u => Left(u).Length == 0) && plays.Owners().Length == 0 && Left(stays).Length == 3,
         "only what belonged to deleted users goes, a month later");
     Check(b.Account.Links.Count == 0, "and the other server knows that the link ended");
+    clock.Days = 100;
+    await Sweep(stays);
+    Check(Directory.GetDirectories(Path.Combine(folder, "wrapped", "links")).Length == 0, "the links that have ended leave the disk");
 }
 
 // The names of the other servers of A.

@@ -29,5 +29,15 @@ internal sealed class PlayLibrary(IDbContextFactory<JellyfinDbContext> database)
             e.SeriesId, e.ParentIndexNumber, e.IndexNumber, [.. List(e.Artists), .. List(e.AlbumArtists)], e.Album))];
     }
 
+    // The theme song of each title that has one, by the ID of the title.
+    internal Dictionary<Guid, Guid> Themes(IReadOnlySet<Guid> titles)
+    {
+        if (titles.Count == 0) return [];
+        using var db = database.CreateDbContext();
+        return db.Set<BaseItemEntity>().AsNoTracking().Where(e => e.ExtraType == BaseItemExtraType.ThemeSong && e.OwnerId != null)
+            .Select(e => new { e.Id, Owner = e.OwnerId!.Value }).ToArray()
+            .Where(e => titles.Contains(e.Owner)).OrderBy(e => e.Id).DistinctBy(e => e.Owner).ToDictionary(e => e.Owner, e => e.Id);
+    }
+
     private static string[] List(string? value) => value?.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
 }

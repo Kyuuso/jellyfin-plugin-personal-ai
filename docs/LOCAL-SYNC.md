@@ -1,6 +1,6 @@
 # Sincronización entre servidores y servicios externos
 
-Disponible desde la versión 2.0 y desactivada por defecto. Todos los servidores vinculados deben usar la misma versión del plugin. Antes de activarla, haz una copia de seguridad de los datos de Jellyfin en cada uno. Se ha probado con Jellyfin 12.4, cuentas ficticias y servicios simulados. Falta comprobarla con cuentas reales de los servicios externos y entre servidores conectados por Internet.
+Disponible desde la versión 2.0 y desactivada por defecto. Los servidores vinculados pueden combinar la 2.0 y la 2.1. Antes de activarla, haz una copia de seguridad de los datos de Jellyfin en cada uno. Se ha probado con Jellyfin 12.4, cuentas ficticias y servicios simulados. Falta comprobarla con cuentas reales de los servicios externos y entre servidores conectados por Internet.
 
 ## Configuración del servidor
 

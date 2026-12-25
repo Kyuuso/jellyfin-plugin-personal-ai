@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Data;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
@@ -13,6 +15,9 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.PersonalAI.Wrapped;
 
 public sealed record WrappedRequest([Required] bool? Enabled);
+public sealed record WrappedScreen([Required, RegularExpression("^[a-z]{1,20}$")] string? Key, [Required, StringLength(2000)] string? Alt,
+    [Required, MaxLength(2 * 1024 * 1024)] byte[]? Image);
+public sealed record WrappedLink([Required, MinLength(1), MaxLength(16)] WrappedScreen[]? Pages);
 
 [ApiController, Route("AI/Wrapped")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -21,13 +26,15 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
 {
     private PlayStore Store => services.GetRequiredService<PlayStore>();
     private PlayTracker Tracker => services.GetRequiredService<PlayTracker>();
+    private PlayLinks Links => services.GetRequiredService<PlayLinks>();
 
     // Only the web session of a user. An agent key never gets here, not even one of an administrator.
     private Guid? Caller => Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") ? null : AccessStore.Owner(User);
 
     [HttpGet("wrapped.js"), AllowAnonymous]
-    public IActionResult Script() => File(typeof(Plugin).Assembly.GetManifestResourceStream(
-        "Jellyfin.Plugin.PersonalAI.Web.wrapped.js")!, "text/javascript; charset=utf-8");
+    public IActionResult Script() => Web("wrapped.js", "text/javascript; charset=utf-8");
+
+    private FileStreamResult Web(string name, string type) => File(typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.PersonalAI.Web." + name)!, type);
 
     [Authorize, HttpGet]
     public IActionResult Status()
@@ -52,6 +59,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
             // What is playing now was seen while it was on.
             try { Tracker.Finish(id); }
             catch (AggregateException ex) { logger.LogWarning("Wrapped could not record a playback ({Kind})", ex.InnerException?.GetType().Name); }
+            Links.Remove(Own(id));
             Store.Enable(id, false, DateTime.UtcNow);
             return NoContent();
         }
@@ -65,9 +73,81 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     {
         if (Caller is not { } id) return StatusCode(403);
         Tracker.Drop(id);
-        if (!Store.Erase(id, DateTime.UtcNow)) logger.LogWarning("Wrapped could not take the erased rows out of the import file. They are not used, and go when Jellyfin starts");
+        try { Links.Remove(Own(id)); }
+        finally
+        {
+            if (!Store.Erase(id, DateTime.UtcNow)) logger.LogWarning("Wrapped could not take the erased rows out of the import file. They are not used, and go when Jellyfin starts");
+        }
         return NoContent();
     }
+
+    private static Predicate<PlayLink> Own(Guid user) => link => link.Owner == user && link.Guest == null;
+
+    // The screens arrive already drawn, because the browser is what counts the year, in its own time zone.
+    [Authorize, HttpPost("{year:int:range(2000,2200)}/Link"), RequestSizeLimit(16 * 1024 * 1024)]
+    public IActionResult Share(int year, [FromBody] WrappedLink request)
+    {
+        if (Caller is not { } id || users.GetUserById(id) is not { } user) return StatusCode(403);
+        if (!Store.Enabled(id) || PlayYears.With(Store, id, TimeZoneInfo.Local)?.Contains(year) != true) return NotFound();
+        return Share(id, null, user.Username, year, request);
+    }
+
+    [Authorize(Policy = Policies.RequiresElevation), HttpPost("Guests/{person:guid}/{year:int:range(2000,2200)}/Link"), RequestSizeLimit(16 * 1024 * 1024)]
+    public IActionResult Share(Guid person, int year, [FromBody] WrappedLink request)
+    {
+        if (Caller is not { } id) return StatusCode(403);
+        return Guest(person) is { } guest && guest.Years.Contains(year) ? Share(id, person, guest.Name, year, request) : NotFound();
+    }
+
+    private IActionResult Share(Guid owner, Guid? guest, string name, int year, WrappedLink request)
+    {
+        // Only pictures, since anybody can open them.
+        if (request.Pages!.Any(p => p?.Image is not [0xFF, 0xD8, 0xFF, ..])) return BadRequest();
+        return Ok(Shown(Links.Create(owner, guest, name, year, [.. request.Pages!.Select(p => (new PlayLinkPage(p.Key!, p.Alt!), p.Image!))])));
+    }
+
+    private static object Shown(PlayLink link) => new { Id = link.Id.ToString("N"), link.Token, link.Name, Guest = link.Guest != null, link.Year, link.Expires };
+
+    // An administrator sees all of them, to know what can be opened from outside and to withdraw it.
+    [Authorize, HttpGet("Links")]
+    public IActionResult Shared() => Caller is not { } id ? StatusCode(403) : Ok(Links.List().Where(l => l.Owner == id || User.IsInRole("Administrator"))
+        .OrderByDescending(l => l.Year).ThenBy(l => l.Name).Select(Shown).ToArray());
+
+    [Authorize, HttpDelete("Links/{link:guid}")]
+    public IActionResult Withdraw(Guid link) => Caller is not { } id ? StatusCode(403)
+        : Links.Remove(l => l.Id == link && (l.Owner == id || User.IsInRole("Administrator"))) ? NoContent() : NotFound();
+
+    // Without an account. The secret of the link goes after the "#", so the browser does not send it with this address and no log
+    // has it. The page asks for the rest with a header.
+    [AllowAnonymous, HttpGet("Shared")]
+    public IActionResult Open()
+    {
+        Response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; "
+            + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        Response.Headers["Referrer-Policy"] = "no-referrer";
+        Response.Headers["X-Robots-Tag"] = "noindex, nofollow";
+        return Web("shared.html", "text/html; charset=utf-8");
+    }
+
+    [AllowAnonymous, HttpGet("shared.js")]
+    public IActionResult Opener() => Web("shared.js", "text/javascript; charset=utf-8");
+
+    [AllowAnonymous, HttpGet("Shared/Data")]
+    public IActionResult Opened() => Asked is { } link ? Ok(new { link.Name, link.Year, link.Expires, link.Pages }) : NotFound();
+
+    [AllowAnonymous, HttpGet("Shared/{page:int}")]
+    public IActionResult Opened(int page)
+    {
+        if (Asked is not { } link || Links.Image(link, page) is not { } image) return NotFound();
+        Response.Headers.XContentTypeOptions = "nosniff";
+        return File(image, "image/jpeg");
+    }
+
+    // The link stops with what it shows: when the user turns the Wrapped off, when the account is disabled, or when the lines of
+    // somebody without an account leave the import file.
+    private PlayLink? Asked => Links.Find(Request.Headers["X-Wrapped-Link"].ToString()) is { } link
+        && users.GetUserById(link.Owner) is { } owner && !owner.HasPermission(PermissionKind.IsDisabled)
+        && (link.Guest is { } person ? Guest(person) != null : Store.Enabled(link.Owner)) ? link : null;
 
     // An administrator can look, and nothing else.
     [Authorize(Policy = Policies.RequiresElevation), HttpGet("Users")]
@@ -87,12 +167,13 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     public IActionResult Guest(Guid person, int year)
     {
         if (Caller is not { } id || users.GetUserById(id) is not { } viewer) return StatusCode(403);
-        var guests = services.GetRequiredService<PlayGuests>();
-        if (Array.Find(guests.List(TimeZoneInfo.Local), p => p.Id == person) is not { } known) return NotFound();
-        var all = guests.Read(person);
+        if (Guest(person) is not { } known) return NotFound();
+        var all = services.GetRequiredService<PlayGuests>().Read(person);
         var rows = PlayYears.Rows(all, year);
         return Answer(known.Name, year, rows, PlayYears.Finished(all, rows), viewer, null);
     }
+
+    private PlayGuest? Guest(Guid person) => Array.Find(services.GetRequiredService<PlayGuests>().List(TimeZoneInfo.Local), p => p.Id == person);
 
     private IActionResult Wrapped(User user, int year)
     {
@@ -108,9 +189,11 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
             .Where(i => i != Guid.Empty).ToArray();
         // Covers and music only of what this account can see now.
         var visible = new ImportCatalog(library, userData, database, viewer).Visible(ids, [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Audio]);
+        var themes = services.GetRequiredService<PlayLibrary>().Themes(visible.Keys.ToHashSet());
         return Ok(new
         {
-            Name = name, Year = year, Rows = rows, Finished = finished, Visible = visible.Keys.Select(i => i.ToString("N")).ToArray(), Ranking = ranking
+            Name = name, Year = year, Rows = rows, Finished = finished, Visible = visible.Keys.Select(i => i.ToString("N")).ToArray(), Ranking = ranking,
+            Themes = themes.ToDictionary(t => t.Key.ToString("N"), t => t.Value.ToString("N"))
         });
     }
 }

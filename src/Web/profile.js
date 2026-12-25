@@ -232,6 +232,8 @@
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
                 : response.status === 422 ? 'Esa es otra cuenta. Entra con la que ya está conectada o desconéctala antes.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
+            if (section === 'Wrapped' && response.status === 413) throw Error('El proxy del servidor no admite un envío tan grande. ' +
+                'El administrador puede subir su límite a 20 MB.');
             if (!response.ok && section === 'Wrapped') throw Error('No se pudo completar la operación del Wrapped. Vuelve a intentarlo.');
             if (section === 'Letterboxd' && response.status === 429)
                 throw Error('Hay demasiadas importaciones pendientes. Confirma o rechaza alguna antes de preparar más páginas.');
@@ -327,7 +329,46 @@
             const [data] = await Promise.all([wrapped('GET', who + '/' + year), wrappedScript()]);
             if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
             await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
-                url: path => new URL('../' + path, root).href, back: opener });
+                url: path => new URL('../' + path, root).href, back: opener, link: who.startsWith('/Users/') ? null : {
+                    ask: '¿Crear un enlace para compartir? Quien lo tenga podrá ver estas pantallas sin cuenta, con ' + (who ? 'su' : 'tu') +
+                        ' nombre, los títulos y las horas vistas. No incluye la clasificación. Caduca a los 30 días y puedes anularlo antes en tu perfil.',
+                    create: async pages => {
+                        const made = await wrapped('POST', who + '/' + year + '/Link', { Pages: pages });
+                        showLinks();
+                        return { address: linkAddress(made), about: linkUntil(made) + (local ? ' Has abierto Jellyfin con una dirección de tu red, ' +
+                            'así que solo funcionará en ella. Para compartirlo fuera, créalo desde la dirección pública.' : '') };
+                    }
+                } });
+        }
+        // The secret goes after the "#", so that no log has it.
+        const linkAddress = link => new URL('Wrapped/Shared', root).href + '#' + t(link,'Token');
+        const linkUntil = link => 'Caduca el ' + new Date(t(link,'Expires')).toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' }) + '.';
+        const local = /^(localhost|.*\.(local|lan|home|internal)|[^.:]+|127\..*|10\..*|192\.168\..*|172\.(1[6-9]|2\d|3[01])\..*|\[(::1|f[cd].*|fe80.*)\])$/i.test(root.hostname);
+        // Drawn again on its own, when one is created or withdrawn.
+        let linksArea;
+        async function showLinks() {
+            const fresh = turn('Links'), area = linksArea;
+            const links = await wrapped('GET', '/Links').catch(() => null);
+            if (!fresh()) return;
+            area.replaceChildren();
+            if (!links) return line(area, 'p', 'No se pudieron leer los enlaces compartidos. Vuelve a intentarlo más tarde.');
+            if (links.length) line(line(area, 'p', ''), 'strong', 'Enlaces compartidos');
+            for (const link of links) {
+                const row = line(area, 'div', '');
+                line(row, 'p', 'Wrapped de ' + t(link,'Year') + ' de ' + t(link,'Name') + (t(link,'Guest') ? ' (sin cuenta)' : '') + '. ' + linkUntil(link));
+                button(row, 'Copiar enlace', async () => {
+                    // Without HTTPS there is no clipboard.
+                    if (await navigator.clipboard?.writeText(linkAddress(link)).then(() => true, () => false)) yearlyStatus.textContent = 'Enlace copiado.';
+                    else window.prompt('Copia el enlace:', linkAddress(link));
+                }, yearlyStatus);
+                button(row, 'Anular enlace', async () => {
+                    if (!confirm('¿Anular este enlace? Quien lo tenga ya no podrá abrirlo.')) return;
+                    await wrapped('DELETE', '/Links/' + t(link,'Id'));
+                    await showLinks();
+                    yearlyStatus.textContent = 'Enlace anulado.';
+                    refocus();
+                }, yearlyStatus);
+            }
         }
         // A year appears when it has ended.
         function yearButtons(parent, years, user) {
@@ -366,12 +407,12 @@
                 refocus();
             };
             line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Si lo usan tres personas o más, tus horas de vídeo ' +
-                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado.');
+                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado y se anulan tus enlaces.');
             if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
             const years = t(info,'Years');
             if (t(info,'Enabled')) yearButtons(yearly, years, '');
             if (t(info,'Enabled') || years.length || t(info,'RecoveryRequired')) button(yearly, 'Borrar mis datos', async () => {
-                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borra el historial antiguo, y no se podrá recuperar. ' +
+                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borran el historial antiguo y tus enlaces, y no se podrán recuperar. ' +
                     'Se dejará de apuntar hasta que lo vuelvas a marcar.')) return;
                 // It may have stopped halfway, and then the box is no longer what the server has.
                 try { await wrapped('DELETE'); } catch (error) { await refreshWrapped().catch(() => {}); refocus(); throw error; }
@@ -379,7 +420,9 @@
                 yearlyStatus.textContent = 'Datos borrados.';
                 refocus();
             }, yearlyStatus);
-            // Nobody waits for this, not even the button that drew the block again.
+            // Nobody waits for these, not even the button that drew the block again.
+            linksArea = line(yearly, 'div', '');
+            if (t(info,'Enabled') || t(info,'Administrator')) showLinks();
             if (t(info,'Administrator')) showOthers(line(yearly, 'div', ''));
         }
         // Its own Wrapped does not depend on the lists of the others, which can take long, or fail when the import file cannot be read.

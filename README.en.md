@@ -18,12 +18,14 @@ Administrators can [configure Seerr and review API examples](docs/SEERR.md). Eac
 
 ## Wrapped
 
-A yearly summary of what each user watches and listens to, with screens that can be shared as images. It is off by default. Each user turns it on in their profile, under **Wrapped · Tu resumen del año**, and sees only their own. The server administrator can see the one of anyone who has it on.
+A yearly summary of what each user watches and listens to, with screens that can be shared as images or with a link. It is off by default. Each user turns it on in their profile, under **Wrapped · Tu resumen del año**, and sees only their own. The server administrator can see the one of anyone who has it on.
 
 - **What is stored:** one line for each film, episode or song played, with its title, genres, IDs, date, seconds really watched, length, whether it was finished, and the device name. No IP address. Pauses and jumps do not count. Less than 60 seconds, or 30 for a song, is not stored.
-- **Where:** in `DataPath/personal-ai/wrapped/<user id>/<year>.jsonl`, with the preferences in `settings.json`. Nothing leaves the server.
+- **Where:** in `DataPath/personal-ai/wrapped/<user id>/<year>.jsonl`, with the preferences in `settings.json`. Nothing leaves the server, except what each user shares.
 - **When it can be seen:** each year appears once it has ended.
 - **Ranking:** video hours of those who have it on, without names. It needs at least three people. In a small group, someone could still guess whose they are.
+- **Sharing with a link:** **Crear enlace**, inside the Wrapped, gives an address that opens without an account. It shows the same screens, without the ranking or the latest hour. Whoever has it sees the name, the titles and the hours watched. It ends after 30 days and can be withdrawn earlier in the profile. It also stops when the checkbox is cleared or the data is erased. Creating it again updates the screens and keeps the address. The administrator sees every link and can withdraw it. Only the pictures are stored, in `DataPath/personal-ai/wrapped/links`. To open it from outside, Jellyfin must be reachable from the Internet.
+- **Music:** **Poner música** uses the most played song of the year or, without one, the theme song (`theme.mp3`) of what was watched the most. With neither, there is no button. Links have no music.
 - **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox stops recording and hides the Wrapped, also from the administrator, until it is checked again. What was saved is kept. Deleting a Jellyfin account erases its data too. If the plugin was not running then, it does so once the account has been missing from Jellyfin for 30 days.
 
 To import an older history, the administrator can leave `DataPath/personal-ai/wrapped/import.jsonl`, with one JSON line for each playback:
@@ -34,7 +36,7 @@ To import an older history, the administrator can leave `DataPath/personal-ai/wr
 
 `User` is the Jellyfin account ID, not its name. `Id` prevents importing a row twice, and `Group` joins the pieces of one playback. `Type` is `Movie`, `Episode` or `Audio`. In an episode, `ProviderIds` are those of the series. A song also has `Artist` and `Album`. `Start` needs a time zone. When `Runtime` is `null`, `Seconds` cannot exceed four hours.
 
-**People without a Jellyfin account.** Use `Person` instead of `User`, with a different name for each one. The administrator sees them in their own profile and can send them the images. They need no account, nothing is opened to the Internet, and they are not in the ranking. Their data is only in that file: to remove someone, remove their lines. Tell them before using their history.
+**People without a Jellyfin account.** Use `Person` instead of `User`, with a different name for each one. The administrator sees them in their own profile and can send them the images or a link. They need no account, and they are not in the ranking. Their data is only in that file: to remove someone, remove their lines. Their link stops working then. Tell them before using their history.
 
 Each user imports their own rows when they turn the Wrapped on, only from before that moment. After leaving a newer file, restart Jellyfin to add what is missing. What someone erased does not come back. The log only has counts, without titles or names. Importing never changes watched states, ratings or favorites. The file holds everyone's history, so protect it and delete it when it is no longer needed.
 

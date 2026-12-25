@@ -134,6 +134,7 @@
         const artists = [...by(songs.filter(s => s.artist), s => plain(s.artist)).values()]
             .map(list => ({ name: list[0].artist, seconds: sum(list, s => s.seconds), times: sum(list, s => s.times) })).sort(often);
         const ranking = get(data, 'Ranking');
+        const themes = get(data, 'Themes') || {};
         return {
             name: get(data, 'Name') || '', year, first: all.length ? new Date(Math.min(...all.map(r => +r.start))) : null,
             seconds: sum(video, r => r.seconds), films, shows, songs, artists, music: sum(songs, s => s.seconds),
@@ -141,8 +142,8 @@
                 latest: night.reduce((a, r) => !a || minutes(r) > minutes(a) ? r : a, null) },
             genres: [...genres].map(([name, seconds]) => ({ name, seconds })).sort(most), labelled, unfinished,
             ranking: ranking ? { hours: get(ranking, 'Hours'), place: get(ranking, 'Place') } : null,
-            // Only what can be played now, the most listened first.
-            tracks: songs.filter(s => s.cover).map(s => s.cover)
+            // Only what can be played now: the songs, the most listened first, and then the theme songs of what was seen the most.
+            tracks: [...songs.map(s => s.cover), ...[...shows, ...films].map(title => themes[title.cover])].filter(Boolean)
         };
     }
     const minutes = row => row.start.getHours() * 60 + row.start.getMinutes();
@@ -315,7 +316,6 @@
 
         if (s.night.times >= 3) {
             const last = s.night.latest;
-            const at = last.start.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' });
             page('night', '#0b1238', '#a9bcff', `Búho nocturno: ${number(s.night.times)} reproducciones entre las 0:00 y las 6:00, ${lasted(s.night.seconds)}.`, (c, _, accent) => {
                 c.fillStyle = accent;
                 c.beginPath(); c.arc(790, 470, 190, 0, 7); c.fill();
@@ -323,6 +323,8 @@
                 c.beginPath(); c.arc(700, 410, 180, 0, 7); c.fill();
                 put(c, 'Búho nocturno', M, 760, { size: 122, least: 90, weight: 900 });
                 put(c, `Entre las 0:00 y las 6:00 le diste a reproducir ${number(s.night.times)} veces. En total, ${lasted(s.night.seconds)}.`, M, 930, { size: 60, lines: 5, weight: 500 });
+                if (!last) return;
+                const at = last.start.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' });
                 put(c, 'Lo más tarde que empezaste algo', M, 1390, { size: 46, weight: 500, color: SOFT });
                 const end = put(c, at, M, 1450, { size: 140, weight: 900, color: accent });
                 put(c, last.name, M, end, { size: 50, least: 42, weight: 700 });
@@ -456,8 +458,14 @@
         canvas.width = W;
         canvas.height = H;
         const c = canvas.getContext('2d');
-        c.fillStyle = page.background;
+        c.fillStyle = page.background || '#0c0a12';
         c.fillRect(0, 0, W, H);
+        // The ones of a link are already drawn.
+        if (!page.draw) {
+            const whole = images.get(page.covers[0]);
+            if (whole) c.drawImage(whole, 0, 0, W, H); else put(c, 'No se pudo cargar esta pantalla. Vuelve a ella para intentarlo de nuevo.', M, 780, { size: 60, lines: 4, weight: 500 });
+            return;
+        }
         put(c, 'Wrapped ' + s.year, M, 90, { size: 40, weight: 700, color: SOFT, width: 340 });
         put(c, s.name, W - M, 90, { size: 40, least: 38, weight: 700, color: SOFT, align: 'right', width: 520 });
         page.draw(c, images, page.accent);
@@ -485,25 +493,43 @@
       .ai-wrapped .say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
       .ai-wrapped .note{flex-basis:100%;text-align:center;min-height:1.4em}
       .ai-wrapped .note:empty{display:none}
+      .ai-wrapped .note input{display:block;width:100%;max-width:600px;margin:8px auto 0;padding:10px;box-sizing:border-box;font:inherit;color:#fff;background:#ffffff14;border:1px solid #ffffff40;border-radius:8px}
       @keyframes ai-wrapped{from{opacity:0;transform:scale(.985)}}
       @media (prefers-reduced-motion:reduce){.ai-wrapped canvas{animation:none}}`;
+
+    const base64 = blob => new Promise((done, fail) => {
+        const reader = new FileReader();
+        reader.onload = () => done(reader.result.slice(reader.result.indexOf(',') + 1));
+        reader.onerror = () => fail(Error('No se pudo crear la imagen.'));
+        reader.readAsDataURL(blob);
+    });
 
     // The one that is open now.
     let current;
 
     // "url" gives the address of something in this Jellyfin, and "token" the session, which is never put in an address.
     // "back" gets the focus when this closes. The profile says which button it was, because it is off while this loads.
-    async function open(data, { url, token, first = false, now, back = document.activeElement } = {}) {
+    // "link" is there when this one can be shared with a link: what to ask before, and how to create it.
+    async function open(data, { url, token, first = false, now, back = document.activeElement, link } = {}) {
         const s = stats(data, now);
-        const pages = screens(s, { first });
+        return show(s, screens(s, { first }), { url, token, first, back, link });
+    }
+
+    // What somebody without an account sees. "fetched" brings the picture of a screen.
+    const shared = (data, fetched) => show({ name: get(data, 'Name') || '', year: get(data, 'Year'), tracks: [] },
+        get(data, 'Pages').map((page, i) => ({ key: get(page, 'Key'), alt: get(page, 'Alt'), covers: [String(i)] })), { fetched });
+
+    async function show(s, pages, { url, token, first, back, link, fetched }) {
+        // There is nothing behind the page of a link, so it stays open and does not hold the focus.
+        const closes = !fetched;
         // One at a time: another one would stay behind this one, where the keys do not reach.
         current?.();
         current = close;
         const node = document.createElement('div');
         node.className = 'ai-wrapped';
         node.tabIndex = -1;
-        node.setAttribute('role', 'dialog');
-        node.setAttribute('aria-modal', 'true');
+        node.setAttribute('role', closes ? 'dialog' : 'main');
+        if (closes) node.setAttribute('aria-modal', 'true');
         node.setAttribute('aria-label', `Wrapped ${s.year} de ${s.name}`);
         const add = (parent, tag, css, text) => {
             const el = document.createElement(tag);
@@ -524,7 +550,7 @@
         const bars = add(header, 'div', 'bars');
         bars.setAttribute('aria-hidden', 'true');
         for (const _ of pages) add(bars, 'i');
-        press(header, 'close', '✕', 'Cerrar', close);
+        if (closes) press(header, 'close', '✕', 'Cerrar', close);
         const stage = add(node, 'div', 'stage');
         const say = add(stage, 'div', 'say');
         say.setAttribute('aria-live', 'polite');
@@ -536,17 +562,27 @@
         press(footer, 'share', 'Compartir', '', () => share([pages[index]]));
         // Some systems do not take more than ten at once. The first one says the least.
         press(footer, 'all', 'Compartir todas', '', () => share(pages.slice(-10)));
+        if (link) press(footer, 'link', 'Crear enlace', '', publish);
         const note = add(footer, 'div', 'note');
         note.setAttribute('role', 'status');
 
         const loaded = new Map();
+        const image = source => new Promise(done => {
+            const image = new Image();
+            image.onload = () => done(image);
+            image.onerror = () => done(null);
+            image.src = source;
+        });
+        async function bring(id) {
+            let source, found = null;
+            try { found = await image(source = URL.createObjectURL(await fetched(id))); } catch { }
+            if (source) URL.revokeObjectURL(source);
+            // It is the whole screen, so it is asked for again the next time.
+            if (!found) loaded.delete(id);
+            return found;
+        }
         const load = id => {
-            if (!loaded.has(id)) loaded.set(id, new Promise(done => {
-                const image = new Image();
-                image.onload = () => done(image);
-                image.onerror = () => done(null);
-                image.src = url(`Items/${id}/Images/Primary?maxHeight=960&quality=90`);
-            }));
+            if (!loaded.has(id)) loaded.set(id, fetched ? bring(id) : image(url(`Items/${id}/Images/Primary?maxHeight=960&quality=90`)));
             return loaded.get(id);
         };
         const pictures = async page => new Map(await Promise.all([...new Set(page.covers)].filter(Boolean).map(async id => [id, await load(id)])));
@@ -609,6 +645,35 @@
                 }
                 note.textContent = files.length > 1 ? 'Imágenes descargadas.' : 'Imagen descargada.';
             } finally { sharing = false; }
+        }
+
+        // The same screens, without what only interests who made them: the place among the others, and at what time something began.
+        async function publish() {
+            if (sharing || !confirm(link.ask)) return;
+            sharing = true;
+            note.textContent = 'Creando el enlace…';
+            try {
+                const made = [];
+                for (const page of screens({ ...s, ranking: null, night: { ...s.night, latest: null } }, { first })) {
+                    const picture = document.createElement('canvas');
+                    paint(picture, page, await pictures(page), s);
+                    const blob = await new Promise(done => picture.toBlob(done, 'image/jpeg', .8));
+                    if (!blob) throw Error('No se pudo crear la imagen.');
+                    made.push({ Key: page.key, Alt: page.alt.slice(0, 2000), Image: await base64(blob) });
+                }
+                if (closed) return;
+                const { address, about } = await link.create(made);
+                if (closed) return;
+                // A browser can refuse this so long after the tap, so the address is also there to be copied by hand.
+                const copied = await navigator.clipboard?.writeText(address).then(() => true, () => false);
+                note.textContent = (copied ? 'Enlace copiado. ' : 'Copia el enlace. ') + about;
+                const field = add(note, 'input');
+                field.readOnly = true;
+                field.value = address;
+                field.setAttribute('aria-label', 'Enlace para compartir');
+                field.onfocus = () => field.select();
+            } catch (error) { note.textContent = error.message; }
+            finally { sharing = false; }
         }
 
         // Only the file, without telling Jellyfin that something is playing. A browser that cannot play these files
@@ -676,26 +741,27 @@
         node.addEventListener('keydown', event => {
             event.stopPropagation();
             const move = { ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1 }[event.key];
-            if (event.key === 'Escape') close();
+            // In the address of a link, the arrows move through its text.
+            if (event.target.tagName === 'INPUT' && !['Escape', 'Tab'].includes(event.key)) return;
+            if (event.key === 'Tab' && !closes) return;
+            if (event.key === 'Escape') { if (closes) close(); }
             else if (move) go(index + move);
             else if (event.key === 'Home') go(0);
             else if (event.key === 'End') go(pages.length - 1);
             else if (event.key === 'Tab') {
-                const all = [...node.querySelectorAll('button')].filter(b => !b.hidden && !b.disabled);
+                const all = [...node.querySelectorAll('button,input')].filter(b => !b.hidden && !b.disabled);
                 const at = all.indexOf(document.activeElement);
                 if (event.shiftKey ? at > 0 : at >= 0 && at < all.length - 1) return;
                 all.at(event.shiftKey ? -1 : 0).focus();
             } else return;
             event.preventDefault();
         });
-        addEventListener('hashchange', close);
-        addEventListener('popstate', close);
-        addEventListener('pagehide', close);
+        if (closes) for (const event of ['hashchange', 'popstate', 'pagehide']) addEventListener(event, close);
         document.body.append(node);
         node.focus();
         await go(0);
         return { close, go, pages, node };
     }
 
-    window.PersonalAIWrapped = { open, stats, screens, places };
+    window.PersonalAIWrapped = { open, shared, stats, screens, places };
 })();

@@ -43,12 +43,14 @@ El administrador puede [activar Seerr y consultar ejemplos para agentes](docs/SE
 
 ## Wrapped
 
-Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se pueden compartir como imagen. Viene apagado. Cada uno lo activa en su perfil, en **Wrapped · Tu resumen del año**, y ve solo el suyo. El administrador del servidor puede ver el de quien lo tenga activado.
+Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se pueden compartir como imagen o con un enlace. Viene apagado. Cada uno lo activa en su perfil, en **Wrapped · Tu resumen del año**, y ve solo el suyo. El administrador del servidor puede ver el de quien lo tenga activado.
 
 - **Qué se guarda:** una línea por reproducción de película, episodio o canción, con el título, los géneros, sus identificadores, la fecha, los segundos vistos de verdad, la duración, si se terminó y el nombre del dispositivo. No se guarda la IP. Las pausas y los saltos no cuentan. Tampoco se guarda lo visto menos de 60 segundos ni una canción escuchada menos de 30.
-- **Dónde:** en `DataPath/personal-ai/wrapped/<id del usuario>/<año>.jsonl`, y las preferencias en `settings.json`. Nada sale del servidor.
+- **Dónde:** en `DataPath/personal-ai/wrapped/<id del usuario>/<año>.jsonl`, y las preferencias en `settings.json`. Nada sale del servidor, salvo lo que cada uno comparta.
 - **Cuándo se ve:** el de cada año aparece cuando termina. Los anteriores están en **Años anteriores**.
 - **Clasificación:** muestra las horas de vídeo de quienes lo tienen activado, sin nombres. Con menos de tres personas no sale. En un grupo pequeño, alguien podría adivinar de quién son.
+- **Compartir con un enlace:** **Crear enlace**, dentro del Wrapped, da una dirección que se abre sin cuenta. Muestra las mismas pantallas, sin la clasificación ni la hora más tardía. Quien la tenga verá el nombre, los títulos y las horas vistas. Caduca a los 30 días y se puede anular antes en el perfil. También deja de funcionar al desmarcar la casilla o borrar los datos. Al volver a crearlo se actualizan las pantallas y la dirección no cambia. El administrador ve todos los enlaces y puede anularlos. Solo se guardan las imágenes, en `DataPath/personal-ai/wrapped/links`. Para abrirlo desde fuera de casa, Jellyfin tiene que ser accesible desde Internet.
+- **Música:** **Poner música** usa la canción más escuchada del año o, si no hay, la sintonía (`theme.mp3`) de lo más visto. Sin ninguna de las dos, el botón no aparece. Los enlaces no llevan música.
 - **Cómo se borra:** **Borrar mis datos** elimina todos los años y las filas del usuario en el archivo de importación. No se puede deshacer, y deja de apuntar hasta que se vuelva a marcar la casilla. Desmarcarla deja de apuntar y oculta el Wrapped, también al administrador, hasta que se marque de nuevo. Lo guardado se conserva. Al eliminar una cuenta de Jellyfin también se borra lo suyo. Si el plugin estaba apagado, se borra cuando la cuenta lleva 30 días sin aparecer en Jellyfin.
 
 ### Importar un historial anterior
@@ -63,7 +65,7 @@ El administrador puede dejar un archivo en `DataPath/personal-ai/wrapped/import.
 - `Type` es `Movie`, `Episode` o `Audio`. En un episodio, `ProviderIds` son los de la serie. Una canción lleva además `Artist` y `Album`.
 - `Start` necesita zona horaria. `Runtime` puede ser `null`, y entonces `Seconds` no puede pasar de cuatro horas.
 
-**Personas sin cuenta en Jellyfin.** Sustituye `User` por `Person`, con un nombre distinto para cada una. El administrador las verá en su perfil, en **Ver el Wrapped de otra persona**, y podrá enviarles las imágenes con **Compartir** o **Compartir todas**. No hace falta crearles una cuenta ni abrir nada a Internet, y no entran en la clasificación. Sus datos solo están en ese archivo: para eliminarlos, quita sus líneas. Avísalas antes de usar su historial.
+**Personas sin cuenta en Jellyfin.** Sustituye `User` por `Person`, con un nombre distinto para cada una. El administrador las verá en su perfil, en **Ver el Wrapped de otra persona**, y podrá enviarles las imágenes con **Compartir** o **Compartir todas**, o una dirección con **Crear enlace**. No hace falta crearles una cuenta, y no entran en la clasificación. Sus datos solo están en ese archivo: para eliminarlos, quita sus líneas. Su enlace deja de funcionar entonces. Avísalas antes de usar su historial.
 
 Cada usuario importa lo suyo al activar el Wrapped, solo de antes de ese momento. Si dejas un archivo más nuevo, reinicia Jellyfin para añadir lo que falte. Lo que alguien haya borrado no vuelve. Al arrancar, también se quitan del archivo las filas borradas y las de cuentas que llevan 30 días sin aparecer en Jellyfin. El registro indica cuántas filas se han importado, enlazado con la biblioteca y descartado, sin títulos ni nombres. Importar no cambia lo visto, las notas ni los favoritos.
 
@@ -171,6 +173,7 @@ dotnet build tests/Engine/Engine.csproj -v q /clp:ErrorsOnly
 dotnet tests/Engine/bin/Debug/net10.0/Engine.dll
 node --check src/Web/profile.js
 node --check src/Web/wrapped.js
+node --check src/Web/shared.js
 ```
 
 La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Añade también una canción de tres minutos en `/media/Music/`. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.

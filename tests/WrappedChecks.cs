@@ -49,6 +49,7 @@ internal static class WrappedChecks
             Importing(check, Path.Combine(root, "d"));
             Years(check, Path.Combine(root, "e"));
             Blocked(check, Path.Combine(root, "f"));
+            Links(check, Path.Combine(root, "g"));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -277,6 +278,57 @@ internal static class WrappedChecks
 
     private static PlayRow Row(string id, DateTime start) =>
         new(id, id, null, "Movie", "Una", null, null, null, null, null, [], [], start, 100, null, false, null);
+
+    private static void Links(Action<bool, string> check, string folder)
+    {
+        var clock = new Clock();
+        PlayLinks Open() => new(folder, clock);
+        var links = Open();
+        var (user, other, guest) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        (PlayLinkPage, byte[])[] Screens(params byte[] marks) => [.. marks.Select(m => (new PlayLinkPage("intro", "Año " + m), new byte[] { 0xFF, 0xD8, 0xFF, m }))];
+        check(links.List().Length == 0 && links.Find("") == null && !Directory.Exists(folder), "links: nothing at first");
+        var first = links.Create(user, null, "Yo", 2025, Screens(1, 2));
+        check(first.Token.Length == 32 && first.Expires == clock.Now.UtcDateTime.AddDays(30) && links.Find(first.Token) == first, "links: the secret opens it");
+        check(links.Image(first, 1) is [.., 2] && links.Image(first, 2) == null && links.Image(first, -1) == null, "links: only its pictures");
+        check(links.Find(first.Token[..31]) == null && links.Find(first.Token + "0") == null && links.Find(first.Id.ToString("N")) == null, "links: and nothing else does");
+        clock.Now = clock.Now.AddDays(10);
+        var again = links.Create(user, null, "Yo", 2025, Screens(3));
+        check(again.Token == first.Token && again.Expires > first.Expires && links.List().Length == 1 && links.Image(links.Find(first.Token)!, 0) is [.., 3],
+            "links: made again, the address already sent shows the new one");
+        check(Directory.GetDirectories(folder).Length == 1, "links: and the pictures of before are gone");
+        var others = new[] { links.Create(user, null, "Yo", 2024, Screens(4)), links.Create(other, null, "Otra", 2025, Screens(5)), links.Create(user, guest, "Ana", 2025, Screens(6)) };
+        check(others.Append(again).Select(l => l.Token).Distinct().Count() == 4, "links: one for each person and year");
+        check(links.Create(other, guest, "Ana", 2025, Screens(7)).Token == others[2].Token && links.List().Length == 4, "links: another administrator does not make a second one");
+        links = Open();
+        check(links.List().Length == 4 && links.Image(links.Find(first.Token)!, 0) is [.., 3] && links.Find(first.Token)!.Pages is [{ Key: "intro", Alt: "Año 3" }], "links: they outlive a restart");
+        check(links.Remove(l => l.Owner == user && l.Guest == null) && links.Find(first.Token) == null && links.Find(others[1].Token) != null, "links: withdrawn, it no longer opens");
+        check(!links.Remove(l => l.Owner == user) && Open().Find(first.Token) == null, "links: nor after a restart");
+        check(links.Create(user, null, "Yo", 2025, Screens(8)).Token != first.Token, "links: and a new one has another address");
+        // A power cut left one without its file, and another one was damaged.
+        Directory.CreateDirectory(Path.Combine(folder, Guid.NewGuid().ToString("N")));
+        var broken = Path.Combine(folder, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(broken);
+        File.WriteAllText(Path.Combine(broken, "link.json"), "{");
+        links = Open();
+        check(links.List().Length == 3, "links: half of one is not a link");
+        links.Clean();
+        check(Directory.GetDirectories(folder).Length == 3, "links: and goes");
+        // One that cannot be withdrawn now is said, and the others are withdrawn all the same.
+        var held = links.List()[0];
+        using (new FileStream(Path.Combine(folder, held.Id.ToString("N"), "link.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var said = false;
+            try { links.Remove(_ => true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { said = true; }
+            if (OperatingSystem.IsWindows()) check(said && links.List() is [var left] && left == held, "links: a failure does not look like a success");
+        }
+        links.Remove(_ => true);
+        check(links.List().Length == 0 && Directory.GetDirectories(folder).Length == 0, "links: and it can be tried again");
+        var late = links.Create(user, null, "Yo", 2025, Screens(9));
+        clock.Now = clock.Now.AddDays(30);
+        check(links.Find(late.Token) == null && links.List().Length == 0, "links: it ends after thirty days");
+        links.Clean();
+        check(Directory.GetDirectories(folder).Length == 0 && links.Owners().Length == 0, "links: and leaves nothing");
+    }
 
     private static void Files(Action<bool, string> check, string folder)
     {
