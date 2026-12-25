@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.2.0.0",
+        "changelog": "Cada temporada, película y especial de anime va a su ficha en AniList y MyAnimeList, con aviso al volver a ver una serie y correcciones a mano. Trakt funciona con las aplicaciones nuevas, que ya no tienen clave secreta. El perfil está ordenado en secciones plegadas, y las peticiones a Seerr ya resueltas pasan a un historial donde cada uno puede ocultarlas. El administrador puede dar acceso a cada persona a su Wrapped desde su propio perfil.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.2.0.0/personal-ai_2.2.0.0.zip",
+        "checksum": "6e4e59fc8c484710990c3fca3a48e0b5",
+        "timestamp": "2026-12-25T19:37:23Z"
+      },
+      {
         "version": "2.1.1.0",
         "changelog": "El vídeo del Wrapped de cada año se crea solo para quien lo tenga activado, y el administrador puede crear los de los demás, también los de años anteriores. Los enlaces llevan ahora música y un vídeo para descargar, también para quien no tiene cuenta. Incluye lo nuevo de la 2.1: el Wrapped se abre al momento, se puede compartir con un enlace y ver como vídeo en Moonfin y otras aplicaciones que muestren los canales de Jellyfin.",
         "targetAbi": "12.4.0.0",
