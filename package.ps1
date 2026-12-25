@@ -47,7 +47,8 @@ try {
     # Jellyfin 12.4 requires MD5 for the catalog. Also publish a SHA-256 digest.
     $md5 = (Get-FileHash -LiteralPath $zip -Algorithm MD5).Hash.ToLowerInvariant()
     $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$sha  $filename" | Set-Content -LiteralPath "$zip.sha256" -Encoding utf8NoBOM
+    # With the line ending of Windows, sha256sum -c does not find the file.
+    "$sha  $filename`n" | Set-Content -LiteralPath "$zip.sha256" -Encoding utf8NoBOM -NoNewline
     $release = [ordered]@{
         version = $version
         changelog = $Changelog
