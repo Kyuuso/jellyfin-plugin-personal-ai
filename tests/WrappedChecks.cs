@@ -308,6 +308,10 @@ internal static class WrappedChecks
         var second = Make(user, 2025, 2);
         check(videos.List(user) is [var two] && two == second && !File.Exists(videos.Film(user, first)) && !File.Exists(videos.Cover(user, first)), "videos: one for each year");
         var older = Make(user, 2024, 3);
+        var lost = Make(user, 2023, 5);
+        File.Delete(videos.Film(user, lost));
+        check(videos.Present(user).Select(v => v.Year).Order().SequenceEqual([2024, 2025]), "videos: one whose file somebody took away does not hide the others");
+        videos.Remove(user, 2023);
         var hers = Make(other, 2025, 4);
         videos = new(folder);
         check(videos.List(user).Length == 2 && videos.List(other) is [var she] && she == hers && videos.Owners().Length == 2, "videos: they outlive a restart, each one with its owner");

@@ -33,6 +33,9 @@ internal sealed class PlayVideos(string folder)
         }
     }
 
+    // Without the ones whose file somebody took away since the list was read.
+    internal PlayVideo[] Present(Guid owner) => [.. List(owner).Where(v => File.Exists(Film(owner, v)))];
+
     // Where one is made, until it is closed.
     internal string Open(Guid owner, string secret)
     {

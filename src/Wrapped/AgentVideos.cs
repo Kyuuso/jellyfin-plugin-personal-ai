@@ -19,7 +19,7 @@ public sealed partial class PersonalAIController
     [AllowAnonymous, HttpGet("WrappedVideos/{year:int:range(2000,2200)}")]
     public IActionResult DownloadWrapped(int year) => WrappedAction((owner, _, videos, list) =>
     {
-        if (Array.Find(list, v => v.Year == year) is not { } video || !System.IO.File.Exists(videos.Film(owner, video))) return NotFound();
+        if (Array.Find(list, v => v.Year == year) is not { } video) return NotFound();
         Response.Headers.XContentTypeOptions = "nosniff";
         return PhysicalFile(videos.Film(owner, video), "video/mp4", $"wrapped-{year}.mp4", enableRangeProcessing: true);
     });
@@ -34,7 +34,7 @@ public sealed partial class PersonalAIController
         try
         {
             var enabled = HttpContext.RequestServices.GetRequiredService<PlayStore>().Settings(grant.Owner)?.Enabled == true;
-            return answer(grant.Owner, enabled, videos, enabled ? videos.List(grant.Owner) : []);
+            return answer(grant.Owner, enabled, videos, enabled ? videos.Present(grant.Owner) : []);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return StatusCode(503); }
     }
