@@ -14,7 +14,8 @@ internal sealed record PlayRow(string Id, string Group, string? Item, string Typ
 }
 
 // "Imported" is the version of the import file that was already read.
-internal sealed record PlaySettings(bool Enabled = false, DateTime? ActivatedAt = null, DateTime? ErasedAt = null, long? Imported = null);
+// "Filmed" is the last year whose video is no longer made without asking, because it was already made or withdrawn.
+internal sealed record PlaySettings(bool Enabled = false, DateTime? ActivatedAt = null, DateTime? ErasedAt = null, long? Imported = null, int? Filmed = null);
 
 // DataPath/personal-ai/wrapped/<user>/<UTC year>.jsonl, one line for each row.
 internal sealed class PlayStore(string folder)
@@ -83,8 +84,16 @@ internal sealed class PlayStore(string folder)
         lock (account)
         {
             var old = Load(owner, account) ?? throw new InvalidOperationException("Damaged");
-            if (old.Enabled != enabled) Save(owner, account, old with { Enabled = enabled, ActivatedAt = old.ActivatedAt ?? now });
+            // Turning it off also takes the videos away, and with it on again there is a new one.
+            if (old.Enabled != enabled) Save(owner, account, old with { Enabled = enabled, ActivatedAt = old.ActivatedAt ?? now, Filmed = null });
         }
+    }
+
+    internal void Filmed(Guid owner, int year)
+    {
+        var account = Get(owner);
+        lock (account)
+            if (Load(owner, account) is { Enabled: true } old && !(old.Filmed >= year)) Save(owner, account, old with { Filmed = year });
     }
 
     // Returns false for what the user no longer wants, for example because it was erased while it was playing.

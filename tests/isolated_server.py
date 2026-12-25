@@ -483,7 +483,8 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=admin, expect=(404,))
     agent = api("/AI/Keys", "POST", {"Name": "Agent", "Permissions": {"History": True}}, admin)
     for path in ("/AI/Wrapped", f"/AI/Wrapped/{year}", "/AI/Wrapped/Users", f"/AI/Wrapped/Users/{uid}/{year}",
-                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}", "/AI/Wrapped/Links", "/AI/Wrapped/Videos"):
+                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}", "/AI/Wrapped/Links", "/AI/Wrapped/Videos",
+                 "/AI/Wrapped/Users/Videos"):
         api(path, key=agent["Key"], expect=(401, 403))
         api(path, token=admin, key=agent["Key"], expect=(403,))
     api("/AI/Keys/" + agent["Id"], "DELETE", token=admin)
@@ -514,7 +515,7 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     assert b"X-Wrapped-Link" in api("/AI/Wrapped/shared.js")
     seen = api("/AI/Wrapped/Shared/Data", link=first)
     assert (seen["Name"], seen["Year"], [p["Alt"] for p in seen["Pages"]]) == ("Demo", year, ["Uno", "Dos"])
-    assert set(seen) == {"Name", "Year", "Expires", "Pages"}, "nothing else goes out"
+    assert set(seen) == {"Name", "Year", "Expires", "Pages", "Film", "Music", "Working"}, "nothing else goes out"
     assert api("/AI/Wrapped/Shared/1", link=first) == picture
     for page, secret in (("Data", None), ("Data", "0" * 32), ("Data", first[:-1]), ("Data", link["Id"]), ("2", first), ("0", None), ("Data?link=" + first, None)):
         api("/AI/Wrapped/Shared/" + page, link=secret, expect=(404,))
@@ -535,11 +536,28 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     one = ("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////"
            "wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
     frames, film = {"Pages": [{**screen, "Image": one}], "Tracks": [str(uuid.uuid4())]}, f"/AI/Wrapped/{year}/Video"
+    # Also for whoever has the link, without an account. Here nothing has music, and pictures that cannot be read leave no video.
+    api(create, "POST", {**frames, "Tracks": ["x"]}, token, expect=(400,))
+    raw = base64.b64decode(one)
+    size = raw.index(b"\xff\xc2") + 5
+    tall = {"Pages": [{**screen, "Image": base64.b64encode(raw[:size] + bytes((1920 >> 8, 1920 & 255, 1080 >> 8, 1080 & 255)) + raw[size + 4:]).decode()}]}
+    for sent, ready in ((screens, False), (frames, True), (tall, True)):
+        off = api(create, "POST", sent, token)["Token"]
+        for _ in range(120):
+            seen = api("/AI/Wrapped/Shared/Data", link=off)
+            if not seen["Working"]:
+                break
+            time.sleep(0.25)
+        assert (seen["Film"], seen["Music"], seen["Working"]) == (ready, False, False)
+        movie = api("/AI/Wrapped/Shared/Film", link=off, expect=(200 if ready else 404,))
+        assert not ready or movie[4:8] == b"ftyp" and len(movie) > 1000
+    api("/AI/Wrapped/Shared/Film", expect=(404,))
+    api("/AI/Wrapped/Shared/Film", token=token, expect=(404,))
     channel = lambda who: [v for v in api("/UserViews", token=who)["Items"] if v["Type"] == "Channel"]
     state = lambda: [(v["Year"], v["State"]) for v in api("/AI/Wrapped/Videos", token=token)["Videos"]]
 
-    def made():
-        api(film, "POST", frames, token, expect=(202,))
+    def made(path=film, who=token):
+        api(path, "POST", frames, who, expect=(202,))
         for _ in range(120):
             if state() != [(year, "Working")]:
                 break
@@ -578,7 +596,38 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
             break
         time.sleep(0.25)
     assert state() == [(year, "Failed")] and channel(token) == []
-    made()
+
+    # An administrator can make the one of somebody who has it on. It goes to the account of that person.
+    others = f"/AI/Wrapped/Users/{uid}/{year}/Video"
+    everyone = lambda: [(v["Id"], v["Name"], [(m["Year"], m["State"]) for m in v["Videos"]]) for v in api("/AI/Wrapped/Users/Videos", token=admin)]
+    assert everyone() == [(uid, "Demo", [(year, "Failed")])]
+    api("/AI/Wrapped/Users/Videos", token=token, expect=(403,))
+    api(others, "POST", frames, expect=(401, 403))
+    api(others, "POST", frames, token=token, expect=(403,))
+    api(others, "POST", {"Pages": [{**screen, "Image": base64.b64encode(b"<svg onload=x>").decode()}]}, token=admin, expect=(400,))
+    api(f"/AI/Wrapped/Users/{uid}/{year - 1}/Video", "POST", frames, token=admin, expect=(404,))
+    for stranger in (admin_id, uuid.uuid4().hex):
+        api(f"/AI/Wrapped/Users/{stranger}/{year}/Video", "POST", frames, token=admin, expect=(404,))
+    made(others, admin)
+    assert everyone() == [(uid, "Demo", [(year, "Ready")])]
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=admin, expect=(404,))
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=token)
+    assert state() == [] and channel(token) == [], "and that person can take it away"
+    made(others, admin)
+
+    # The task that makes the videos of the last finished year. This account has none.
+    task = next(t for t in api("/ScheduledTasks", token=admin) if t["Key"] == "PersonalAIWrappedVideos")
+    assert task["Category"] == "Personal AI" and [t["Type"] for t in task["Triggers"]] == ["DailyTrigger"]
+    api("/ScheduledTasks/Running/" + task["Id"], "POST", token=admin)
+    for _ in range(120):
+        task = api("/ScheduledTasks/" + task["Id"], token=admin)
+        if task["State"] == "Idle" and task.get("LastExecutionResult"):
+            break
+        time.sleep(0.25)
+    assert task["LastExecutionResult"]["Status"] == "Completed" and state() == [(year, "Ready")]
+
+    past = next(t for t in api("/ScheduledTasks", token=admin) if t["Key"] == "PersonalAIWrappedPastVideos")
+    assert past["Category"] == "Personal AI" and past["Triggers"] == [], "the one of every year only runs when asked"
 
     # A title that the user can no longer see keeps its row, without its cover.
     policy.update(EnableAllFolders=False, EnabledFolders=[])
@@ -586,10 +635,12 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     hidden = api(f"/AI/Wrapped/{year}", token=token)
     assert len(hidden["Rows"]) == 2 and hidden["Visible"] == []
     api("/AI/Wrapped", "POST", {"Enabled": False}, token)
-    assert api("/AI/Wrapped", token=token)["Years"] and api("/AI/Wrapped/Users", token=admin) == []
+    assert api("/AI/Wrapped", token=token)["Years"] and api("/AI/Wrapped/Users", token=admin) == [] and everyone() == []
+    api(others, "POST", frames, token=admin, expect=(404,))
     api("/AI/Wrapped", "POST", {"Enabled": True}, token)
     api("/AI/Wrapped/Shared/Data", link=off, expect=(404,))
     assert state() == [] and channel(token) == [], "off takes the videos away"
+    assert everyone() == [(uid, "Demo", [])]
     made()
     erased = api(create, "POST", screens, token)["Token"]
     api("/AI/Wrapped/Shared/Data", link=erased)

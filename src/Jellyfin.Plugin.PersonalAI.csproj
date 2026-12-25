@@ -3,13 +3,24 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>2.1.0.0</Version>
+    <Version>2.1.1.0</Version>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Jellyfin.Controller" Version="12.4.0" ExcludeAssets="runtime" />
     <PackageReference Include="Jellyfin.Model" Version="12.4.0" ExcludeAssets="runtime" />
+    <!-- Jellyfin brings these two. -->
+    <PackageReference Include="SkiaSharp" Version="3.119.4" ExcludeAssets="runtime;native" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.4" ExcludeAssets="runtime;native" />
+    <PackageReference Include="Jint" Version="4.18.2" />
     <EmbeddedResource Include="Web/*" />
+    <EmbeddedResource Include="Fonts/*.ttf" />
   </ItemGroup>
+  <!-- The rest is in Jellyfin. These two go next to the plugin. -->
+  <Target Name="Interpreter" AfterTargets="Build" DependsOnTargets="ResolvePackageAssets">
+    <ItemGroup><Interpreter Include="@(RuntimeCopyLocalItems)" Condition="'%(Filename)' == 'Jint' Or '%(Filename)' == 'Acornima'" /></ItemGroup>
+    <Error Condition="'@(Interpreter->Count())' != '2'" Text="Jint and Acornima were not found" />
+    <Copy SourceFiles="@(Interpreter)" DestinationFolder="$(OutputPath)" />
+  </Target>
 </Project>

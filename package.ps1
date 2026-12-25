@@ -45,7 +45,8 @@ try {
     }
     New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
     $zip = Join-Path 'dist' $filename
-    Compress-Archive -LiteralPath $dll.FullName -DestinationPath $zip -Force
+    $files = @($metadata.assemblies | ForEach-Object { (Get-Item -LiteralPath "src/bin/Release/net10.0/$_").FullName }) + (Get-Item -LiteralPath 'THIRD-PARTY-LICENSES.txt').FullName
+    Compress-Archive -LiteralPath $files -DestinationPath $zip -Force
     # Jellyfin 12.4 requires MD5 for the catalog. Also publish a SHA-256 digest.
     $md5 = (Get-FileHash -LiteralPath $zip -Algorithm MD5).Hash.ToLowerInvariant()
     $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()

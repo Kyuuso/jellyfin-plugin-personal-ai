@@ -10,6 +10,11 @@
     <PackageReference Include="Jellyfin.Controller" Version="12.4.0" />
     <PackageReference Include="Jellyfin.Model" Version="12.4.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Jint" Version="4.18.2" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.4" />
+    <EmbeddedResource Include="../../src/Web/wrapped.js" LogicalName="Jellyfin.Plugin.PersonalAI.Web.wrapped.js" />
+    <EmbeddedResource Include="../../src/Fonts/*.ttf" LogicalName="Jellyfin.Plugin.PersonalAI.Fonts.%(Filename)%(Extension)" />
     <Compile Include="../../src/**/*.cs" Exclude="../../src/obj/**;../../src/bin/**" />
   </ItemGroup>
 </Project>
