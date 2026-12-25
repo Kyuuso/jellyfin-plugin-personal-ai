@@ -7,8 +7,6 @@ namespace Jellyfin.Plugin.PersonalAI.Sync;
 internal sealed class AnimeLists : IDisposable
 {
     private const string Address = "https://github.com/anibridge/anibridge-mappings/releases/download/v3/mappings.min.json";
-    // It is published once a day.
-    private static readonly TimeSpan Fresh = TimeSpan.FromHours(20);
     private readonly string _path;
     private readonly HttpClient _client;
     private readonly SemaphoreSlim _one = new(1, 1);
@@ -17,6 +15,8 @@ internal sealed class AnimeLists : IDisposable
     private bool _read;
     // Below this, what was downloaded is not the table.
     internal int Least { get; init; } = 1000;
+    // It is published once a day.
+    internal TimeSpan Fresh { get; init; } = TimeSpan.FromHours(20);
 
     public AnimeLists(string path) : this(path, new HttpClientHandler { UseCookies = false }) { }
 

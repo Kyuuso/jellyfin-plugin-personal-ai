@@ -14,6 +14,7 @@ void Check(bool ok, string why)
 if (args is ["anime"])
 {
     AnimeChecks.Run(Check);
+    await EntryChecks.Run(Check);
     await ProviderChecks.Run(Check);
     Console.WriteLine($"{count} checks passed");
     return;
@@ -239,6 +240,7 @@ try
     await CompatChecks.SignIn(Check);
     LoadChecks.Run(Check);
     AnimeChecks.Run(Check);
+    await EntryChecks.Run(Check);
     await ProviderChecks.Run(Check);
     await SeerrChecks.Run(Check);
     WrappedChecks.Run(Check);
