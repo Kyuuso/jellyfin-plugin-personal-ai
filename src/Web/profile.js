@@ -232,6 +232,9 @@
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
                 : response.status === 422 ? 'Esa es otra cuenta. Entra con la que ya está conectada o desconéctala antes.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
+            if (section === 'Wrapped' && response.status === 413) throw Error('El proxy del servidor no admite un envío tan grande. ' +
+                'El administrador puede subir su límite a 20 MB.');
+            if (section === 'Wrapped' && response.status === 409 && suffix.endsWith('/Video')) throw Error('Ya se está preparando un vídeo. Espera a que termine.');
             if (!response.ok && section === 'Wrapped') throw Error('No se pudo completar la operación del Wrapped. Vuelve a intentarlo.');
             if (section === 'Letterboxd' && response.status === 429)
                 throw Error('Hay demasiadas importaciones pendientes. Confirma o rechaza alguna antes de preparar más páginas.');
@@ -327,7 +330,88 @@
             const [data] = await Promise.all([wrapped('GET', who + '/' + year), wrappedScript()]);
             if (!node.isConnected || normalized(client.getCurrentUserId()) !== id) return;
             await window.PersonalAIWrapped.open(data, { first: year === Math.min(...years), token: () => client.accessToken(),
-                url: path => new URL('../' + path, root).href, back: opener });
+                url: path => new URL('../' + path, root).href, back: opener, link: who.startsWith('/Users/') ? null : {
+                    ask: '¿Crear un enlace para compartir? Quien lo tenga podrá ver estas pantallas sin cuenta, con ' + (who ? 'su' : 'tu') +
+                        ' nombre, los títulos y las horas vistas. No incluye la clasificación. Caduca a los 30 días y puedes anularlo antes en tu perfil.',
+                    create: async pages => {
+                        const made = await wrapped('POST', who + '/' + year + '/Link', { Pages: pages });
+                        showLinks();
+                        return { address: linkAddress(made), about: linkUntil(made) + (local ? ' Has abierto Jellyfin con una dirección de tu red, ' +
+                            'así que solo funcionará en ella. Para compartirlo fuera, créalo desde la dirección pública.' : '') };
+                    }
+                }, video: who ? null : {
+                    ask: '¿Crear un vídeo con estas pantallas? Aparecerá en Moonfin y en las demás aplicaciones que muestren los canales de Jellyfin, como una biblioteca más de tu cuenta. ' +
+                        'Los otros usuarios no la verán.',
+                    create: async (pages, tracks) => {
+                        await wrapped('POST', '/' + year + '/Video', { Pages: pages, Tracks: tracks });
+                        showVideos();
+                        return 'El servidor está montando el vídeo. Puede tardar unos minutos, y puedes cerrar esto. En tu perfil verás cuándo está listo.';
+                    }
+                } });
+        }
+        // The secret goes after the "#", so that no log has it.
+        const linkAddress = link => new URL('Wrapped/Shared', root).href + '#' + t(link,'Token');
+        const linkUntil = link => 'Caduca el ' + new Date(t(link,'Expires')).toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' }) + '.';
+        const local = /^(localhost|.*\.(local|lan|home|internal)|[^.:]+|127\..*|10\..*|192\.168\..*|172\.(1[6-9]|2\d|3[01])\..*|\[(::1|f[cd].*|fe80.*)\])$/i.test(root.hostname);
+        // Drawn again on its own, when one is created or withdrawn.
+        let linksArea;
+        async function showLinks() {
+            const fresh = turn('Links'), area = linksArea;
+            const links = await wrapped('GET', '/Links').catch(() => null);
+            if (!fresh()) return;
+            area.replaceChildren();
+            if (!links) return line(area, 'p', 'No se pudieron leer los enlaces compartidos. Vuelve a intentarlo más tarde.');
+            if (links.length) line(line(area, 'p', ''), 'strong', 'Enlaces compartidos');
+            for (const link of links) {
+                const row = line(area, 'div', '');
+                line(row, 'p', 'Wrapped de ' + t(link,'Year') + ' de ' + t(link,'Name') + (t(link,'Guest') ? ' (sin cuenta)' : '') + '. ' + linkUntil(link));
+                button(row, 'Copiar enlace', async () => {
+                    // Without HTTPS there is no clipboard.
+                    if (await navigator.clipboard?.writeText(linkAddress(link)).then(() => true, () => false)) yearlyStatus.textContent = 'Enlace copiado.';
+                    else window.prompt('Copia el enlace:', linkAddress(link));
+                }, yearlyStatus);
+                button(row, 'Anular enlace', async () => {
+                    if (!confirm('¿Anular este enlace? Quien lo tenga ya no podrá abrirlo.')) return;
+                    await wrapped('DELETE', '/Links/' + t(link,'Id'));
+                    await showLinks();
+                    yearlyStatus.textContent = 'Enlace anulado.';
+                    refocus();
+                }, yearlyStatus);
+            }
+        }
+        // Drawn again until the server has made the last one.
+        let videosArea, again;
+        async function showVideos() {
+            const fresh = turn('Videos'), area = videosArea;
+            const info = await wrapped('GET', '/Videos').catch(() => null);
+            if (!fresh()) return;
+            const focused = area.contains(document.activeElement);
+            area.replaceChildren();
+            if (!info) return line(area, 'p', 'No se pudieron leer los vídeos. Vuelve a intentarlo más tarde.');
+            const videos = t(info,'Videos'), name = '«' + t(info,'Channel') + '»';
+            const working = videos.some(video => t(video,'State') === 'Working');
+            if (videos.length) line(line(area, 'p', ''), 'strong', 'Vídeos para tus aplicaciones');
+            for (const video of videos) {
+                const year = t(video,'Year'), state = t(video,'State');
+                const row = line(area, 'div', '');
+                line(row, 'p', 'Wrapped de ' + year + '. ' + (state === 'Working' ? 'Preparando el vídeo…'
+                    : state === 'Failed' ? 'No se pudo crear. Vuelve a intentarlo desde el Wrapped. Si se repite, el administrador puede mirar el registro de Jellyfin.'
+                    : 'Listo.'));
+                button(row, state === 'Working' ? 'Cancelar' : 'Quitar vídeo', async () => {
+                    if (state === 'Ready' && !confirm('¿Quitar este vídeo de tus aplicaciones? Puedes volver a crearlo desde el Wrapped.')) return;
+                    await wrapped('DELETE', '/Videos/' + year);
+                    await showVideos();
+                    yearlyStatus.textContent = state === 'Working' ? 'Vídeo cancelado.' : 'Vídeo quitado.';
+                    refocus();
+                }, yearlyStatus);
+            }
+            if (videos.some(video => t(video,'State') === 'Ready')) line(area, 'small', t(info,'Hidden')
+                ? 'Tu cuenta no tiene acceso a los canales de Jellyfin. Pide al administrador que te dé acceso a ' + name + '.'
+                : t(info,'Restart') ? 'Aparecerá en tus aplicaciones, dentro de ' + name + ', cuando se reinicie Jellyfin.'
+                : 'Está en la pantalla de inicio de tus aplicaciones, dentro de ' + name + '. Si no aparece, vuelve a abrir la aplicación.');
+            if (focused && lost()) area.querySelector('button')?.focus();
+            clearTimeout(again);
+            if (working) again = setTimeout(() => { if (area.isConnected) showVideos(); }, 4000);
         }
         // A year appears when it has ended.
         function yearButtons(parent, years, user) {
@@ -350,10 +434,6 @@
         async function refreshWrapped() {
             const fresh = turn('Wrapped');
             const info = await wrapped('GET');
-            const admin = t(info,'Administrator');
-            // Its own Wrapped does not depend on the lists of the others, which fail when the import file cannot be read.
-            const lists = admin ? await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null))) : [[], []];
-            const [people, guests] = lists.map(list => list || []);
             if (!fresh()) return;
             yearly.replaceChildren();
             const on = toggle(yearly, 'Apuntar lo que veo y escucho', t(info,'Enabled'));
@@ -370,12 +450,12 @@
                 refocus();
             };
             line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Si lo usan tres personas o más, tus horas de vídeo ' +
-                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado.');
+                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado, se anulan tus enlaces y se quitan tus vídeos.');
             if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
             const years = t(info,'Years');
             if (t(info,'Enabled')) yearButtons(yearly, years, '');
             if (t(info,'Enabled') || years.length || t(info,'RecoveryRequired')) button(yearly, 'Borrar mis datos', async () => {
-                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borra el historial antiguo, y no se podrá recuperar. ' +
+                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borran el historial antiguo, tus enlaces y tus vídeos, y no se podrán recuperar. ' +
                     'Se dejará de apuntar hasta que lo vuelvas a marcar.')) return;
                 // It may have stopped halfway, and then the box is no longer what the server has.
                 try { await wrapped('DELETE'); } catch (error) { await refreshWrapped().catch(() => {}); refocus(); throw error; }
@@ -383,12 +463,26 @@
                 yearlyStatus.textContent = 'Datos borrados.';
                 refocus();
             }, yearlyStatus);
+            // Nobody waits for these, not even the button that drew the block again.
+            linksArea = line(yearly, 'div', '');
+            if (t(info,'Enabled') || t(info,'Administrator')) showLinks();
+            videosArea = line(yearly, 'div', '');
+            if (t(info,'Enabled')) showVideos();
+            if (t(info,'Administrator')) showOthers(line(yearly, 'div', ''));
+        }
+        // Its own Wrapped does not depend on the lists of the others, which can take long, or fail when the import file cannot be read.
+        async function showOthers(area) {
+            line(area, 'small', 'Cargando la lista de otras personas…');
+            const lists = await Promise.all(['/Users', '/Guests'].map(list => wrapped('GET', list).catch(() => null)));
+            // When the block was drawn again meanwhile, this area is no longer there.
+            area.replaceChildren();
+            const [people, guests] = lists.map(list => list || []);
             const others = [...people.filter(person => normalized(t(person,'Id')) !== id).map(p => ['/Users/' + t(p,'Id'), t(p,'Name'), t(p,'Years')]),
                 ...guests.map(p => ['/Guests/' + t(p,'Id'), t(p,'Name') + ' (sin cuenta)', t(p,'Years')])];
-            if (lists.includes(null)) line(yearly, 'p', 'No se pudo leer la lista de otras personas. Vuelve a intentarlo más tarde.');
+            if (lists.includes(null)) line(area, 'p', 'No se pudo leer la lista de otras personas. Vuelve a intentarlo más tarde.');
             if (!others.length) return;
-            const pick = choose(yearly, 'Ver el Wrapped de otra persona', [['', 'Elige a alguien'], ...others], '');
-            const choices = line(yearly, 'div', '');
+            const pick = choose(area, 'Ver el Wrapped de otra persona', [['', 'Elige a alguien'], ...others], '');
+            const choices = line(area, 'div', '');
             pick.onchange = () => {
                 choices.replaceChildren();
                 const person = others.find(([value]) => value === pick.value);

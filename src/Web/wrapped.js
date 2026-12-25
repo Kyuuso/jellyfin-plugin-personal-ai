@@ -134,6 +134,7 @@
         const artists = [...by(songs.filter(s => s.artist), s => plain(s.artist)).values()]
             .map(list => ({ name: list[0].artist, seconds: sum(list, s => s.seconds), times: sum(list, s => s.times) })).sort(often);
         const ranking = get(data, 'Ranking');
+        const themes = get(data, 'Themes') || {};
         return {
             name: get(data, 'Name') || '', year, first: all.length ? new Date(Math.min(...all.map(r => +r.start))) : null,
             seconds: sum(video, r => r.seconds), films, shows, songs, artists, music: sum(songs, s => s.seconds),
@@ -141,8 +142,8 @@
                 latest: night.reduce((a, r) => !a || minutes(r) > minutes(a) ? r : a, null) },
             genres: [...genres].map(([name, seconds]) => ({ name, seconds })).sort(most), labelled, unfinished,
             ranking: ranking ? { hours: get(ranking, 'Hours'), place: get(ranking, 'Place') } : null,
-            // Only what can be played now, the most listened first.
-            tracks: songs.filter(s => s.cover).map(s => s.cover)
+            // Only what can be played now: the songs, the most listened first, and then the theme songs of what was seen the most.
+            tracks: [...songs.map(s => s.cover), ...[...shows, ...films].map(title => themes[title.cover])].filter(Boolean)
         };
     }
     const minutes = row => row.start.getHours() * 60 + row.start.getMinutes();
@@ -256,11 +257,12 @@
 
     function screens(s, { first = false } = {}) {
         const pages = [];
-        const page = (key, background, accent, alt, draw, covers = []) => pages.push({ key, background, accent, alt, draw, covers });
+        // "split" is the height where the second half begins, which goes beside the first one on a television.
+        const page = (key, background, accent, alt, split, draw, covers = []) => pages.push({ key, background, accent, alt, split, draw, covers });
         const total = hours(s.seconds);
         const since = first && s.first?.getMonth() > 0 ? 'Cuenta desde ' + date(s.first, { month: 'long' }) + '.' : '';
 
-        page('intro', '#1b1036', '#c792ea', `Wrapped ${s.year} de ${s.name}.${since && ' ' + since}`, (c, _, accent) => {
+        page('intro', '#1b1036', '#c792ea', `Wrapped ${s.year} de ${s.name}.${since && ' ' + since}`, 1390, (c, _, accent) => {
             put(c, String(s.year).slice(0, 2), M - 14, 330, { size: 560, weight: 900, color: accent });
             put(c, String(s.year).slice(2), M - 14, 810, { size: 560, weight: 900, color: accent });
             const end = put(c, s.name, M, 1420, { size: 104, least: 60, lines: 2, weight: 800 });
@@ -273,7 +275,7 @@
             const like = whole >= 152 ? `El Apolo 11 tardó 76 horas en llegar a la Luna. Te habría dado tiempo a ir ${number(Math.floor(whole / 76))} veces.`
                 : whole >= 76 ? 'El Apolo 11 tardó 76 horas en llegar a la Luna. Te habría dado tiempo a ir.'
                 : h >= 2.25 ? `Es lo mismo que ${number(h / 1.5)} partidos de fútbol.` : 'Más o menos, un partido de fútbol.';
-            page('time', '#00303d', '#54d6ff', `Has visto ${total.full}. ${like}`, (c, _, accent) => {
+            page('time', '#00303d', '#54d6ff', `Has visto ${total.full}. ${like}`, 970, (c, _, accent) => {
                 put(c, 'Has visto', M, 420, { size: 76, weight: 700 });
                 put(c, total.text, M - 10, 510, { size: 420, least: 200, weight: 900, color: accent });
                 put(c, total.unit + ' de películas y series', M, 1010, { size: 76, lines: 2, weight: 700 });
@@ -282,7 +284,7 @@
         }
 
         const show = s.shows[0];
-        if (show?.episodes >= 3) page('show', '#3a0d2c', '#ff8fc8', `Tu serie del año: ${show.name}. ${lasted(show.seconds)}, ${count(show.episodes, 'capítulo', 'capítulos')}.`,
+        if (show?.episodes >= 3) page('show', '#3a0d2c', '#ff8fc8', `Tu serie del año: ${show.name}. ${lasted(show.seconds)}, ${count(show.episodes, 'capítulo', 'capítulos')}.`, 1360,
             (c, images, accent) => {
                 put(c, 'Tu serie del año', M, 260, { size: 64, weight: 700, color: accent });
                 picture(c, images.get(show.cover), show.name, M, 380, 640, 960, accent);
@@ -292,7 +294,7 @@
 
         if (s.films.length >= 3) {
             const top = s.films.slice(0, 5).map(f => ({ ...f, detail: lasted(f.seconds) + (f.times > 1 ? ` · ${f.times} veces` : '') }));
-            page('films', '#431407', '#ffab73', `${count(s.films.length, 'película', 'películas')}. Las más vistas: ${top.map(f => f.name).join(', ')}.`, (c, images, accent) => {
+            page('films', '#431407', '#ffab73', `${count(s.films.length, 'película', 'películas')}. Las más vistas: ${top.map(f => f.name).join(', ')}.`, 720, (c, images, accent) => {
                 put(c, number(s.films.length), M - 8, 230, { size: 300, weight: 900, color: accent });
                 put(c, 'películas distintas', M, 560, { size: 76, weight: 700 });
                 put(c, 'Las que más has visto', M, 740, { size: 46, weight: 500, color: SOFT });
@@ -303,7 +305,7 @@
         if (s.marathon?.seconds >= 3 * 3600) {
             const day = date(s.marathon.date, { weekday: 'long', day: 'numeric', month: 'long' });
             const names = s.marathon.names.slice(0, 3);
-            page('marathon', '#3d2c00', '#ffd45e', `Tu maratón: ${hours(s.marathon.seconds).full} el ${day}. ${names.join(', ')}.`, (c, _, accent) => {
+            page('marathon', '#3d2c00', '#ffd45e', `Tu maratón: ${hours(s.marathon.seconds).full} el ${day}. ${names.join(', ')}.`, 880, (c, _, accent) => {
                 put(c, 'Tu maratón fue el', M, 300, { size: 64, weight: 700, color: accent });
                 put(c, day, M, 400, { size: 128, least: 80, lines: 3, weight: 900 });
                 put(c, hours(s.marathon.seconds).full, M, 900, { size: 190, least: 120, weight: 900, color: accent });
@@ -315,14 +317,15 @@
 
         if (s.night.times >= 3) {
             const last = s.night.latest;
-            const at = last.start.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' });
-            page('night', '#0b1238', '#a9bcff', `Búho nocturno: ${number(s.night.times)} reproducciones entre las 0:00 y las 6:00, ${lasted(s.night.seconds)}.`, (c, _, accent) => {
+            page('night', '#0b1238', '#a9bcff', `Búho nocturno: ${number(s.night.times)} reproducciones entre las 0:00 y las 6:00, ${lasted(s.night.seconds)}.`, 900, (c, _, accent) => {
                 c.fillStyle = accent;
                 c.beginPath(); c.arc(790, 470, 190, 0, 7); c.fill();
                 c.fillStyle = '#0b1238';
                 c.beginPath(); c.arc(700, 410, 180, 0, 7); c.fill();
                 put(c, 'Búho nocturno', M, 760, { size: 122, least: 90, weight: 900 });
                 put(c, `Entre las 0:00 y las 6:00 le diste a reproducir ${number(s.night.times)} veces. En total, ${lasted(s.night.seconds)}.`, M, 930, { size: 60, lines: 5, weight: 500 });
+                if (!last) return;
+                const at = last.start.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' });
                 put(c, 'Lo más tarde que empezaste algo', M, 1390, { size: 46, weight: 500, color: SOFT });
                 const end = put(c, at, M, 1450, { size: 140, weight: 900, color: accent });
                 put(c, last.name, M, end, { size: 50, least: 42, weight: 700 });
@@ -331,7 +334,7 @@
 
         if (s.labelled >= 5 && s.genres.length) {
             const top = s.genres.slice(0, 6);
-            page('genre', '#06301f', '#63e6a6', `Tu género favorito: ${top[0].name}. ${top.map(g => g.name + ', ' + lasted(g.seconds)).join('; ')}.`, (c, _, accent) => {
+            page('genre', '#06301f', '#63e6a6', `Tu género favorito: ${top[0].name}. ${top.map(g => g.name + ', ' + lasted(g.seconds)).join('; ')}.`, 790, (c, _, accent) => {
                 put(c, 'Tu género favorito', M, 260, { size: 64, weight: 700, color: accent });
                 put(c, top[0].name, M, 350, { size: 170, least: 84, lines: 2, weight: 900 });
                 let y = 820;
@@ -350,7 +353,7 @@
 
         if (s.unfinished.length) {
             const top = s.unfinished.slice(0, 5).map(u => ({ ...u, detail: u.left ? count(u.left, 'capítulo a medias', 'capítulos a medias') : 'Película' }));
-            page('unfinished', '#33190f', '#f6b48f', `A medias: ${s.unfinished.map(u => u.name).slice(0, 5).join(', ')}.`, (c, images, accent) => {
+            page('unfinished', '#33190f', '#f6b48f', `A medias: ${s.unfinished.map(u => u.name).slice(0, 5).join(', ')}.`, 735, (c, images, accent) => {
                 put(c, 'A medias', M, 260, { size: 150, weight: 900, color: accent });
                 put(c, s.unfinished.length === 1 ? 'Empezaste esto y ahí sigue, esperándote.' : `Empezaste ${count(s.unfinished.length, 'título', 'títulos')} y ahí siguen, esperándote.`,
                     M, 460, { size: 56, lines: 3, weight: 500 });
@@ -364,7 +367,7 @@
             // Songs can come without the name of who sings them.
             const made = [count(s.songs.length, 'canción', 'canciones'), s.artists.length && count(s.artists.length, 'artista', 'artistas')].filter(Boolean);
             page('music', '#3d0a22', '#ff86ad', `Tu música: ${and([time, ...made])}. ` +
-                `Las que más: ${top.map(x => x.name).join(', ')}.`, (c, images, accent) => {
+                `Las que más: ${top.map(x => x.name).join(', ')}.`, 955, (c, images, accent) => {
                 put(c, 'Tu música', M, 240, { size: 64, weight: 700, color: accent });
                 put(c, number(Math.round(s.music / 60)), M - 6, 310, { size: 250, least: 150, weight: 900 });
                 put(c, and(['minutos', ...made]), M, 610, { size: 54, lines: 2, weight: 500 });
@@ -387,7 +390,7 @@
             const here = s.seconds / 3600, above = s.ranking.hours[s.ranking.place - 2] ?? Infinity, below = s.ranking.hours[s.ranking.place] ?? 0;
             const mine = Math.abs(here - own) < .06 && figure(above) >= figure(here) && figure(here) >= figure(below) ? s.seconds : own * 3600;
             const shown = hours(mine).text === '0' ? lasted(mine) : hours(mine).full;
-            page('ranking', '#1d1346', '#c9adff', `Clasificación: puesto ${s.ranking.place} de ${s.ranking.hours.length}, con ${shown}.`, (c, _, accent) => {
+            page('ranking', '#1d1346', '#c9adff', `Clasificación: puesto ${s.ranking.place} de ${s.ranking.hours.length}, con ${shown}.`, 870, (c, _, accent) => {
                 put(c, 'En este servidor vas', M, 260, { size: 64, weight: 700 });
                 put(c, number(s.ranking.place) + '.º', M - 8, 340, { size: 320, least: 200, weight: 900, color: accent });
                 put(c, `de ${number(s.ranking.hours.length)} personas, por horas de películas y series`, M, 700, { size: 50, lines: 2, weight: 500, color: SOFT });
@@ -435,7 +438,7 @@
             s.ranking && s.seconds && [`Puesto ${s.ranking.place} de ${s.ranking.hours.length}`, 'en este servidor']
         ].filter(Boolean);
         const wall = [...new Set([...s.shows.slice(0, 3), ...s.films.slice(0, 3)].sort((a, b) => b.seconds - a.seconds).map(x => x.cover).filter(Boolean))].slice(0, 3);
-        page('summary', '#1b1036', '#c792ea', `Resumen de ${s.year}: ${facts.map(f => f.join(', ')).join('. ') || 'sin datos'}.`, (c, images, accent) => {
+        page('summary', '#1b1036', '#c792ea', `Resumen de ${s.year}: ${facts.map(f => f.join(', ')).join('. ') || 'sin datos'}.`, images => wall.some(id => images.get(id)) ? 930 : 440, (c, images, accent) => {
             put(c, 'Tu ' + s.year, M, 220, { size: 170, weight: 900, color: accent });
             let y = 470;
             const shown = wall.filter(id => images.get(id));
@@ -452,15 +455,66 @@
         return pages;
     }
 
+    const heading = (c, s, x, y, right) => {
+        put(c, 'Wrapped ' + s.year, x, y, { size: 40, weight: 700, color: SOFT, width: 340 });
+        put(c, s.name, right, y, { size: 40, least: 38, weight: 700, color: SOFT, align: 'right', width: 520 });
+    };
+
     function paint(canvas, page, images, s) {
         canvas.width = W;
         canvas.height = H;
         const c = canvas.getContext('2d');
-        c.fillStyle = page.background;
+        c.fillStyle = page.background || '#0c0a12';
         c.fillRect(0, 0, W, H);
-        put(c, 'Wrapped ' + s.year, M, 90, { size: 40, weight: 700, color: SOFT, width: 340 });
-        put(c, s.name, W - M, 90, { size: 40, least: 38, weight: 700, color: SOFT, align: 'right', width: 520 });
+        // The ones of a link are already drawn.
+        if (!page.draw) {
+            const whole = images.get(page.covers[0]);
+            if (whole) c.drawImage(whole, 0, 0, W, H); else put(c, 'No se pudo cargar esta pantalla. Vuelve a ella para intentarlo de nuevo.', M, 780, { size: 60, lines: 4, weight: 500 });
+            return;
+        }
+        heading(c, s, M, 90, W - M);
         page.draw(c, images, page.accent);
+    }
+
+    // The same screen for a television, with its two halves side by side and as large as they fit.
+    function wide(canvas, page, images, s) {
+        const whole = document.createElement('canvas');
+        whole.width = W;
+        whole.height = H;
+        const from = whole.getContext('2d', { willReadFrequently: true });
+        from.fillStyle = page.background;
+        from.fillRect(0, 0, W, H);
+        page.draw(from, images, page.accent);
+        const { data } = from.getImageData(0, 0, W, H);
+        // Where something is drawn between two heights.
+        const drawn = (top, bottom) => {
+            const at = { left: W, top: H, right: 0, bottom: 0 };
+            for (let y = top; y < bottom; y += 2) for (let x = 0; x < W; x += 2) {
+                const i = (y * W + x) * 4;
+                if (Math.abs(data[i] - data[0]) + Math.abs(data[i + 1] - data[1]) + Math.abs(data[i + 2] - data[2]) < 12) continue;
+                at.left = Math.min(at.left, x); at.right = Math.max(at.right, x + 2);
+                at.top = Math.min(at.top, y); at.bottom = Math.max(at.bottom, y + 2);
+            }
+            return at;
+        };
+        const split = typeof page.split === 'function' ? page.split(images) : page.split;
+        const halves = [drawn(0, split), drawn(split, H)].filter(half => half.right > half.left);
+        canvas.width = H;
+        canvas.height = W;
+        const c = canvas.getContext('2d'), side = 110, gap = 130, room = 850;
+        c.fillStyle = page.background;
+        c.fillRect(0, 0, H, W);
+        heading(c, s, side, 56, H - side);
+        if (!halves.length) return;
+        const width = sum(halves, half => half.right - half.left);
+        const scale = Math.min(1, room / Math.max(...halves.map(half => half.bottom - half.top)), (H - 2 * side - gap) / width);
+        let x = (H - width * scale - gap * (halves.length - 1)) / 2;
+        c.imageSmoothingQuality = 'high';
+        for (const { left, top, right, bottom } of halves) {
+            const w = right - left, h = bottom - top;
+            c.drawImage(whole, left, top, w, h, x, 580 - h * scale / 2, w * scale, h * scale);
+            x += w * scale + gap;
+        }
     }
 
     const style = `
@@ -485,25 +539,44 @@
       .ai-wrapped .say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
       .ai-wrapped .note{flex-basis:100%;text-align:center;min-height:1.4em}
       .ai-wrapped .note:empty{display:none}
+      .ai-wrapped .note input{display:block;width:100%;max-width:600px;margin:8px auto 0;padding:10px;box-sizing:border-box;font:inherit;color:#fff;background:#ffffff14;border:1px solid #ffffff40;border-radius:8px}
       @keyframes ai-wrapped{from{opacity:0;transform:scale(.985)}}
       @media (prefers-reduced-motion:reduce){.ai-wrapped canvas{animation:none}}`;
+
+    const base64 = blob => new Promise((done, fail) => {
+        const reader = new FileReader();
+        reader.onload = () => done(reader.result.slice(reader.result.indexOf(',') + 1));
+        reader.onerror = () => fail(Error('No se pudo crear la imagen.'));
+        reader.readAsDataURL(blob);
+    });
 
     // The one that is open now.
     let current;
 
     // "url" gives the address of something in this Jellyfin, and "token" the session, which is never put in an address.
     // "back" gets the focus when this closes. The profile says which button it was, because it is off while this loads.
-    async function open(data, { url, token, first = false, now, back = document.activeElement } = {}) {
+    // "link" is there when this one can be shared with a link: what to ask before, and how to create it. "video" is the same for the
+    // video that the apps of Jellyfin show.
+    async function open(data, { url, token, first = false, now, back = document.activeElement, link, video } = {}) {
         const s = stats(data, now);
-        const pages = screens(s, { first });
+        return show(s, screens(s, { first }), { url, token, first, back, link, video });
+    }
+
+    // What somebody without an account sees. "fetched" brings the picture of a screen.
+    const shared = (data, fetched) => show({ name: get(data, 'Name') || '', year: get(data, 'Year'), tracks: [] },
+        get(data, 'Pages').map((page, i) => ({ key: get(page, 'Key'), alt: get(page, 'Alt'), covers: [String(i)] })), { fetched });
+
+    async function show(s, pages, { url, token, first, back, link, video, fetched }) {
+        // There is nothing behind the page of a link, so it stays open and does not hold the focus.
+        const closes = !fetched;
         // One at a time: another one would stay behind this one, where the keys do not reach.
         current?.();
         current = close;
         const node = document.createElement('div');
         node.className = 'ai-wrapped';
         node.tabIndex = -1;
-        node.setAttribute('role', 'dialog');
-        node.setAttribute('aria-modal', 'true');
+        node.setAttribute('role', closes ? 'dialog' : 'main');
+        if (closes) node.setAttribute('aria-modal', 'true');
         node.setAttribute('aria-label', `Wrapped ${s.year} de ${s.name}`);
         const add = (parent, tag, css, text) => {
             const el = document.createElement(tag);
@@ -524,7 +597,7 @@
         const bars = add(header, 'div', 'bars');
         bars.setAttribute('aria-hidden', 'true');
         for (const _ of pages) add(bars, 'i');
-        press(header, 'close', '✕', 'Cerrar', close);
+        if (closes) press(header, 'close', '✕', 'Cerrar', close);
         const stage = add(node, 'div', 'stage');
         const say = add(stage, 'div', 'say');
         say.setAttribute('aria-live', 'polite');
@@ -536,17 +609,28 @@
         press(footer, 'share', 'Compartir', '', () => share([pages[index]]));
         // Some systems do not take more than ten at once. The first one says the least.
         press(footer, 'all', 'Compartir todas', '', () => share(pages.slice(-10)));
+        if (link) press(footer, 'link', 'Crear enlace', '', publish);
+        if (video) press(footer, 'video', 'Vídeo para mis apps', '', film);
         const note = add(footer, 'div', 'note');
         note.setAttribute('role', 'status');
 
         const loaded = new Map();
+        const image = source => new Promise(done => {
+            const image = new Image();
+            image.onload = () => done(image);
+            image.onerror = () => done(null);
+            image.src = source;
+        });
+        async function bring(id) {
+            let source, found = null;
+            try { found = await image(source = URL.createObjectURL(await fetched(id))); } catch { }
+            if (source) URL.revokeObjectURL(source);
+            // It is the whole screen, so it is asked for again the next time.
+            if (!found) loaded.delete(id);
+            return found;
+        }
         const load = id => {
-            if (!loaded.has(id)) loaded.set(id, new Promise(done => {
-                const image = new Image();
-                image.onload = () => done(image);
-                image.onerror = () => done(null);
-                image.src = url(`Items/${id}/Images/Primary?maxHeight=960&quality=90`);
-            }));
+            if (!loaded.has(id)) loaded.set(id, fetched ? bring(id) : image(url(`Items/${id}/Images/Primary?maxHeight=960&quality=90`)));
             return loaded.get(id);
         };
         const pictures = async page => new Map(await Promise.all([...new Set(page.covers)].filter(Boolean).map(async id => [id, await load(id)])));
@@ -609,6 +693,55 @@
                 }
                 note.textContent = files.length > 1 ? 'Imágenes descargadas.' : 'Imagen descargada.';
             } finally { sharing = false; }
+        }
+
+        // The screens as the server takes them.
+        async function drawn(pages, quality, draw = paint) {
+            const made = [];
+            for (const page of pages) {
+                const picture = document.createElement('canvas');
+                draw(picture, page, await pictures(page), s);
+                const blob = await new Promise(done => picture.toBlob(done, 'image/jpeg', quality));
+                if (!blob) throw Error('No se pudo crear la imagen.');
+                made.push({ Key: page.key, Alt: page.alt.slice(0, 2000), Image: await base64(blob) });
+            }
+            return made;
+        }
+
+        // All of them, because only the user sees this one.
+        async function film() {
+            if (sharing || !confirm(video.ask)) return;
+            sharing = true;
+            note.textContent = 'Preparando el vídeo…';
+            try {
+                const made = await drawn(pages, .9, wide);
+                if (closed) return;
+                const about = await video.create(made, s.tracks.slice(0, 3));
+                if (!closed) note.textContent = about;
+            } catch (error) { note.textContent = error.message; }
+            finally { sharing = false; }
+        }
+
+        // The same screens, without what only interests who made them: the place among the others, and at what time something began.
+        async function publish() {
+            if (sharing || !confirm(link.ask)) return;
+            sharing = true;
+            note.textContent = 'Creando el enlace…';
+            try {
+                const made = await drawn(screens({ ...s, ranking: null, night: { ...s.night, latest: null } }, { first }), .8);
+                if (closed) return;
+                const { address, about } = await link.create(made);
+                if (closed) return;
+                // A browser can refuse this so long after the tap, so the address is also there to be copied by hand.
+                const copied = await navigator.clipboard?.writeText(address).then(() => true, () => false);
+                note.textContent = (copied ? 'Enlace copiado. ' : 'Copia el enlace. ') + about;
+                const field = add(note, 'input');
+                field.readOnly = true;
+                field.value = address;
+                field.setAttribute('aria-label', 'Enlace para compartir');
+                field.onfocus = () => field.select();
+            } catch (error) { note.textContent = error.message; }
+            finally { sharing = false; }
         }
 
         // Only the file, without telling Jellyfin that something is playing. A browser that cannot play these files
@@ -676,26 +809,27 @@
         node.addEventListener('keydown', event => {
             event.stopPropagation();
             const move = { ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1 }[event.key];
-            if (event.key === 'Escape') close();
+            // In the address of a link, the arrows move through its text.
+            if (event.target.tagName === 'INPUT' && !['Escape', 'Tab'].includes(event.key)) return;
+            if (event.key === 'Tab' && !closes) return;
+            if (event.key === 'Escape') { if (closes) close(); }
             else if (move) go(index + move);
             else if (event.key === 'Home') go(0);
             else if (event.key === 'End') go(pages.length - 1);
             else if (event.key === 'Tab') {
-                const all = [...node.querySelectorAll('button')].filter(b => !b.hidden && !b.disabled);
+                const all = [...node.querySelectorAll('button,input')].filter(b => !b.hidden && !b.disabled);
                 const at = all.indexOf(document.activeElement);
                 if (event.shiftKey ? at > 0 : at >= 0 && at < all.length - 1) return;
                 all.at(event.shiftKey ? -1 : 0).focus();
             } else return;
             event.preventDefault();
         });
-        addEventListener('hashchange', close);
-        addEventListener('popstate', close);
-        addEventListener('pagehide', close);
+        if (closes) for (const event of ['hashchange', 'popstate', 'pagehide']) addEventListener(event, close);
         document.body.append(node);
         node.focus();
         await go(0);
         return { close, go, pages, node };
     }
 
-    window.PersonalAIWrapped = { open, stats, screens, places };
+    window.PersonalAIWrapped = { open, shared, stats, screens, places };
 })();

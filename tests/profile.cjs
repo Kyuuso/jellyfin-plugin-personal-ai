@@ -31,7 +31,7 @@ async function run() {
     const last = new Date().getFullYear() - 1;
     let another = false;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [], guests = [], down = false;
+    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false;
     let full = false, removed = false, hold, keys = [], listed = false;
     let keysFail = false, halfErased = false, preview;
     let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
@@ -159,7 +159,22 @@ async function run() {
         else if (down && path.includes('Wrapped')) return {ok:false,status:503};
         else if (path === 'GET Wrapped') body = yearly;
         else if (path === 'GET Wrapped/Users') { assert.ok(yearly.Administrator, 'only an administrator asks for the others'); body = people; }
-        else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); if (guests === null) return {ok:false,status:500}; body = guests; }
+        else if (path === 'GET Wrapped/Guests') { assert.ok(yearly.Administrator); await slowList; if (guests === null) return {ok:false,status:500}; body = guests; }
+        else if (path === 'GET Wrapped/Links') { if (links === null) return {ok:false,status:500}; body = links; }
+        else if (/^POST Wrapped\/(Guests\/g1\/)?\d+\/Link$/.test(path)) {
+            if (tooBig) return {ok:false,status:413};
+            assert.deepEqual(JSON.parse(opts.body), {Pages:[{Key:'intro'}]});
+            body = {Id:'l1',Token:'a'.repeat(32),Name:'<img src=x>',Guest:path.includes('Guests'),Year:last,Expires:'2027-01-24T12:00:00Z'};
+            links = [body];
+        }
+        else if (path === 'DELETE Wrapped/Links/l1') links = [];
+        else if (path === 'GET Wrapped/Videos') { if (videos === null) return {ok:false,status:500}; body = {Channel:'Wrapped de <img src=x>',Restart:false,Hidden:false,...channel,Videos:videos}; }
+        else if (path === 'POST Wrapped/' + last + '/Video') {
+            if (busy) return {ok:false,status:409};
+            assert.deepEqual(JSON.parse(opts.body), {Pages:[{Key:'intro'}],Tracks:['t1']});
+            videos = [{Year:last,State:'Working'}];
+        }
+        else if (path === 'DELETE Wrapped/Videos/' + last) videos = [];
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped' && halfErased) { yearly = {...yearly, Enabled:false}; return {ok:false,status:500}; }
         else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
@@ -498,6 +513,103 @@ async function run() {
     people = [{Id:'abc',Name:'Yo',Years:[last]},{Id:'def',Name:'<img src=x>',Years:[last]},{Id:'gone',Name:'Borrada',Years:[last]},{Id:'new',Name:'Nueva',Years:[]},{Id:'busy',Name:'Ocupada',Years:null}];
     guests = [{Id:'g1',Name:'Ana',Years:[last]}];
     await reopen();
+    // The lists of the others can take long, and its own Wrapped does not wait for them.
+    let arrive;
+    slowList = new Promise(done => { arrive = done; });
+    await reopen();
+    const own = block.querySelector('input[type=checkbox]');
+    assert.ok(own.checked && find('Borrar mis datos') && !block.querySelector('select'), 'its own Wrapped is there before the lists');
+    assert.match(block.textContent, /Cargando la lista de otras personas/);
+    own.focus();
+    arrive(); await tick(); await tick();
+    assert.ok(own.isConnected && doc.activeElement === own, 'and is not drawn again when they arrive');
+    assert.doesNotMatch(block.textContent, /Cargando la lista/);
+    // Drawn again before they arrive: the answer of the older one adds nothing.
+    slowList = new Promise(done => { arrive = done; });
+    await reopen(); await reopen();
+    arrive(); await tick(); await tick();
+    assert.equal(block.querySelectorAll('select').length, 1, 'the list is there once');
+    slowList = undefined;
+    // A link is created from the screens, and its list is drawn again on its own.
+    let offered, filmed;
+    window.PersonalAIWrapped = { open: async (data, options) => { opened.push([data.Asked]); offered = options.link; filmed = options.video; } };
+    yearly.Years = [last];
+    await reopen();
+    await click('Ver mi Wrapped de ' + last);
+    assert.match(offered.ask, /sin cuenta.*tu nombre.*30 días/);
+    const made = await offered.create([{Key:'intro'}]);
+    await tick();
+    assert.equal(made.address, 'https://example.test/jellyfin/AI/Wrapped/Shared#' + 'a'.repeat(32), 'the secret goes where no log has it');
+    assert.equal(made.about, 'Caduca el 24 de enero de 2027.');
+    assert.match(block.textContent, new RegExp('Wrapped de ' + last + ' de <img src=x>\\. Caduca el 24 de enero de 2027'));
+    assert.equal(block.querySelector('img'), null);
+    let copied;
+    Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied = text; } } });
+    await click('Copiar enlace');
+    assert.equal(copied, made.address);
+    // Without HTTPS there is no clipboard, and the address is shown to be copied by hand.
+    delete window.navigator.clipboard;
+    window.prompt = (_, text) => { copied = 'shown ' + text; };
+    await click('Copiar enlace');
+    assert.equal(copied, 'shown ' + made.address);
+    approved = false;
+    await click('Anular enlace');
+    assert.equal(links.length, 1, 'withdrawing asks first');
+    approved = true;
+    await click('Anular enlace');
+    assert.ok(!links.length && !find('Anular enlace') && !/Enlaces compartidos/.test(block.textContent));
+    assert.match(block.querySelector('[role=status]').textContent, /Enlace anulado/);
+    tooBig = true;
+    await assert.rejects(offered.create([{Key:'intro'}]), /proxy.*20 MB/);
+    tooBig = false;
+    links = null;
+    await reopen();
+    assert.match(block.textContent, /No se pudieron leer los enlaces/);
+    links = [];
+    // A video for the apps: the server takes a while, and the list says when it is there.
+    const timers = [], later = window.setTimeout;
+    window.setTimeout = (run, ms, ...more) => ms === 4000 ? timers.push(run) : later(run, ms, ...more);
+    await reopen();
+    assert.ok(!/Vídeos para tus aplicaciones/.test(block.textContent) && !timers.length, 'nothing to say without videos');
+    assert.match(filmed.ask, /Moonfin.*Los otros usuarios no la verán/);
+    assert.match(await filmed.create([{Key:'intro'}], ['t1']), /puedes cerrar esto/);
+    await tick();
+    assert.match(block.textContent, new RegExp('Vídeos para tus aplicaciones.*Wrapped de ' + last + '\\. Preparando el vídeo…Cancelar'));
+    assert.equal(timers.length, 1);
+    timers.pop()(); await tick();
+    assert.equal(timers.length, 1, 'it asks again while it is not ready');
+    videos = [{Year:last,State:'Ready'}];
+    timers.pop()(); await tick();
+    assert.match(block.textContent, /Listo\..*pantalla de inicio de tus aplicaciones, dentro de «Wrapped de <img src=x>»/);
+    assert.equal(timers.length, 0, 'and then no more');
+    assert.equal(block.querySelector('img'), null);
+    busy = true;
+    await assert.rejects(filmed.create([{Key:'intro'}], ['t1']), /Ya se está preparando/);
+    busy = false;
+    tooBig = false;
+    for (const [state, text] of [[{Restart:true}, /cuando se reinicie Jellyfin/], [{Hidden:true,Restart:true}, /no tiene acceso a los canales/]]) {
+        channel = state;
+        await reopen();
+        assert.match(block.textContent, text);
+    }
+    channel = {};
+    approved = false;
+    await click('Quitar vídeo');
+    assert.equal(videos.length, 1, 'removing asks first');
+    approved = true;
+    await click('Quitar vídeo');
+    assert.ok(!videos.length && !find('Quitar vídeo') && !/Vídeos para tus/.test(block.textContent));
+    assert.match(block.querySelector('[role=status]').textContent, /Vídeo quitado/);
+    videos = [{Year:last,State:'Failed'}];
+    await reopen();
+    assert.match(block.textContent, /No se pudo crear\. Vuelve a intentarlo/);
+    videos = null;
+    await reopen();
+    assert.match(block.textContent, /No se pudieron leer los vídeos/);
+    videos = [];
+    window.setTimeout = later;
+    yearly.Years = [last - 1];
+    await reopen();
     const pick = block.querySelector('select');
     assert.deepEqual([...pick.options].map(o => o.value), ['', '/Users/def', '/Users/gone', '/Users/new', '/Users/busy', '/Guests/g1'], 'an administrator can choose another user');
     assert.equal(block.querySelector('img'), null);
@@ -509,9 +621,14 @@ async function run() {
     await choose('/Guests/g1');
     await click('Ver el Wrapped de ' + last);
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Guests/g1/' + last);
+    assert.match(offered.ask, /con su nombre/);
+    assert.equal(filmed, null, 'there is no account to show the video to');
+    await offered.create([{Key:'intro'}]); await tick();
+    assert.match(block.textContent, /\(sin cuenta\)\. Caduca/, 'the ones of somebody without an account say so');
     await choose('/Users/def');
     await click('Ver el Wrapped de ' + last);
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Users/def/' + last);
+    assert.ok(offered === null && filmed === null, 'nobody shares the Wrapped of another account');
     await choose('/Users/gone');
     await click('Ver el Wrapped de ' + last);
     assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/, 'a deleted account is only an error');
@@ -526,7 +643,7 @@ async function run() {
     assert.ok(!/No se pudo leer/.test(block.textContent));
     approved = false;
     await click('Borrar mis datos');
-    assert.match(prompt, /no se podrá recuperar\. Se dejará de apuntar/);
+    assert.match(prompt, /tus enlaces y tus vídeos, y no se podrán recuperar\. Se dejará de apuntar/);
     assert.ok(yearly.Years.length, 'erasing asks first');
     approved = halfErased = true;
     await click('Borrar mis datos');

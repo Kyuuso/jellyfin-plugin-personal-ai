@@ -7,6 +7,7 @@ using Jellyfin.Plugin.PersonalAI.Sync;
 using Jellyfin.Plugin.PersonalAI.Wrapped;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
@@ -54,6 +55,13 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton(provider => new PlayStore(Path.Combine(
             provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "wrapped")));
         services.AddSingleton(provider => new PlayTracker(provider.GetRequiredService<PlayStore>(), TimeProvider.System));
+        services.AddSingleton(provider => new PlayLinks(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "wrapped", "links"), TimeProvider.System));
+        services.AddSingleton(provider => new PlayVideos(Path.Combine(
+            provider.GetRequiredService<IApplicationPaths>().DataPath, "personal-ai", "wrapped", "videos")));
+        services.AddSingleton<PlayChannels>();
+        services.AddSingleton<PlayFilms>();
+        AddChannels(services);
         services.AddSingleton<PlayLibrary>();
         services.AddSingleton(provider => new PlayImport(provider.GetRequiredService<PlayStore>(), provider.GetRequiredService<PlayLibrary>().Titles));
         services.AddSingleton(provider => new PlayGuests(provider.GetRequiredService<PlayStore>(), provider.GetRequiredService<PlayLibrary>().Titles));
@@ -64,6 +72,19 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton<DeletedUsers>();
         services.AddHostedService<Leftovers>();
         services.AddScoped<IEventConsumer<UserDeletedEventArgs>>(provider => provider.GetRequiredService<DeletedUsers>());
+    }
+
+    // One for each account that already has a video. PlayChannels adds the ones that come later.
+    private static void AddChannels(IServiceCollection services)
+    {
+        try
+        {
+            if (services.LastOrDefault(s => s.ServiceType == typeof(IApplicationPaths))?.ImplementationInstance is not IApplicationPaths paths) return;
+            foreach (var owner in SafeFile.Owners(Path.Combine(paths.DataPath, "personal-ai", "wrapped", "videos")))
+                services.AddSingleton<IChannel>(provider => new WrappedChannel(owner, provider.GetRequiredService<PlayVideos>(), provider.GetRequiredService<IUserManager>()));
+        }
+        // Without them the videos are not shown, and Jellyfin starts all the same.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 }
 
@@ -91,7 +112,7 @@ internal sealed class Absences(string path, TimeProvider clock)
 
 // Without this, the history and the tokens of a deleted user stay on disk, and nobody can withdraw them.
 internal sealed class DeletedUsers(IUserManager users, SyncEngine engine, AccessStore keys, ImportStore imports, SeerrHub requests,
-    PlayStore plays, PlayTracker tracker, Absences absences) : IEventConsumer<UserDeletedEventArgs>
+    PlayStore plays, PlayTracker tracker, PlayLinks links, PlayVideos videos, PlayFilms films, Absences absences) : IEventConsumer<UserDeletedEventArgs>
 {
     public Task OnEvent(UserDeletedEventArgs eventArgs) => Forget(eventArgs.Argument.Id);
 
@@ -100,15 +121,19 @@ internal sealed class DeletedUsers(IUserManager users, SyncEngine engine, Access
     {
         // Before the list of users, so that somebody created meanwhile is not taken for a deleted one.
         var owners = engine.Store.Stored().Concat(keys.Owners()).Concat(imports.Owners()).Concat(requests.Owners())
-            .Concat(plays.Owners()).ToArray();
+            .Concat(plays.Owners()).Concat(links.Owners()).Concat(videos.Owners()).ToArray();
         var known = users.GetUsersIds().ToHashSet();
         // Jellyfin always has a user, so none means that the list could not be read.
         if (known.Count > 0) await Task.WhenAll(absences.Gone(owners, known).Select(Forget));
+        links.Clean();
+        videos.Clean();
     }
 
     // A step that fails, for example with a full disk, must not leave the rest behind. Jellyfin logs the error.
     private Task Forget(Guid owner) => Task.WhenAll(engine.Forget(owner), requests.Erase(owner),
         Task.Run(() => imports.Erase(owner)),
+        Task.Run(() => links.Remove(l => l.Owner == owner)),
+        Task.Run(() => films.Remove(owner)),
         Task.Run(() => { tracker.Drop(owner); plays.Forget(owner); }),
         Task.Run(() => { foreach (var key in keys.List(owner)) keys.Revoke(owner, key.Id); }));
 }

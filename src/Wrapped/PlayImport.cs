@@ -99,9 +99,12 @@ internal sealed class PlayImport(PlayStore store, Func<IEnumerable<PlayTitle>> l
             PlayMatcher? matcher = null;
             var wanted = new Dictionary<Guid, PlaySettings?>();
             var waiting = new Dictionary<Guid, List<PlayRow>>();
+            var had = new Dictionary<Guid, HashSet<string>>();
             var (count, imported, matched, bad) = (0, 0, 0, 0);
             Exception? failed = null;
-            var enough = Enough(Rows());
+            var enough = Enough(Rows().Select(r => (r.User, r.Row.Id, r.Row.Group, r.Row.Type, r.Row.Seconds)));
+            // On most starts everyone has it already.
+            if (wanted.Values.All(settings => settings == null)) return new(0, 0, bad);
             bad = 0;
             foreach (var (user, row) in Rows())
             {
@@ -111,7 +114,7 @@ internal sealed class PlayImport(PlayStore store, Func<IEnumerable<PlayTitle>> l
                 if (++count >= Batch) Flush();
             }
             Flush();
-            foreach (var (user, settings) in wanted) if (settings != null) store.MarkImported(user, version);
+            foreach (var (user, settings) in wanted.ToArray()) if (settings != null) Try(user, () => store.MarkImported(user, version));
             return failed == null ? new(imported, matched, bad) : throw failed;
 
             IEnumerable<(Guid User, PlayRow Row)> Rows()
@@ -136,27 +139,33 @@ internal sealed class PlayImport(PlayStore store, Func<IEnumerable<PlayTitle>> l
             void Flush()
             {
                 foreach (var (user, rows) in waiting)
-                    try
+                    Try(user, () =>
                     {
-                        var added = store.Import(user, rows, row => (matcher ??= new(library())).Match(row));
+                        if (!had.TryGetValue(user, out var known)) had[user] = known = store.Ids(user);
+                        var added = store.Import(user, rows, known, row => (matcher ??= new(library())).Match(row));
                         imported += added.Length;
                         matched += added.Count(r => r.Type == "Episode" ? r.SeriesItem != null : r.Item != null);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        // The files of this user cannot be read or written now. The others go on, and this one is tried again another time.
-                        failed = ex;
-                        wanted[user] = null;
-                    }
+                    });
                 waiting.Clear();
                 count = 0;
+            }
+
+            void Try(Guid user, Action action)
+            {
+                try { action(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // The files of this user cannot be read or written now. The others go on, and this one is tried again another time.
+                    failed = ex;
+                    wanted[user] = null;
+                }
             }
         }
     }
 
     // The playbacks that lasted long enough to count. One with pauses can come in several rows, and one row can come twice.
-    internal static HashSet<(T Owner, string Group)> Enough<T>(IEnumerable<(T Owner, PlayRow Row)> rows) =>
-        [.. rows.Select(r => (r.Owner, r.Row.Id, r.Row.Group, r.Row.Type, r.Row.Seconds)).DistinctBy(r => (r.Owner, r.Id))
+    internal static HashSet<(T Owner, string Group)> Enough<T>(IEnumerable<(T Owner, string Id, string Group, string Type, int Seconds)> rows) =>
+        [.. rows.DistinctBy(r => (r.Owner, r.Id))
             .GroupBy(r => (r.Owner, r.Group)).Where(g => g.Sum(r => (long)r.Seconds) >= PlayRow.Least(g.First().Type)).Select(g => g.Key)];
 
     // Null when something in the line is not as expected.

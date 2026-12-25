@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Jellyfin.Plugin.PersonalAI.Wrapped;
 
@@ -49,6 +50,8 @@ internal static class WrappedChecks
             Importing(check, Path.Combine(root, "d"));
             Years(check, Path.Combine(root, "e"));
             Blocked(check, Path.Combine(root, "f"));
+            Links(check, Path.Combine(root, "g"));
+            Videos(check, Path.Combine(root, "v"));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -278,6 +281,117 @@ internal static class WrappedChecks
     private static PlayRow Row(string id, DateTime start) =>
         new(id, id, null, "Movie", "Una", null, null, null, null, null, [], [], start, 100, null, false, null);
 
+    private static void Videos(Action<bool, string> check, string folder)
+    {
+        var (user, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var videos = new PlayVideos(folder);
+        PlayVideo Make(Guid owner, int year, byte mark)
+        {
+            var video = new PlayVideo(year, Convert.ToHexStringLower(Guid.NewGuid().ToByteArray()), 12, "Resumen", new(2026, 1, 2));
+            var place = videos.Open(owner, video.Secret);
+            File.WriteAllBytes(Path.Combine(place, "film.mp4"), [mark]);
+            File.WriteAllBytes(Path.Combine(place, "0.jpg"), [mark]);
+            // The daily cleaning can come while it is made.
+            videos.Clean();
+            videos.Add(owner, video, Path.Combine(place, "film.mp4"), Path.Combine(place, "0.jpg"));
+            videos.Close(place);
+            return video;
+        }
+        string Home(Guid owner) => Path.Combine(folder, owner.ToString("N"));
+        check(videos.List(user).Length == 0 && videos.Owners().Length == 0 && !videos.Remove(user) && !Directory.Exists(folder), "videos: nothing at first");
+        var given = videos.Open(user, new string('a', 32));
+        videos.Close(given);
+        check(!Directory.Exists(Home(user)), "videos: one that is not finished leaves nothing, not even a channel for the next start");
+        var first = Make(user, 2025, 1);
+        check(videos.List(user) is [var one] && one == first && File.ReadAllBytes(videos.Film(user, first)) is [1] && Directory.GetFileSystemEntries(Home(user)).Length == 3,
+            "videos: the video, its cover and the list");
+        var second = Make(user, 2025, 2);
+        check(videos.List(user) is [var two] && two == second && !File.Exists(videos.Film(user, first)) && !File.Exists(videos.Cover(user, first)), "videos: one for each year");
+        var older = Make(user, 2024, 3);
+        var hers = Make(other, 2025, 4);
+        videos = new(folder);
+        check(videos.List(user).Length == 2 && videos.List(other) is [var she] && she == hers && videos.Owners().Length == 2, "videos: they outlive a restart, each one with its owner");
+        check(videos.Remove(user, 2025) && !videos.Remove(user, 2025) && videos.List(user) is [var left] && left == older && !File.Exists(videos.Film(user, second)), "videos: withdrawn");
+        // Half of one, after a power cut.
+        Directory.CreateDirectory(Path.Combine(Home(user), "making-" + new string('b', 32)));
+        File.WriteAllText(Path.Combine(Home(user), new string('c', 32) + ".mp4"), "x");
+        videos = new(folder);
+        videos.Clean();
+        check(Directory.GetFileSystemEntries(Home(user)).Length == 3 && File.Exists(videos.Film(user, older)), "videos: what is left of an interrupted one goes");
+        File.Delete(videos.Film(other, hers));
+        check(new PlayVideos(folder).List(other).Length == 0, "videos: without its file there is no video");
+        File.WriteAllText(Path.Combine(Home(user), "videos.json"), "{");
+        videos = new(folder);
+        check(videos.List(user).Length == 0, "videos: a damaged list is an empty one");
+        videos.Clean();
+        videos.Remove(other);
+        check(videos.Remove(user) == false && videos.Owners().Length == 0, "videos: and nothing stays");
+
+        check(PlayFilm.Seconds("") == 5 && PlayFilm.Seconds(new('a', 100)) == 8 && PlayFilm.Seconds(new('a', 2000)) == 10, "videos: more time for what has more to read");
+        check(PlayFilm.List([5, 10]) == "ffconcat version 1.0\nfile 0.jpg\nduration 5\nfile 1.jpg\nduration 10\nfile 1.jpg\n", "videos: the screens in their order");
+        var before = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new("es-ES");
+        var pictures = PlayFilm.Pictures([5, 10]);
+        CultureInfo.CurrentCulture = before;
+        check(pictures[Array.IndexOf(pictures, "-vf") + 1].EndsWith(",fade=t=in:st=5:d=0.4:enable='between(t,5,5.4)',fade=t=out:st=14.6:d=0.4:enable='between(t,14.6,15)'", StringComparison.Ordinal)
+            && pictures[Array.IndexOf(pictures, "-t") + 1] == "15", "videos: each screen comes and goes, whatever the language of the server");
+        check(!pictures.Contains("-stream_loop") && Array.IndexOf(pictures, "-max_pixels") < Array.IndexOf(pictures, "-i"), "videos: with no music next to the pictures, and no picture larger than ours");
+        var music = PlayFilm.Music("/media/a.mp3", 15);
+        check(music[(Array.IndexOf(music, "-stream_loop"))..].Take(6).SequenceEqual(["-stream_loop", "-1", "-t", "15", "-i", "file:/media/a.mp3"]), "videos: a song that repeats has an end");
+        check(!PlayFilm.Music(null, 15).Contains("-stream_loop") && PlayFilm.Music(null, 15).Contains("anullsrc=r=48000:cl=stereo"), "videos: or silence");
+    }
+
+    private static void Links(Action<bool, string> check, string folder)
+    {
+        var clock = new Clock();
+        PlayLinks Open() => new(folder, clock);
+        var links = Open();
+        var (user, other, guest) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        (PlayLinkPage, byte[])[] Screens(params byte[] marks) => [.. marks.Select(m => (new PlayLinkPage("intro", "Año " + m), new byte[] { 0xFF, 0xD8, 0xFF, m }))];
+        check(links.List().Length == 0 && links.Find("") == null && !Directory.Exists(folder), "links: nothing at first");
+        var first = links.Create(user, null, "Yo", 2025, Screens(1, 2));
+        check(first.Token.Length == 32 && first.Expires == clock.Now.UtcDateTime.AddDays(30) && links.Find(first.Token) == first, "links: the secret opens it");
+        check(links.Image(first, 1) is [.., 2] && links.Image(first, 2) == null && links.Image(first, -1) == null, "links: only its pictures");
+        check(links.Find(first.Token[..31]) == null && links.Find(first.Token + "0") == null && links.Find(first.Id.ToString("N")) == null, "links: and nothing else does");
+        clock.Now = clock.Now.AddDays(10);
+        var again = links.Create(user, null, "Yo", 2025, Screens(3));
+        check(again.Token == first.Token && again.Expires > first.Expires && links.List().Length == 1 && links.Image(links.Find(first.Token)!, 0) is [.., 3],
+            "links: made again, the address already sent shows the new one");
+        check(Directory.GetDirectories(folder).Length == 1, "links: and the pictures of before are gone");
+        var others = new[] { links.Create(user, null, "Yo", 2024, Screens(4)), links.Create(other, null, "Otra", 2025, Screens(5)), links.Create(user, guest, "Ana", 2025, Screens(6)) };
+        check(others.Append(again).Select(l => l.Token).Distinct().Count() == 4, "links: one for each person and year");
+        check(links.Create(other, guest, "Ana", 2025, Screens(7)).Token == others[2].Token && links.List().Length == 4, "links: another administrator does not make a second one");
+        links = Open();
+        check(links.List().Length == 4 && links.Image(links.Find(first.Token)!, 0) is [.., 3] && links.Find(first.Token)!.Pages is [{ Key: "intro", Alt: "Año 3" }], "links: they outlive a restart");
+        check(links.Remove(l => l.Owner == user && l.Guest == null) && links.Find(first.Token) == null && links.Find(others[1].Token) != null, "links: withdrawn, it no longer opens");
+        check(!links.Remove(l => l.Owner == user) && Open().Find(first.Token) == null, "links: nor after a restart");
+        check(links.Create(user, null, "Yo", 2025, Screens(8)).Token != first.Token, "links: and a new one has another address");
+        // A power cut left one without its file, and another one was damaged.
+        Directory.CreateDirectory(Path.Combine(folder, Guid.NewGuid().ToString("N")));
+        var broken = Path.Combine(folder, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(broken);
+        File.WriteAllText(Path.Combine(broken, "link.json"), "{");
+        links = Open();
+        check(links.List().Length == 3, "links: half of one is not a link");
+        links.Clean();
+        check(Directory.GetDirectories(folder).Length == 3, "links: and goes");
+        // One that cannot be withdrawn now is said, and the others are withdrawn all the same.
+        var held = links.List()[0];
+        using (new FileStream(Path.Combine(folder, held.Id.ToString("N"), "link.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var said = false;
+            try { links.Remove(_ => true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { said = true; }
+            if (OperatingSystem.IsWindows()) check(said && links.List() is [var left] && left == held, "links: a failure does not look like a success");
+        }
+        links.Remove(_ => true);
+        check(links.List().Length == 0 && Directory.GetDirectories(folder).Length == 0, "links: and it can be tried again");
+        var late = links.Create(user, null, "Yo", 2025, Screens(9));
+        clock.Now = clock.Now.AddDays(30);
+        check(links.Find(late.Token) == null && links.List().Length == 0, "links: it ends after thirty days");
+        links.Clean();
+        check(Directory.GetDirectories(folder).Length == 0 && links.Owners().Length == 0, "links: and leaves nothing");
+    }
+
     private static void Files(Action<bool, string> check, string folder)
     {
         var user = Guid.NewGuid();
@@ -371,6 +485,22 @@ internal static class WrappedChecks
         new PlayImport(store, () => library).Start(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         check(store.Read(user, 2025).Length == 2, "wrapped: a cleaning that fails does not stop the import");
         Directory.Delete(store.ImportFile + ".tmp");
+
+        // Nothing to take out, so there is nothing to write either. The file can be long, and this is done on every start.
+        File.WriteAllLines(store.ImportFile, [Line(user, "u2"), "not json"]);
+        Directory.CreateDirectory(store.ImportFile + ".tmp");
+        check(!Fails(() => { try { store.Tidy(); } catch (UnauthorizedAccessException ex) { throw new IOException("", ex); } })
+            && File.ReadAllLines(store.ImportFile).Length == 2, "wrapped: a clean import file is not written again");
+        Directory.Delete(store.ImportFile + ".tmp");
+
+        // The years of an account are read once, and again only after something changes in it.
+        check(PlayYears.With(store, third, TimeZoneInfo.Utc) is [2025, 2026], "wrapped: the years of an account");
+        using (Lock(Of(third, "2026.jsonl")))
+            check(PlayYears.With(store, third, TimeZoneInfo.Utc) is [2025, 2026], "wrapped: are not read from the disk each time");
+        store.Add(third, Row("next", new(2028, 1, 1, 5, 0, 0, DateTimeKind.Utc)), false);
+        check(PlayYears.With(store, third, TimeZoneInfo.Utc) is [2025, 2026, 2028], "wrapped: a playback of another year is seen at once");
+        check(PlayYears.With(store, third, TimeZoneInfo.CreateCustomTimeZone("late", TimeSpan.FromHours(-14), "late", "late")) is [2025, 2026, 2027],
+            "wrapped: and so is another time zone");
 
         // What belongs to nobody. The rest of the folder is not touched.
         Directory.CreateDirectory(Path.Combine(folder, "notes"));
@@ -606,6 +736,14 @@ internal static class WrappedChecks
         Leave([.. Enumerable.Range(0, 5000).Select(i => Line(many, "m" + i, "2025-05-01T00:00:00Z"))]);
         var before = reads;
         check(import.Run().Imported == 5000 && Ids(many).Length == 5000 && reads == before + 1, "wrapped: a long history is read in parts, and the library once");
+        check(PlayYears.With(store, many, TimeZoneInfo.Utc) is [2025], "wrapped: its years are known");
+        // The same rows again far away in the file, in another part of it, and some new ones.
+        Leave([.. Enumerable.Range(0, 5000).Concat(Enumerable.Range(4000, 1500)).Concat(Enumerable.Range(0, 5500)).Select(i => Line(many, "m" + i, i < 5000 ? "2025-05-01T00:00:00Z" : "2024-05-01T00:00:00Z"))]);
+        check(import.Run().Imported == 500 && Ids(many).Length == 5500 && store.Years(many).Sum(y => File.ReadAllLines(Path.Combine(folder, many.ToString("N"), y + ".jsonl")).Length) == 5500,
+            "wrapped: a row that comes twice, however far, is written once");
+        check(PlayYears.With(store, many, TimeZoneInfo.Utc) is [2024, 2025], "wrapped: what is imported changes the years");
+        store.Erase(many, active.AddDays(30));
+        check(PlayYears.With(store, many, TimeZoneInfo.Utc) is [], "wrapped: and so does erasing");
     }
 
     private static void Years(Action<bool, string> check, string folder)

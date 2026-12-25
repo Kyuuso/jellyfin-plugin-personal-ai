@@ -1,10 +1,12 @@
 """Exercise a disposable loopback Jellyfin 12.4 instance. Never target a real server."""
+import base64
 import json
 import secrets
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 BASE = "http://127.0.0.1:19546"
@@ -16,7 +18,7 @@ client = 'MediaBrowser Client="Test", Device="Test", DeviceId="demo", Version="1
 checks = 0
 
 
-def api(path, method="GET", body=None, token=None, key=None, expect=(200, 204), auth=None):
+def api(path, method="GET", body=None, token=None, key=None, expect=(200, 204), auth=None, link=None):
     global checks
     headers = {"Content-Type": "application/json"}
     if token:
@@ -25,6 +27,8 @@ def api(path, method="GET", body=None, token=None, key=None, expect=(200, 204), 
         headers["Authorization"] = auth
     if key:
         headers["X-AI-Key"] = key
+    if link:
+        headers["X-Wrapped-Link"] = link
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
     try:
@@ -479,7 +483,7 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     api(f"/AI/Wrapped/Users/{admin_id}/{year}", token=admin, expect=(404,))
     agent = api("/AI/Keys", "POST", {"Name": "Agent", "Permissions": {"History": True}}, admin)
     for path in ("/AI/Wrapped", f"/AI/Wrapped/{year}", "/AI/Wrapped/Users", f"/AI/Wrapped/Users/{uid}/{year}",
-                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}"):
+                 "/AI/Wrapped/Guests", f"/AI/Wrapped/Guests/{uid}/{year}", "/AI/Wrapped/Links", "/AI/Wrapped/Videos"):
         api(path, key=agent["Key"], expect=(401, 403))
         api(path, token=admin, key=agent["Key"], expect=(403,))
     api("/AI/Keys/" + agent["Id"], "DELETE", token=admin)
@@ -488,6 +492,94 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     api("/AI/Wrapped/Users", token=server, expect=(403,))
     api("/Auth/Keys/" + server, "DELETE", token=admin)
 
+    # A link shows the pictures to whoever has its secret, without an account, and nothing else.
+    picture = b"\xff\xd8\xff\xe0 picture"
+    screen = {"Key": "intro", "Alt": "Uno", "Image": base64.b64encode(picture).decode()}
+    screens, create = {"Pages": [screen, {**screen, "Key": "summary", "Alt": "Dos"}]}, f"/AI/Wrapped/{year}/Link"
+    api(create, "POST", screens, expect=(401, 403))
+    api(create, "POST", screens, token=admin, expect=(404,))
+    api(f"/AI/Wrapped/{year - 1}/Link", "POST", screens, token, expect=(404,))
+    api(f"/AI/Wrapped/Guests/{uid}/{year}/Link", "POST", screens, token, expect=(403,))
+    api(f"/AI/Wrapped/Guests/{uid}/{year}/Link", "POST", screens, admin, expect=(404,))
+    for wrong in ({}, {"Pages": []}, {"Pages": [None]}, {"Pages": [screen] * 17}, {"Pages": [{**screen, "Key": "../x"}]},
+                  {"Pages": [{**screen, "Image": base64.b64encode(b"<svg onload=x>").decode()}]}, {"Pages": [{**screen, "Image": None}]}):
+        api(create, "POST", wrong, token, expect=(400,))
+    assert api("/AI/Wrapped/Links", token=token) == []
+    first = api(create, "POST", screens, token)["Token"]
+    link = api(create, "POST", screens, token)
+    assert link["Token"] == first and link["Name"] == "Demo" and link["Guest"] is False, "the address already sent still works"
+    with urllib.request.urlopen(BASE + "/AI/Wrapped/Shared?x=1", timeout=20) as page:
+        assert "text/html" in page.headers["Content-Type"] and "default-src 'none'" in page.headers["Content-Security-Policy"]
+        assert page.headers["Referrer-Policy"] == "no-referrer" and b"shared.js" in page.read()
+    assert b"X-Wrapped-Link" in api("/AI/Wrapped/shared.js")
+    seen = api("/AI/Wrapped/Shared/Data", link=first)
+    assert (seen["Name"], seen["Year"], [p["Alt"] for p in seen["Pages"]]) == ("Demo", year, ["Uno", "Dos"])
+    assert set(seen) == {"Name", "Year", "Expires", "Pages"}, "nothing else goes out"
+    assert api("/AI/Wrapped/Shared/1", link=first) == picture
+    for page, secret in (("Data", None), ("Data", "0" * 32), ("Data", first[:-1]), ("Data", link["Id"]), ("2", first), ("0", None), ("Data?link=" + first, None)):
+        api("/AI/Wrapped/Shared/" + page, link=secret, expect=(404,))
+    for path in (f"/AI/Wrapped/{year}", "/AI/Wrapped/Links", "/AI/Wrapped/Users"):
+        api(path, link=first, expect=(401, 403))
+    assert [l["Id"] for l in api("/AI/Wrapped/Links", token=token)] == [l["Id"] for l in api("/AI/Wrapped/Links", token=admin)] == [link["Id"]]
+    api("/AI/Wrapped/Links/" + link["Id"], "DELETE", expect=(401, 403))
+    api("/AI/Wrapped/Links/" + link["Id"], "DELETE", token=token)
+    api("/AI/Wrapped/Links/" + link["Id"], "DELETE", token=token, expect=(404,))
+    api("/AI/Wrapped/Shared/Data", link=first, expect=(404,))
+    link = api(create, "POST", screens, token)
+    assert link["Token"] != first
+    api("/AI/Wrapped/Links/" + link["Id"], "DELETE", token=admin)
+    api("/AI/Wrapped/Shared/Data", link=link["Token"], expect=(404,))
+    off = api(create, "POST", screens, token)["Token"]
+
+    # A video of the same screens, that Jellyfin shows as one more library of that account, and of no other.
+    one = ("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////"
+           "wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
+    frames, film = {"Pages": [{**screen, "Image": one}], "Tracks": [str(uuid.uuid4())]}, f"/AI/Wrapped/{year}/Video"
+    channel = lambda who: [v for v in api("/UserViews", token=who)["Items"] if v["Type"] == "Channel"]
+    state = lambda: [(v["Year"], v["State"]) for v in api("/AI/Wrapped/Videos", token=token)["Videos"]]
+
+    def made():
+        api(film, "POST", frames, token, expect=(202,))
+        for _ in range(120):
+            if state() != [(year, "Working")]:
+                break
+            time.sleep(0.25)
+        assert state() == [(year, "Ready")], state()
+        view = channel(token)
+        assert [v["Name"] for v in view] == ["Wrapped de Demo"] and channel(admin) == [], "without a restart"
+        return view[0]["Id"], api(f"/Items?parentId={view[0]['Id']}&userId={uid}", token=token)["Items"]
+
+    api(film, "POST", frames, expect=(401, 403))
+    api(film, "POST", frames, token=admin, expect=(404,))
+    api(f"/AI/Wrapped/{year - 1}/Video", "POST", frames, token, expect=(404,))
+    for wrong in ({}, {"Pages": []}, {"Pages": [screen] * 17}, {**frames, "Tracks": ["x"]}, {**frames, "Tracks": [str(uuid.uuid4())] * 4},
+                  {"Pages": [{**screen, "Image": base64.b64encode(b"<svg onload=x>").decode()}]}):
+        api(film, "POST", wrong, token, expect=(400,))
+    assert state() == [] and channel(token) == []
+    place, videos = made()
+    assert [v["Name"] for v in videos] == [f"Wrapped {year}"] and videos[0]["RunTimeTicks"] == 5 * 10**7
+    assert len(api(f"/Videos/{videos[0]['Id']}/stream?static=true", token=token)) > 1000
+    own = api(f"/Items?parentId={place}&userId={admin_id}", token=admin, expect=(200, 401, 403, 404))
+    assert not isinstance(own, dict) or not own.get("Items"), "nobody else lists it"
+    assert len(api(f"/Items?parentId={place}&userId={uid}", token=token)["Items"]) == 1, "and asking does not take it away"
+    again = made()[1]
+    assert len(again) == 1 and again[0]["Id"] != videos[0]["Id"]
+    api(f"/Items/{videos[0]['Id']}?userId={uid}", token=token, expect=(404,))
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", expect=(401, 403))
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=admin, expect=(404,))
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=token)
+    api(f"/AI/Wrapped/Videos/{year}", "DELETE", token=token, expect=(404,))
+    assert state() == [] and channel(token) == []
+    api(f"/Items/{again[0]['Id']}?userId={uid}", token=token, expect=(404,))
+    # A picture that cannot be read is said, and does not stay.
+    api(film, "POST", {"Pages": [screen]}, token, expect=(202,))
+    for _ in range(120):
+        if state() != [(year, "Working")]:
+            break
+        time.sleep(0.25)
+    assert state() == [(year, "Failed")] and channel(token) == []
+    made()
+
     # A title that the user can no longer see keeps its row, without its cover.
     policy.update(EnableAllFolders=False, EnabledFolders=[])
     api("/Users/" + uid + "/Policy", "POST", policy, admin)
@@ -495,8 +587,16 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     assert len(hidden["Rows"]) == 2 and hidden["Visible"] == []
     api("/AI/Wrapped", "POST", {"Enabled": False}, token)
     assert api("/AI/Wrapped", token=token)["Years"] and api("/AI/Wrapped/Users", token=admin) == []
+    api("/AI/Wrapped", "POST", {"Enabled": True}, token)
+    api("/AI/Wrapped/Shared/Data", link=off, expect=(404,))
+    assert state() == [] and channel(token) == [], "off takes the videos away"
+    made()
+    erased = api(create, "POST", screens, token)["Token"]
+    api("/AI/Wrapped/Shared/Data", link=erased)
     api("/AI/Wrapped", "DELETE", token=token)
-    assert api("/AI/Wrapped", token=token)["Years"] == []
+    assert api("/AI/Wrapped", token=token)["Years"] == [] and api("/AI/Wrapped/Links", token=admin) == []
+    api("/AI/Wrapped/Shared/Data", link=erased, expect=(404,))
+    assert state() == [] and channel(token) == [], "and so does erasing"
 
 
 if __name__ == "__main__":

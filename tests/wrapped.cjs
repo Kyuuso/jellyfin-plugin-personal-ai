@@ -333,12 +333,148 @@ async function screen() {
     assert.equal(doc.activeElement.id, 'opener', 'the focus goes back to what opened it');
 }
 
+// A link: what is sent to create it, and what somebody without an account sees.
+async function links() {
+    const doc = window.document, press = (node, key) => node.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    const until = async done => { for (let i = 0; i < 200 && !done(); i++) await wait(); assert.ok(done()); };
+    // The theme song of what was seen the most, after the own songs, and only of what has one.
+    const themed = (rows, more) => stats(rows, { Visible: ['s1', 's2', 'f1', 'c1'], Themes: { s1: 't1', f1: 't3' }, ...more }).tracks;
+    const seen = [film('F', '2026-03-01T10:00:00Z', 9000, { Item: 'f1' }), episode('Sin', 1, '2026-03-02T10:00:00Z', 9000, { SeriesItem: 's2' }), episode('Con', 1, '2026-03-02T10:00:00Z', 900, { SeriesItem: 's1' })];
+    same(themed(seen), ['t1', 't3'], 'the theme song of the series, and then of the films');
+    same(themed([...seen, song('C', 'G', '2026-03-02T10:00:00Z', { Item: 'c1' })]), ['c1', 't1', 't3'], 'the own songs go first');
+    same(themed(seen, { Visible: [] }), [], 'nothing of what cannot be seen');
+    same(themed(seen, { Themes: undefined }), [], 'a server without them');
+
+    const nights = [1, 2, 3].map(n => film('N' + n, `2026-05-0${n}T01:07:00Z`, 3600, { Finished: true, Item: 'secret-id' + n }));
+    const types = [];
+    window.HTMLCanvasElement.prototype.toBlob = function (done, type) { types.push(type); done(new window.Blob(['jpg'], { type })); };
+    let asked, sent, answer = true;
+    window.confirm = text => { asked = text; return answer; };
+    const link = { ask: '¿Seguro?', create: async pages => { sent = pages; return { address: 'https://example.test/x#1', about: 'Caduca pronto.' }; } };
+    const options = { url: path => path, token: () => 'mock', now: NOW };
+    const plainOne = await api.open(data(nights), options);
+    assert.equal(plainOne.node.querySelector('.link'), null, 'no button when it cannot be shared');
+    const shown = await api.open(data(nights, { Ranking: { Hours: [30, 3, 1], Place: 2 } }), { ...options, link });
+    const button = shown.node.querySelector('.link'), note = shown.node.querySelector('.note');
+    answer = false;
+    button.click(); await wait();
+    assert.ok(asked === '¿Seguro?' && !sent, 'it asks first');
+    answer = true;
+    written.length = 0;
+    button.click();
+    await until(() => note.querySelector('input'));
+    same(sent.map(p => p.Key), ['intro', 'time', 'films', 'night', 'summary'], 'every screen but the place among the others');
+    assert.ok(sent.every(p => p.Image === Buffer.from('jpg').toString('base64') && p.Alt) && types.every(t => t === 'image/jpeg'));
+    const drawn = written.map(w => w.text).join(' | ');
+    assert.ok(/Búho/.test(drawn) && !/3:07|Lo más tarde|Puesto/.test(drawn + JSON.stringify(sent)), 'neither at what time something began: ' + drawn);
+    assert.ok(!JSON.stringify(sent).includes('secret-id'), 'no ID of the library');
+    assert.match(note.textContent, /^Copia el enlace\. Caduca pronto\.$/);
+    assert.equal(note.querySelector('input').value, 'https://example.test/x#1');
+    note.querySelector('input').focus();
+    press(note.querySelector('input'), 'ArrowRight'); await wait();
+    assert.equal(shown.node.dataset.page, 'intro', 'the arrows move through the address');
+    let copied;
+    Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied = text; } } });
+    button.click();
+    await until(() => /^Enlace copiado/.test(note.textContent));
+    assert.equal(copied, 'https://example.test/x#1');
+    link.create = async () => { throw Error('No cabe.'); };
+    button.click();
+    await until(() => note.textContent === 'No cabe.');
+    shown.close();
+    assert.equal(shown.node.querySelector('.video'), null, 'no video when nobody can see it');
+
+    // The video for the apps: every screen, also the place among the others, with its two halves side by side.
+    const placed = [];
+    context.drawImage = (...all) => placed.push(all.slice(1));
+    // Something between 200 and 700, and between 1400 and 1500.
+    context.getImageData = (x, y, w, h) => {
+        const pixels = new Uint8ClampedArray(w * h * 4);
+        for (const [top, bottom, left, right] of [[200, 700, 100, 500], [1400, 1500, 100, 900]])
+            for (let row = top; row < bottom; row++) pixels.fill(255, (row * w + left) * 4, (row * w + right) * 4);
+        return { data: pixels };
+    };
+    const sizes = [], blob = window.HTMLCanvasElement.prototype.toBlob;
+    window.HTMLCanvasElement.prototype.toBlob = function (...all) { sizes.push([this.width, this.height]); blob.apply(this, all); };
+    const video = { ask: '¿Vídeo?', create: async (pages, tracks) => { sent = [pages, tracks]; return 'En marcha.'; } };
+    const filmed = await api.open(data([...nights, song('C', 'G', '2026-03-02T10:00:00Z', { Item: 'c1' })], { Visible: ['c1'], Ranking: { Hours: [30, 3, 1], Place: 2 } }), { ...options, video });
+    const film2 = filmed.node.querySelector('.video'), said = filmed.node.querySelector('.note');
+    sent = undefined;
+    answer = false;
+    film2.click(); await wait();
+    assert.ok(asked === '¿Vídeo?' && !sent, 'it asks first');
+    answer = true;
+    placed.length = 0;
+    film2.click();
+    await until(() => said.textContent === 'En marcha.');
+    same(sent[0].map(p => p.Key), filmed.pages.map(p => p.key), 'every screen');
+    assert.ok(sent[0].some(p => p.Key === 'ranking') && sizes.every(([w, h]) => w === 1920 && h === 1080), 'as wide as a television');
+    same(sent[1], ['c1'], 'and what plays');
+    // The first screen splits between the two: 400 x 500 and 800 x 100, in the middle of 1920.
+    same(placed.slice(0, 2), [[100, 200, 400, 500, 295, 330, 400, 500], [100, 1400, 800, 100, 825, 530, 800, 100]], 'one beside the other');
+    video.create = async () => { throw Error('Ya hay otro.'); };
+    film2.click();
+    await until(() => said.textContent === 'Ya hay otro.');
+    filmed.close();
+
+    // The page of the link has nothing behind, so it does not close.
+    const got = [], drawings = [];
+    let fail = true;
+    context.drawImage = (...all) => drawings.push(all.length);
+    const info = { Name: 'Ana', Year: 2026, Pages: [{ Key: 'intro', Alt: 'Uno' }, { Key: 'summary', Alt: 'Dos' }] };
+    const open = await api.shared(info, async page => { got.push(page); if (page === '1' && fail) throw Error(); return new window.Blob(['jpg']); });
+    const say = open.node.querySelector('.say');
+    await until(() => got.length === 2);
+    assert.ok(say.textContent === 'Uno' && drawings.at(-1) === 5, 'the picture is the screen');
+    assert.ok(!open.node.querySelector('.close') && !open.node.querySelector('.sound') && !open.node.querySelector('.link') && open.node.querySelector('.share'));
+    assert.equal(open.node.getAttribute('aria-modal'), null);
+    press(open.node, 'Escape');
+    window.dispatchEvent(new window.Event('pagehide'));
+    assert.ok(open.node.isConnected, 'it stays open');
+    const tab = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    open.node.dispatchEvent(tab);
+    assert.ok(!tab.defaultPrevented, 'and the focus can leave it');
+    written.length = 0;
+    press(open.node, 'ArrowRight'); await wait();
+    assert.ok(say.textContent === 'Dos' && /No se pudo cargar esta pantalla/.test(written.map(w => w.text).join(' ')));
+    fail = false;
+    press(open.node, 'ArrowLeft'); await wait();
+    press(open.node, 'ArrowRight'); await wait();
+    assert.equal(drawings.length, 3, 'what failed is asked for again');
+    same(got.filter(page => page === '0'), ['0'], 'and what did not, is not');
+    open.close();
+    delete context.drawImage;
+
+    // The page itself.
+    const visit = async (hash, reply) => {
+        const dom = new JSDOM(readFileSync('src/Web/shared.html', 'utf8').replace(/<script.*<\/script>/g, ''), { url: 'https://example.test/jellyfin/AI/Wrapped/Shared?x=1' + hash, runScripts: 'outside-only' });
+        const calls = [], shows = [];
+        dom.window.fetch = async (url, options) => { calls.push([String(url), options.headers['X-Wrapped-Link']]); return reply(String(url)); };
+        dom.window.PersonalAIWrapped = { shared: async (data, fetched) => { shows.push(data); await fetched('0'); } };
+        dom.window.eval(readFileSync('src/Web/shared.js', 'utf8'));
+        await wait();
+        const result = { calls, shows, text: dom.window.document.querySelector('p')?.textContent, title: dom.window.document.title };
+        dom.window.close();
+        return result;
+    };
+    const secret = 'ab'.repeat(16);
+    const good = await visit('#' + secret, () => ({ ok: true, json: async () => info, blob: async () => 'x' }));
+    same(good.calls, ['Data', '0'].map(what => ['https://example.test/jellyfin/AI/Wrapped/Shared/' + what, secret]), 'the secret is never in an address');
+    assert.ok(good.shows.length === 1 && good.text === undefined && good.title === 'Wrapped 2026 de Ana');
+    const ended = await visit('#' + secret, () => ({ ok: false, status: 404 }));
+    assert.match(ended.text, /ha caducado o se ha anulado/);
+    assert.match((await visit('#' + secret, () => ({ ok: false, status: 503 }))).text, /Ahora no se puede abrir/);
+    const none = await visit('', () => assert.fail());
+    assert.ok(!none.calls.length && /no es válido/.test(none.text));
+}
+
 (async () => {
     counting();
     abandoned();
     conditions();
     await words();
     await screen();
+    await links();
     window.close();
-    console.log('PASS - Wrapped counts, screens, sharing, music and keyboard');
+    console.log('PASS - Wrapped counts, screens, sharing, links, music and keyboard');
 })().catch(error => { console.error(error); process.exit(1); });

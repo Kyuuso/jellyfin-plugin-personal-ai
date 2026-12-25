@@ -41,7 +41,7 @@ internal static class PlayYears
     // Null when it cannot be read now.
     internal static int[]? With(PlayStore store, Guid owner, TimeZoneInfo zone)
     {
-        try { return [.. store.Years(owner).SelectMany(y => store.Read(owner, y)).Select(r => Local(r.Start, zone).Year).Distinct().Order()]; }
+        try { return store.LocalYears(owner, zone); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 

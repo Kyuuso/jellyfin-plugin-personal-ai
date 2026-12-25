@@ -26,6 +26,8 @@ internal sealed class PlayStore(string folder)
         internal PlaySettings? Settings;
         // The last row of each title, to know what a resumed playback continues.
         internal Dictionary<string, (string Group, bool Finished)>? Last;
+        // The years with something, so that opening the profile does not read the whole history again.
+        internal (TimeZoneInfo Zone, int[] Years)? Seen;
     }
 
     private readonly ConcurrentDictionary<Guid, Account> _accounts = new();
@@ -98,7 +100,8 @@ internal sealed class PlayStore(string folder)
                 if (resumed && last.TryGetValue(key, out var known) && (ending || !known.Finished)) row = row with { Group = known.Group };
                 last[key] = (row.Group, row.Finished);
             }
-            try { Append(RowsFile(owner, row.Start.Year), [row]); }
+            if (account.Seen is { } seen && !seen.Years.Contains(PlayYears.Local(row.Start, seen.Zone).Year)) account.Seen = null;
+            try { Append(RowsFile(owner, row.Start.Year), [row], flush: true); }
             catch
             {
                 account.Last = null;
@@ -108,17 +111,20 @@ internal sealed class PlayStore(string folder)
         }
     }
 
-    // Adds the rows that are not there yet, and returns them. If it stops halfway, the next time adds the rest.
-    internal PlayRow[] Import(Guid owner, IEnumerable<PlayRow> rows, Func<PlayRow, PlayRow> complete)
+    internal HashSet<string> Ids(Guid owner) => [.. Years(owner).SelectMany(y => Read(owner, y)).Select(r => r.Id)];
+
+    // Adds the rows whose ID is not in "known", which are the ones of before, and returns them. A long history comes in many
+    // parts, so MarkImported is what makes sure that they are on the disk. If it stops halfway, the next time adds the rest.
+    internal PlayRow[] Import(Guid owner, IEnumerable<PlayRow> rows, HashSet<string> known, Func<PlayRow, PlayRow> complete)
     {
         var account = Get(owner);
         lock (account)
         {
             if (Load(owner, account) is not { Enabled: true } settings) return [];
-            var known = Years(owner).SelectMany(y => Read(owner, y)).Select(r => r.Id).ToHashSet();
             var added = rows.Where(r => !(r.Start <= settings.ErasedAt) && known.Add(r.Id)).Select(complete).ToArray();
             account.Last = null;
-            foreach (var year in added.GroupBy(r => r.Start.Year)) Append(RowsFile(owner, year.Key), year);
+            account.Seen = null;
+            foreach (var year in added.GroupBy(r => r.Start.Year)) Append(RowsFile(owner, year.Key), year, flush: false);
             return added;
         }
     }
@@ -127,7 +133,12 @@ internal sealed class PlayStore(string folder)
     {
         var account = Get(owner);
         lock (account)
-            if (Load(owner, account) is { Enabled: true } settings) Save(owner, account, settings with { Imported = version });
+        {
+            if (Load(owner, account) is not { Enabled: true } settings) return;
+            foreach (var year in Years(owner))
+                using (var file = new FileStream(RowsFile(owner, year), FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) file.Flush(flushToDisk: true);
+            Save(owner, account, settings with { Imported = version });
+        }
     }
 
     // Changes when the file does. Null without a file.
@@ -145,7 +156,7 @@ internal sealed class PlayStore(string folder)
         return last;
     }
 
-    private static void Append(string path, IEnumerable<PlayRow> rows)
+    private static void Append(string path, IEnumerable<PlayRow> rows, bool flush)
     {
         using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
         file.SetLength(Whole(file));
@@ -157,7 +168,7 @@ internal sealed class PlayStore(string folder)
             lines.WriteByte((byte)'\n');
         }
         file.Write(lines.GetBuffer(), 0, (int)lines.Length);
-        file.Flush(flushToDisk: true);
+        file.Flush(flushToDisk: flush);
     }
 
     // The length without a last line that a power cut left unfinished.
@@ -173,6 +184,18 @@ internal sealed class PlayStore(string folder)
 
     internal int[] Years(Guid owner) => !Directory.Exists(Folder(owner)) ? [] : [.. Directory.EnumerateFiles(Folder(owner), "????.jsonl")
         .Select(f => int.TryParse(Path.GetFileNameWithoutExtension(f), out var year) ? year : 0).Where(y => y > 0).Order()];
+
+    internal int[] LocalYears(Guid owner, TimeZoneInfo zone)
+    {
+        var account = Get(owner);
+        lock (account)
+        {
+            if (account.Seen is { } seen && seen.Zone.Equals(zone)) return seen.Years;
+            int[] years = [.. Years(owner).SelectMany(y => Read(owner, y)).Select(r => PlayYears.Local(r.Start, zone).Year).Distinct().Order()];
+            account.Seen = (zone, years);
+            return years;
+        }
+    }
 
     internal PlayRow[] Read(Guid owner, int year)
     {
@@ -225,6 +248,7 @@ internal sealed class PlayStore(string folder)
                 // First, so that nothing is imported again if the rest fails.
                 Save(owner, account, new(ErasedAt: now));
                 account.Last = null;
+                account.Seen = null;
                 foreach (var year in Years(owner)) SafeFile.Erase(RowsFile(owner, year));
             }
         }
@@ -251,6 +275,7 @@ internal sealed class PlayStore(string folder)
                 account.Settings = new();
                 account.Loaded = true;
                 account.Last = null;
+                account.Seen = null;
                 if (Directory.Exists(Folder(owner))) Directory.Delete(Folder(owner), true);
             }
         }
@@ -262,36 +287,42 @@ internal sealed class PlayStore(string folder)
     // What a newer import file brought back after it was erased.
     internal void Tidy() => Prune((user, start) => !(Known(user)?.ErasedAt is { } erased && !(start > erased)));
 
+    internal Guid[] Accounts() => SafeFile.Owners(folder);
+
     // Also the ones that only have lines in the import file.
     internal Guid[] Owners()
     {
         lock (ImportGate)
-            return [.. SafeFile.Owners(folder), .. File.Exists(ImportFile) ? ImportLines().Select(l => Origin(l)?.User).OfType<Guid>().Distinct() : []];
+            return [.. Accounts(), .. File.Exists(ImportFile) ? ImportLines().Select(l => Origin(l)?.User).OfType<Guid>().Distinct() : []];
     }
 
     // Rewrites the import file without the rows that do not pass. A line without a readable user stays, since it may be of anyone.
+    // It can be long, so it is only written when there is something to take out.
     internal void Prune(Func<Guid, DateTime?, bool> keep)
     {
         lock (ImportGate)
         {
             if (!File.Exists(ImportFile)) return;
             var temp = ImportFile + ".tmp";
-            var removed = false;
+            // Half a copy that a power cut left.
+            if (File.Exists(temp)) File.Delete(temp);
+            if (!ImportLines().Any(Goes)) return;
             try
             {
                 using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write))
                 {
                     using (var writer = new StreamWriter(file, leaveOpen: true) { NewLine = "\n" })
-                        foreach (var line in File.ReadLines(ImportFile))
-                            if (Origin(line) is not { } origin || keep(origin.User, origin.Start)) writer.WriteLine(line);
-                            else removed = true;
+                        foreach (var line in ImportLines())
+                            if (!Goes(line)) writer.WriteLine(line);
                     file.Flush(flushToDisk: true);
                 }
-                if (removed) File.Move(temp, ImportFile, overwrite: true);
+                File.Move(temp, ImportFile, overwrite: true);
             }
             // Also when it stops halfway, so that half a copy never stays next to the file.
             finally { File.Delete(temp); }
         }
+
+        bool Goes(string line) => Origin(line) is { } origin && !keep(origin.User, origin.Start);
     }
 
     private sealed record Imported(string? User, JsonElement Start, string? Person = null);

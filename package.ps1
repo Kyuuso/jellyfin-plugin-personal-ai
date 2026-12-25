@@ -36,6 +36,8 @@ try {
     if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
     node --check src/Web/wrapped.js
     if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
+    node --check src/Web/shared.js
+    if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
 
     $dll = Get-Item -LiteralPath "src/bin/Release/net10.0/$($metadata.assemblies[0])"
     if ([Reflection.AssemblyName]::GetAssemblyName($dll.FullName).Version.ToString() -ne $version) {
