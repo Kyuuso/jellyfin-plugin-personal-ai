@@ -1257,6 +1257,18 @@ internal static class SyncChecks
             check(a.Leave(to, to, shown, from) && a.IsRestarted(to) == !(known && shown) && a.HasLost(to, _ => false) == (known && shown),
                 $"only the mark that was known is in the other file now, {known} {shown}");
         }
+        // The title gets another ID while the file that had the known event is still one of its files.
+        foreach (var (restarted, other) in new[] { (true, true), (true, false), (false, true) })
+        {
+            var (a, holder) = (new SyncAccount(), Guid.NewGuid());
+            a.Accept(from, ProgressPoint.New(Guid.NewGuid(), 1, movie, 40 * minute, false, now, []));
+            a.Files[from] = new(a.Known(from)!.Id, holder);
+            if (restarted) check(a.Restart(from, holder), "it is started again");
+            else a.Imported[from] = 10 * minute;
+            check(a.Move(from, to, -1, other ? file : holder, id => id == holder) && a.IsRestarted(to) == (restarted && other)
+                && a.Files.Single() is { } left && left.Key == to && left.Value.File == holder && a.Imported.Count == 0,
+                $"it is still started again only if another file shows the title, {restarted} {other}");
+        }
         // The clock of the server where the user chose may be behind, or what was chosen is older than the choice.
         foreach (var dates in new (int Choice, int Event)[] { (5, 0), (0, 5) })
         {

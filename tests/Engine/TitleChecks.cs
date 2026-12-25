@@ -577,6 +577,31 @@ internal static class TitleChecks
             check(b.Show(1) == (rate || played < 0 ? known : "B=60") && a.Account.Conflicts.Count == 0,
                 $"nothing is removed nor asked, whatever another version had, played {played}, plugin {plugin}, watched {watched}, rate {rate}: {Files(a, 1)} {b.Show(1)} {a.Account.Conflicts.Count}");
         }
+        // The title that was started again gets another ID before the version that was watched long ago is deleted.
+        foreach (var rate in new[] { true, false })
+        {
+            var (net, a, b) = await Two();
+            using var _ = net;
+            var (version, watched) = (a.Version(1), a.Version(1));
+            a.Quiet(watched, true, 0, DateTime.UtcNow.AddDays(-300));
+            await net.Poll();
+            a.Play(version, 50);
+            await net.Poll();
+            a.Begin(version);
+            a.Play(version, 0);
+            await net.Poll();
+            a.Delete(1);
+            a.Join(version, null);
+            a.Join(watched, version);
+            await net.Poll();
+            a.Delete(watched);
+            await net.Poll();
+            if (rate) a.Rate(version, 8);
+            else b.Play(1, 60);
+            await net.Poll();
+            check(b.Show(1) == (rate ? "B=50" : "B=60") && a.Account.Conflicts.Count == 0,
+                $"a title started again is still so with another ID, rate {rate}: {b.Show(1)} {a.Account.Conflicts.Count}");
+        }
         // A program, or another plugin, empties every file of the title.
         foreach (var plugin in new[] { false, true })
             foreach (var played in new[] { -1, 50 })

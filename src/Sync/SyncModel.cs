@@ -691,12 +691,15 @@ internal sealed record SyncAccount
             && (Known(to) is not { } earlier || later.Dominates(earlier)) && !Conflicts.Any(c => c.Item == to));
 
     // Jellyfin gives a title another ID when its file is replaced by one with another name. "file" is the one with the state
-    // that the title shows now.
-    internal bool Move(Guid from, Guid to, long shown, Guid file)
+    // that the title shows now. A title that was started again still is while the file that was emptied is one of its files, which
+    // "within" says, whatever another one shows.
+    internal bool Move(Guid from, Guid to, long shown, Guid file, Func<Guid, bool>? within = null)
     {
         if (!Movable(from, to, shown)) return false;
-        var kept = shown == Expected(from);
-        var holder = kept ? file : Holder(from);
+        var holder = Holder(from);
+        var again = IsRestarted(from) && holder != file && within?.Invoke(holder) == true;
+        var kept = again || shown == Expected(from);
+        if (kept && !again) holder = file;
         void Rekey<T>(Dictionary<Guid, T> values)
         {
             values.Remove(to);

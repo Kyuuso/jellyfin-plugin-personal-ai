@@ -275,7 +275,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             var state = versions.TryGetValue(to, out var last) && last.VersionId == from ? last : values[to];
             if (account.Movable(from, to, Playback(state.UserData).Value)) moves.Add((from, to, Playback(state.UserData).Value, state.VersionId));
         }
-        if (moves.Count > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To, m.Shown, m.File)));
+        if (moves.Count > 0) store.UpdateExisting(user.Id, a => moves.Count(m => a.Move(m.From, m.To, m.Shown, m.File, Within(titles.First(t => t.Id == m.To), user))));
     }
 
     internal SyncFrame Restrict(User user, LinkRules rules, SyncFrame frame)
