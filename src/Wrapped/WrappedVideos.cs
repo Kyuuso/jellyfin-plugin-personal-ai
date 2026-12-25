@@ -10,7 +10,7 @@ namespace Jellyfin.Plugin.PersonalAI.Wrapped;
 
 // Every user who has the Wrapped on gets the video of a year when it ends, without asking. Jellyfin has no yearly tasks, so this one
 // looks every night for who has none: the first night of the year it is everybody. Public, because Jellyfin only finds those.
-public sealed class WrappedVideos(IServiceProvider services, IUserManager users, ILibraryManager library, ILogger<WrappedVideos> logger) : IScheduledTask
+public sealed class WrappedVideos(IServiceProvider services) : IScheduledTask
 {
     public string Name => "Crear los vídeos del Wrapped";
     public string Key => "PersonalAIWrappedVideos";
@@ -20,36 +20,74 @@ public sealed class WrappedVideos(IServiceProvider services, IUserManager users,
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [new() { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = TimeSpan.FromHours(4).Ticks }];
 
-    public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
+    public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken) =>
+        services.GetRequiredService<PlayYearly>().Run(past: false, progress, cancellationToken);
+}
+
+// For an administrator who wants the years of before too. It only runs when asked.
+public sealed class WrappedPastVideos(IServiceProvider services) : IScheduledTask
+{
+    public string Name => "Crear los vídeos del Wrapped de todos los años";
+    public string Key => "PersonalAIWrappedPastVideos";
+    public string Category => "Personal AI";
+    public string Description => "Crea los vídeos que falten de todos los años terminados a quien tenga activado el Wrapped, también los que alguien haya quitado. "
+        + "No tiene horario: ejecútala cuando quieras.";
+
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [];
+
+    public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken) =>
+        services.GetRequiredService<PlayYearly>().Run(past: true, progress, cancellationToken);
+}
+
+internal sealed class PlayYearly(PlayStore store, PlayVideos videos, PlayFilms films, PlaySummary summary, IUserManager users, ILibraryManager library,
+    ILogger<PlayYearly> logger)
+{
+    // Both tasks can be asked for at the same time, and each account has one video in the making.
+    private readonly SemaphoreSlim _one = new(1, 1);
+
+    // The last finished year of whoever was not given it yet or, with "past", every finished year without a video.
+    internal async Task Run(bool past, IProgress<double> progress, CancellationToken ct)
     {
-        var (store, videos, films) = (services.GetRequiredService<PlayStore>(), services.GetRequiredService<PlayVideos>(), services.GetRequiredService<PlayFilms>());
-        var year = DateTime.Now.Year - 1;
-        User[] all = [.. users.GetUsers().Where(u => store.Enabled(u.Id))];
-        for (var i = 0; i < all.Length; i++)
+        await _one.WaitAsync(ct);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            progress.Report(100d * i / all.Length);
-            var user = all[i];
-            // What goes wrong with one does not leave the rest without theirs, and is tried again the next night.
-            try
+            var last = DateTime.Now.Year - 1;
+            User[] all = [.. users.GetUsers().Where(u => store.Enabled(u.Id))];
+            for (var i = 0; i < all.Length; i++)
             {
-                if (store.Settings(user.Id)?.Filmed >= year || PlayYears.With(store, user.Id, TimeZoneInfo.Local) is not { } years || !years.Contains(year)) continue;
-                if (videos.List(user.Id).Any(v => v.Year == year)) store.Filmed(user.Id, year);
-                else if (films.Now(user.Id) is null or { Failed: true }) await Make(user, year, year == years.Min(), films, cancellationToken);
+                var user = all[i];
+                int[] years = [.. (PlayYears.With(store, user.Id, TimeZoneInfo.Local) ?? []).Order()];
+                int[] wanted = past ? [.. years.Where(y => y <= last)] : store.Settings(user.Id)?.Filmed >= last ? [] : [.. years.Where(y => y == last)];
+                for (var j = 0; j < wanted.Length; j++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress.Report(100d * (i + (double)j / wanted.Length) / all.Length);
+                    await Give(user, wanted[j], wanted[j] == years[0], ct);
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // The interpreter has its own exception for this.
-                cancellationToken.ThrowIfCancellationRequested();
-                logger.LogWarning("Wrapped could not draw the video of a user ({Kind})", ex.GetType().Name);
-            }
+            progress.Report(100);
         }
-        progress.Report(100);
+        finally { _one.Release(); }
     }
 
-    private async Task Make(User user, int year, bool first, PlayFilms films, CancellationToken ct)
+    // What goes wrong with one does not leave the rest without theirs, and is tried again the next night.
+    private async Task Give(User user, int year, bool first, CancellationToken ct)
     {
-        var summary = services.GetRequiredService<PlaySummary>();
+        try
+        {
+            if (videos.List(user.Id).Any(v => v.Year == year)) store.Filmed(user.Id, year);
+            else if (films.Now(user.Id) is null or { Failed: true }) await Make(user, year, first, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The interpreter has its own exception for this.
+            ct.ThrowIfCancellationRequested();
+            logger.LogWarning("Wrapped could not draw the video of a user ({Kind})", ex.GetType().Name);
+        }
+    }
+
+    private async Task Make(User user, int year, bool first, CancellationToken ct)
+    {
         if (summary.Of(user, year) is not { } data) return;
         // Playing something goes first.
         var (pages, tracks) = await Task.Factory.StartNew(() =>

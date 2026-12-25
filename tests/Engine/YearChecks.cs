@@ -80,9 +80,9 @@ internal static class YearChecks
                 new PlayLinks(Path.Combine(folder, "links"), TimeProvider.System), Double.Of<IMediaEncoder>(("get_EncoderPath", _ => Path.Combine(folder, "none"))),
                 Double.Of<IHostApplicationLifetime>(), NullLogger<PlayFilms>.Instance);
             var database = Double.Of<IDbContextFactory<JellyfinDbContext>>();
-            using var services = new ServiceCollection().AddSingleton(store).AddSingleton(videos).AddSingleton(films)
-                .AddSingleton(new PlaySummary(store, new PlayGuests(store, () => []), new PlayLibrary(database), users, library, Double.Of<IUserDataManager>(), database)).BuildServiceProvider();
-            var task = new WrappedVideos(services, users, library, NullLogger<WrappedVideos>.Instance);
+            var summary = new PlaySummary(store, new PlayGuests(store, () => []), new PlayLibrary(database), users, library, Double.Of<IUserDataManager>(), database);
+            using var services = new ServiceCollection().AddSingleton(new PlayYearly(store, videos, films, summary, users, library, NullLogger<PlayYearly>.Instance)).BuildServiceProvider();
+            var task = new WrappedVideos(services);
             var said = new List<double>();
             await task.ExecuteAsync(new Told(said), default);
             check(films.Now(one) is { Failed: true } job && job.Year == year && films.Now(two) != null, "yearly: whoever has the year and no video, one after another");
@@ -96,6 +96,18 @@ internal static class YearChecks
             var stopped = false;
             try { await task.ExecuteAsync(new Told(said), new(true)); } catch (OperationCanceledException) { stopped = true; }
             check(stopped, "yearly: it can be stopped");
+            // Every year of before, only when asked. The last one that was tried is the one that is left as failed.
+            var past = new WrappedPastVideos(services);
+            foreach (var user in all) await films.Remove(user.Id);
+            store.Enable(two, false, last);
+            store.Add(one, Row("Una", older), false);
+            store.Add(one, Row("Una", new(year + 1, 1, 2, 12, 0, 0, DateTimeKind.Utc)), false);
+            said.Clear();
+            await past.ExecuteAsync(new Told(said), default);
+            check(films.Now(one)?.Year == year && said.Count == 6 && said[^1] == 100 && said.SequenceEqual(said.Order()), "yearly: with every finished year, and not the one of now");
+            check(films.Now(none)?.Year == year - 1 && films.Now(removed)?.Year == year, "yearly: also the older ones, and the one that was removed");
+            check(films.Now(two) == null && films.Now(off) == null, "yearly: but nothing of who has it off");
+            check(!past.GetDefaultTriggers().Any() && past.Key != task.Key && past.Name != task.Name, "yearly: and it has no hour");
             check(task.GetDefaultTriggers().Single() is { TimeOfDayTicks: > 0 }, "yearly: every night, because Jellyfin has no yearly tasks");
         }
         finally { Directory.Delete(folder, true); }

@@ -626,6 +626,9 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
         time.sleep(0.25)
     assert task["LastExecutionResult"]["Status"] == "Completed" and state() == [(year, "Ready")]
 
+    past = next(t for t in api("/ScheduledTasks", token=admin) if t["Key"] == "PersonalAIWrappedPastVideos")
+    assert past["Category"] == "Personal AI" and past["Triggers"] == [], "the one of every year only runs when asked"
+
     # A title that the user can no longer see keeps its row, without its cover.
     policy.update(EnableAllFolders=False, EnabledFolders=[])
     api("/Users/" + uid + "/Policy", "POST", policy, admin)

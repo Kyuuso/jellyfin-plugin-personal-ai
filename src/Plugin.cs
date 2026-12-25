@@ -62,6 +62,7 @@ public sealed class Services : IPluginServiceRegistrator
         services.AddSingleton<PlayChannels>();
         services.AddSingleton<PlayFilms>();
         services.AddSingleton<PlaySummary>();
+        services.AddSingleton<PlayYearly>();
         AddChannels(services);
         services.AddSingleton<PlayLibrary>();
         services.AddSingleton(provider => new PlayImport(provider.GetRequiredService<PlayStore>(), provider.GetRequiredService<PlayLibrary>().Titles));
