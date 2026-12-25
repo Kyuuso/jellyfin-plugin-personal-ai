@@ -1,9 +1,11 @@
 """Build the disposable Docker configuration. Run from repository root with python -I."""
 import base64
 import json
+import os
 import secrets
 import shutil
 import subprocess as sub
+import time
 from pathlib import Path
 
 w = Path('.work/cluster')
@@ -77,8 +79,12 @@ for s in 'abcd':
                       MalId='lab-mal', MalRedirectUri='http://localhost:8765/callback'),
                   Jellyfin=[dict(Name='D', Url='https://d.pai.test/d')])
     if s != 'd': (d/'keys/sync.json').write_text(json.dumps(config))
-    if s == 'c': (d/'keys/anime-lists.json').write_text(json.dumps({'$meta': {'schema_version': '3.0.0'},
+    if s == 'c':
+        # Old enough to look for another, which is not possible here.
+        table = d/'keys/anime-lists.json'
+        table.write_text(json.dumps({'$meta': {'schema_version': '3.0.0'},
         'tvdb_show:77522:s2': {'anilist:333': {'1-2': '1-2'}}, 'tvdb_show:77522:s3': {'anilist:444': {'1-12': '1-12'}}}))
+        os.utime(table, (time.time()-172800,)*2)
     if s == 'c':
         exclusive = d/'media/Remote Only (2026) [tmdbid-86753]'
         exclusive.mkdir()

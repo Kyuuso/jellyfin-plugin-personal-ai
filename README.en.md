@@ -4,7 +4,7 @@ Personal keys for AI agents, sync between Jellyfin servers, Seerr requests and a
 
 Version 2.0 adds [availability checks before Seerr requests](docs/SEERR.md#antes-de-pedir-una-copia). Agents with the separate availability permission can look up copies, video quality and individual episodes across authorized accounts. When a copy exists or a server cannot be checked, only the account owner can approve the request in Jellyfin.
 
-It also links Jellyfin accounts, with permissions for each direction and library. It includes Quick Connect for servers without the plugin, optional Trakt, AniList and MyAnimeList connections, and Letterboxd CSV files. The providers have only been tested with simulated responses. See the [setup and limitations](docs/LOCAL-SYNC.md), in Spanish, before turning it on.
+It also links Jellyfin accounts, with permissions for each direction and library. It includes Quick Connect for servers without the plugin, optional Trakt, AniList and MyAnimeList connections, and Letterboxd CSV files. On AniList and MyAnimeList, every anime season, film and special goes to its own entry, thanks to [anibridge-mappings](https://github.com/anibridge/anibridge-mappings) (MIT). The providers have only been tested with simulated responses. See the [setup and limitations](docs/LOCAL-SYNC.md), in Spanish, before turning it on.
 
 The section in the profile is called **Jellyfin Personal Sync & AI**. Up to 1.5 it was **Integraciones de IA**. The catalog and the list of plugins still use **Personal AI**. The `/AI` routes and data directory are unchanged.
 

@@ -4,7 +4,7 @@ Claves personales para agentes de IA, sincronización entre servidores de Jellyf
 
 La 2.0 [consulta la disponibilidad antes de pedir contenido](docs/SEERR.md#antes-de-pedir-una-copia). La IA puede localizar películas, calidades y episodios por identificador en tus cuentas autorizadas. Si ya hay una copia o algún servidor no responde, el perfil te permite decidir antes del envío a Seerr.
 
-También permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. Los proveedores externos solo se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de activarla.
+También permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. En AniList y MyAnimeList, cada temporada, película y especial de anime va a su ficha gracias a [anibridge-mappings](https://github.com/anibridge/anibridge-mappings) (MIT). Los proveedores externos solo se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de activarla.
 
 El apartado del perfil se llama **Jellyfin Personal Sync & AI**. Hasta la 1.5 era **Integraciones de IA**. En el catálogo y en la lista de plugins sigue siendo **Personal AI**. Las rutas `/AI` y el directorio de datos se conservan.
 
