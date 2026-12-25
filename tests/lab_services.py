@@ -84,7 +84,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
             return self.seerr()
         if self.headers.get("Authorization") == "Bearer fixture-mal":
             if self.path.startswith('/v2/anime/52?'):
-                return self.send(dict(id=52,media_type="tv",num_episodes=12,my_list_status=dict(
+                return self.send(dict(id=52,title='Fixture',media_type="tv",num_episodes=12,my_list_status=dict(
                     status='watching',num_episodes_watched=written('mal'))))
             if self.path.startswith('/v2/users/@me?'):
                 return self.send(dict(id=987,name='TestMAL'))
@@ -131,6 +131,17 @@ class Mock(http.server.BaseHTTPRequestHandler):
             return self.send(dict(access_token='fixture-mal',refresh_token='refresh-mal',expires_in=3600))
         body = json.loads(raw)
         if self.path == '/' and self.headers.get('Authorization') == 'Bearer lab-ani-token':
+            # The entries of the seasons. They remember what they are given, and the test reads it.
+            lists = Path('/tmp/ani-lists.json')
+            if body.get('variables', {}).get('id') in (333, 444):
+                known = json.loads(lists.read_text())
+                entry, values = known[str(body['variables']['id'])], body['variables']
+                if 'SaveMediaListEntry' in body['query']:
+                    entry.update(progress=values['n'], status=values.get('s', entry['status']), repeat=values.get('r', entry['repeat']))
+                    lists.write_text(json.dumps(known))
+                    return self.send(dict(data=dict(SaveMediaListEntry=dict(progress=entry['progress']))))
+                return self.send(dict(data=dict(Media=dict(episodes=entry['episodes'], format='TV', title=dict(userPreferred='Season'),
+                    mediaListEntry=dict(progress=entry['progress'], status=entry['status'], repeat=entry['repeat']) if entry['status'] else None))))
             if 'SaveMediaListEntry' in body['query']:
                 count = body['variables'].get('n')
                 if body['variables'] != dict(id=222,n=count,s='CURRENT') or count not in (1,3):return self.send({},400)
@@ -138,8 +149,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
                     print(count,file=log)
                 return self.send({"data":{"SaveMediaListEntry":{"progress":count}}})
             if 'mediaListEntry' in body['query']:
-                return self.send({"data":{"Media":{"episodes":12,"mediaListEntry":
-                    {"progress":written('ani'),"status":"CURRENT"}}}})
+                return self.send({"data":{"Media":{"episodes":12,"format":"TV","title":{"userPreferred":"Fixture"},"mediaListEntry":
+                    {"progress":written('ani'),"status":"CURRENT","repeat":0}}}})
             return self.send({"data":{"Viewer":{"id":123,"name":"TestAniList"}}})
         if self.headers.get('trakt-api-key') != 'fixture-client':
             return self.send({},403)

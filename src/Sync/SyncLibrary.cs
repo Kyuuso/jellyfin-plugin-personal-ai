@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Jellyfin.Data;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations;
@@ -105,6 +106,9 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     private Func<Guid, bool> Within(BaseItem item, User user) => id => library.GetItemById(id) is { } file && Main(file, user)?.Id == item.Id
         && (item is Video { PrimaryVersionId: null } || file.IsVisibleStandalone(user));
 
+    // What is being played now and has got past its half.
+    private readonly ConcurrentDictionary<(Guid User, Guid Item), byte> _halfway = new();
+
     private static bool Same(ProgressPoint p, UserItemData d) =>
         p.Played == d.Played && (d.Played || p.Position == d.PlaybackPositionTicks);
 
@@ -139,7 +143,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // from before the connection.
         var again = !main && !playback.Played && data.GetUserData(user, item) is { Played: true };
         if (again) playback = playback with { Played = true };
-        Put(account => account.Observe(item.Id, Describe(item), playback, again && args.SaveReason != UserDataSaveReason.Import ? LocalChange.Start : args.SaveReason switch
+        // Seeking to the end is not watching it. What the player says on the way tells them apart.
+        var whole = false;
+        if (args.SaveReason == UserDataSaveReason.PlaybackStart) _halfway.TryRemove((user.Id, item.Id), out _);
+        else if (args.SaveReason == UserDataSaveReason.PlaybackProgress && args.UserData.PlaybackPositionTicks * 2 > args.Item.RunTimeTicks) _halfway[(user.Id, item.Id)] = 0;
+        else if (args.SaveReason == UserDataSaveReason.PlaybackFinished) whole = _halfway.TryRemove((user.Id, item.Id), out _);
+        Put(account => (whole && !again && account.Repeat(item.Id, Describe(item), playback, DateTimeOffset.UtcNow)) | account.Observe(item.Id, Describe(item), playback, again && args.SaveReason != UserDataSaveReason.Import ? LocalChange.Start : args.SaveReason switch
         {
             UserDataSaveReason.TogglePlayed => LocalChange.Mark,
             UserDataSaveReason.UpdateUserData => LocalChange.Edit,
@@ -174,39 +183,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var source = entries.DistinctBy(e => e.Kind + "/" + string.Join("/", e.Ids.OrderBy(p => p.Key))).ToArray();
         if (source.Length == 0) return ([], 0);
         var matches = catalog.Resolve(source.Select(e => new ImportInput(e.Kind, ProviderIds: e.Ids)).ToArray(), false, partial: true).Results;
-        var series = matches.Where(m => m.Id != null && source[m.Index] is { Kind: "Series", Score: null })
-            .GroupBy(m => Guid.Parse(m.Id!)).ToDictionary(g => g.Key, g => g.Max(m => source[m.Index].Episodes));
-        IEnumerable<Guid> EpisodeIds()
-        {
-            if (series.Count == 0) yield break;
-            using var db = database.CreateDbContext();
-            var parents = series.Keys.ToArray();
-            var children = db.Set<BaseItemEntity>().AsNoTracking()
-                .Where(e => e.SeriesId != null && parents.Contains(e.SeriesId.Value));
-            // Keep the per-series safety limit without dropping other series on the same page.
-            var allowed = children.GroupBy(e => e.SeriesId).Where(g => g.Count() <= 5000).Select(g => g.Key).ToArray();
-            var candidates = children.Where(e => allowed.Contains(e.SeriesId) && e.Type == typeof(Episode).FullName
-                && e.ParentIndexNumber == 1 && e.IndexNumber > 0).Select(e => new { e.Id, e.SeriesId, e.IndexNumber });
-            foreach (var e in candidates)
-                if (e.IndexNumber <= series[e.SeriesId!.Value]) yield return e.Id;
-        }
-        var episodes = ProviderImport.Episodes(EpisodeIds(), ids => catalog.Visible(ids).Values.OfType<Episode>()
-            .Where(e => e.ParentIndexNumber == 1 && e.IndexNumber is > 0)
-            .Select(e => (e.SeriesId, MediaKey.LastOf(e.IndexNumber, e.IndexNumberEnd) ?? e.IndexNumber!.Value, e.Id)));
         var inputs = new List<(Guid Id, string Type, double? Rating)>();
         int skipped = 0;
         foreach (var m in matches)
         {
             if (m.Id == null) { skipped++; continue; }
-            var entry = source[m.Index];
-            if (entry.Kind == "Series" && !entry.Score.HasValue)
-            {
-                var before = inputs.Count;
-                foreach (var ep in episodes[Guid.Parse(m.Id)].TakeWhile(e => e.Number <= entry.Episodes))
-                    inputs.Add((ep.Id, "Episode", null));
-                if (before == inputs.Count) skipped++;
-            }
-            else inputs.Add((Guid.Parse(m.Id), entry.Kind, entry.Score));
+            inputs.Add((Guid.Parse(m.Id), source[m.Index].Kind, source[m.Index].Score));
         }
         var changed = ProviderImport.Changes(inputs, chunk => catalog.Resolve(chunk, true).Rows, id => excluded.Length == 0 ||
             (library.GetItemById(id) is { } item && !Excluded(item, excluded)));

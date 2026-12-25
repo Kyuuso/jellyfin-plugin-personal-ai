@@ -30,8 +30,9 @@ async function run() {
     let prompt;
     const last = new Date().getFullYear() - 1;
     let another = false;
+    let syncOff, titles, noEntry = false, extra = [], keyed = {Mal:true,Trakt:true,AniList:'123'};
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false, theirs = [], tooLarge = '';
+    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false, theirs = [], tooLarge = '', admitted = [], shutOut = '';
     let full = false, removed = false, hold, keys = [], listed = false;
     let keysFail = false, halfErased = false, preview;
     let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
@@ -88,6 +89,7 @@ async function run() {
         else if (path === 'GET Sync' && withdrawn) body = { Enabled: true, Name: 'A', Restricted: true, Jellyfin: { Links: [] },
             Links: withdrawn.length > 0 ? [] : [{Id:'link-1',Peer:'B'}],
             Services: { Connections: withdrawn.length > 1 ? [] : [{Provider:1,Session:'trakt-1'}] } };
+        else if (path === 'GET Sync' && syncOff) body = syncOff;
         else if (path === 'GET Sync') body = { Enabled: true, Name: 'A', Peers: ['B'],
             Waiting: waiting ? [draft] : [],
             Reviewed: reviewed ? [draft] : [],
@@ -95,7 +97,7 @@ async function run() {
             Jellyfin:{Servers:['D'],Links:remote ? [{Server:'D',Session:'session-1',Name:'Other <img src=x>',Mode:'Future',
                 Rules:remoteRules,Sent:0,Received:0,Conflicts:0}] : []},
             Folders: [{Id:'folder',Name:'Movies <img src=x>'}],
-            Services:{Mal:true,Trakt:true,AniList:'123', Connections:[{Provider:1,Session:'trakt-1',Name:'Tester',Mask:0,Minutes:15,
+            Services:{...keyed, Connections:[...extra,{Provider:1,Session:'trakt-1',Name:'Tester',Mask:0,Minutes:15,
                 Ready:true,IncludeLinked:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0}]},
             Links: linked ? [{ Peer: 'B', Id: '456', Rules:rules }] : [], Offline: [], Pending: 0,
             Conflicts: linked && keepLocal ? [{ Item:'movie', Title:'Film', Version:'snapshot',
@@ -126,9 +128,17 @@ async function run() {
             body = options.Provider === 1 ? {Url:'https://trakt.tv/activate', UserCode:'TRAKT-CODE'} : {Url:'https://myanimelist.net/v1/oauth2/authorize?state=fixture'};
         } else if (path === 'POST Sync/Services/Poll') {
             options = JSON.parse(opts.body);
-            if (another) return {ok:false,status:422};
+            if (another) return {ok:false,status:another};
             body = {Connected:true};
         } else if (path === 'POST Sync/Services/Connect') options = JSON.parse(opts.body);
+        else if (path === 'POST Sync/Services/Titles') { options = JSON.parse(opts.body); body = titles; }
+        else if (/^POST Sync\/Services\/(Match|Unmatch|Again)$/.test(path)) {
+            options = {...JSON.parse(opts.body), Operation:path.split('/')[2]};
+            if (noEntry) return {ok:false,status:404};
+            if (path.endsWith('Again')) extra[0].Again = [];
+            else titles[0].Fixes = path.endsWith('/Match') ? [{Entry:options.Entry,Title:'Other <img src=x>',From:options.From,Start:options.Start}] : [];
+            if (path.endsWith('/Match')) body = {Title:'Other'};
+        }
         else if (path === 'POST Sync/Services/Settings') options = JSON.parse(opts.body);
         else if (path === 'DELETE Imports/123') removed = true;
         else if (path === 'POST Letterboxd/Import') {
@@ -182,6 +192,12 @@ async function run() {
             const sent = JSON.parse(opts.body);
             assert.deepEqual(sent, {Pages:[{Key:'intro'}],Tracks:['t1']});
             theirs = theirs.map(one => one.Id === who ? {...one, Videos:[{Year:+year,State:'Working'}]} : one);
+        }
+        else if (/^POST Wrapped\/Users\/\w+\/Channel$/.test(path)) {
+            const who = path.split('/')[2];
+            if (who === shutOut) return {ok:false,status:500};
+            admitted.push(who);
+            theirs = theirs.map(one => one.Id === who ? {...one, Hidden:false} : one);
         }
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped' && halfErased) { yearly = {...yearly, Enabled:false}; return {ok:false,status:500}; }
@@ -295,7 +311,7 @@ async function run() {
     panel.open = true;
     await tick();
     await tick();
-    assert.ok(panel.querySelector('.sync-panel').textContent.includes('Sincronización entre cuentas'), 'a failed import list must not hide sync');
+    assert.ok(!panel.querySelector('.ai-sync').hidden && panel.querySelector('.sync-panel').textContent, 'a failed import list must not hide sync');
     importsFail = false;
     panel.querySelector('.ai-reload').click(); await tick();
     assert.ok(panel.textContent.includes('Trakt') && panel.textContent.includes('AniList'));
@@ -304,7 +320,10 @@ async function run() {
     await click('Volver a autorizar Trakt');
     assert.deepEqual([options.Provider, options.Session], [1, 'trakt-1']);
     assert.ok(panel.querySelector('.sync-provider-again').textContent.includes('TRAKT-CODE'));
-    another = true;
+    another = 424;
+    await click('Comprobar autorización');
+    assert.match(panel.textContent, /Trakt no ha admitido esta cuenta/, 'an application only admits those it invites');
+    another = 422;
     await click('Comprobar autorización');
     assert.match(panel.textContent, /Esa es otra cuenta/, 'another account does not take the place of this one');
     another = false;
@@ -438,6 +457,75 @@ async function run() {
     await click('Desvincular');
     assert.ok(!linked);
     assert.equal(panel.querySelector('img'), null);
+    // The entries of AniList: the question about a second viewing, and what the user corrects.
+    extra = [{Provider:2,Session:'ani-1',Name:'Tester',Mask:5,Minutes:1,Ready:true,IncludeLinked:false,Exclude:[],Confirmed:0,Uncertain:0,Skipped:0,
+        Again:[{Entry:101,Title:'Again <img src=x>'}]}];
+    titles = [{Item:'e1',Kind:'Episode',Season:2,Name:'Show <img src=x>',Anime:true,Entries:[{Id:101,From:1},{Id:102,From:13}],Missing:1,Fixes:[]},
+        {Item:'e2',Kind:'Episode',Season:0,Name:'Show',Anime:true,Entries:[{Id:190,From:1}],Missing:0,Fixes:[]},
+        {Item:'m1',Kind:'Movie',Season:null,Name:'Plain film',Anime:false,Entries:[],Missing:1,Fixes:[]}];
+    await click('Actualizar conexiones');
+    const services = () => [...panel.querySelectorAll('.sync-service')].find(s => s.querySelector('summary').textContent.startsWith('AniList'));
+    assert.match(services().textContent, /Aún no se han descargado las correspondencias/);
+    assert.deepEqual([...services().querySelector('fieldset').querySelectorAll('label')].map(l => l.textContent), ['Películas vistas','Episodios vistos']);
+    keyed.Lists = '2026-12-24T12:00:00Z';
+    await click('Actualizar conexiones');
+    assert.match(services().textContent, /Correspondencias de anime actualizadas el /);
+    assert.match(panel.querySelector('.sync-again').textContent, /¿Estás volviendo a ver «Again <img src=x>»\? En AniList/);
+    await click('Sí, empezar otra vuelta');
+    assert.deepEqual(options, {Provider:2,Session:'ani-1',Entry:101,Yes:true,Operation:'Again'});
+    assert.ok(!panel.querySelector('.sync-again'), 'an answered question goes away');
+    await click('Ver fichas');
+    assert.deepEqual(options, {Provider:2,Session:'ani-1'});
+    const entries = () => [...services().querySelectorAll('.sync-entries article')];
+    assert.equal(entries().length, 3);
+    assert.match(entries()[0].textContent, /^Show <img src=x> · Temporada 2.*Ficha 102 · vista desde el episodio 13.*1 episodios vistos sin ficha/);
+    assert.match(entries()[1].textContent, /Especiales/);
+    assert.equal(entries()[0].querySelector('a').href, 'https://anilist.co/anime/101');
+    assert.ok(entries()[2].closest('.sync-others') && !entries()[0].closest('.sync-others'), 'what is not anime is apart');
+    const correct = async (at, entry, ...numbers) => {
+        entries()[at].querySelector('details').open = true;
+        await tick();
+        const fields = entries()[at].querySelectorAll('input');
+        fields[0].value = entry;
+        numbers.forEach((n, i) => { fields[i + 1].value = n; });
+        return [...entries()[at].querySelectorAll('button')];
+    };
+    const press = async (buttons, text) => { options = null; buttons.find(b => b.textContent === text).click(); await tick(); };
+    for (const bad of ['', '0', 'abc', 'https://myanimelist.net/anime/700', 'https://anilist.co/manga/700', 'https://evil.test/https://anilist.co/anime/700']) {
+        await press(await correct(0, bad, 1, 1), 'Guardar ficha');
+        assert.ok(options === null && /Pega el enlace de la ficha/.test(panel.textContent), bad);
+    }
+    await press(await correct(0, '700', '1.5', 1), 'Guardar ficha');
+    assert.ok(options === null && /Revisa los números de episodio/.test(panel.textContent));
+    noEntry = true;
+    await press(await correct(0, '700', 1, 1), 'Guardar ficha');
+    assert.match(panel.textContent, /Esa ficha no existe o tiene menos episodios/);
+    noEntry = false;
+    // The list is asked for again after it, so the correction is read from what it leaves.
+    await press(await correct(0, 'https://anilist.co/anime/700/Some-Title/', 13, 2), 'Guardar ficha');
+    assert.deepEqual(titles[0].Fixes, [{Entry:700,Title:'Other <img src=x>',From:13,Start:2}]);
+    assert.match(entries()[0].textContent, /Corregido por ti · desde el episodio 13 · Other <img src=x>, a partir de su episodio 2/);
+    await press(await correct(0, '', 3, 1), 'No enviar');
+    assert.deepEqual(titles[0].Fixes[0].Entry, 0);
+    assert.match(entries()[0].textContent, /desde el episodio 3 · no se envía/);
+    await press(await correct(0, ''), 'Quitar correcciones');
+    assert.ok(titles[0].Fixes.length === 0 && !/Corregido por ti/.test(entries()[0].textContent));
+    assert.equal((await correct(2, '')).length, 2);
+    assert.equal(entries()[2].querySelectorAll('input').length, 1, 'a film has no episodes');
+    assert.equal(panel.querySelector('img'), null);
+    // A server where something is not configured says so.
+    extra = [];
+    keyed = {Mal:false,Trakt:true,AniList:null};
+    await click('Actualizar conexiones');
+    assert.match(panel.querySelector('.sync-missing').textContent, /Sin configurar en este servidor: AniList, MyAnimeList\. Cuando el administrador lo configure/);
+    syncOff = {Enabled:false,Administrator:true};
+    await click('Actualizar conexiones');
+    assert.ok(panel.querySelector('.ai-sync').hidden && !find('Crear invitación'));
+    assert.match(panel.querySelector('.sync-missing').textContent, /Trakt, AniList, MyAnimeList\. Como administrador/);
+    syncOff = undefined;
+    keyed = {Mal:true,Trakt:true,AniList:'123'};
+    panel.open = false; await tick(); panel.open = true; await tick(); await tick();
+    assert.ok(!panel.querySelector('.sync-missing'));
     withdrawn = [];
     await click('Actualizar conexiones');
     assert.ok(!find('Crear invitación') && !find('Sincronizar ahora') && !find('Guardar Trakt'), 'an excluded account can only withdraw');
@@ -446,7 +534,8 @@ async function run() {
     await click('Desconectar Trakt');
     assert.deepEqual(withdrawn[1], {Provider:1,Session:'trakt-1'});
     assert.match(panel.textContent, /Revoca también la autorización en Trakt/);
-    assert.ok(panel.querySelector('.sync-panel').hidden, 'nothing is left to withdraw');
+    assert.ok(panel.querySelector('.ai-sync').hidden, 'nothing is left to withdraw');
+    assert.match(panel.querySelector('.ai-services').textContent, /no puedes conectar servicios/, 'and it says why nothing can be connected');
     panel.open = false; await tick();
     panel.open = true; await tick(); await tick();
     assert.match(panel.querySelector('[role=alert]').textContent, /permisos de dispositivos y acceso/, 'the refusal must not blame Seerr');
@@ -658,8 +747,31 @@ async function run() {
     Object.assign(theirs[4], {Restart:true,Videos:[{Year:last,State:'Ready'},{Year:last - 1,State:'Failed'}]});
     waits.pop()(); await tick();
     assert.match(block.textContent, new RegExp('Wrapped de ' + last + '\\. Listos: <img src=x>, Nueva, Ocupada\\.Wrapped de ' + (last - 1) + '\\. No se pudieron crear: Ocupada\\.'));
-    assert.match(block.textContent, /no tiene acceso a los canales de Jellyfin: Nueva\.Lo verán cuando se reinicie Jellyfin: Ocupada\./);
+    assert.match(block.textContent, /no tiene acceso a los canales de Jellyfin: Nueva\.Dar accesoLo verán cuando se reinicie Jellyfin: Ocupada\./);
     assert.ok(!waits.length && !/Yo/.test(block.textContent), 'the own one has its own list');
+    // The dashboard only lists the channels of the administrator, so the access is given here.
+    {
+    const told = () => block.querySelector('[role=status]').textContent;
+    Object.assign(theirs[1], {Hidden:true});
+    Object.assign(theirs[2], {Hidden:true});
+    await reopen();
+    approved = false;
+    await click('Dar acceso'); await settle();
+    assert.match(prompt, /acceso a <img src=x> y Nueva\?.*solo su Wrapped/);
+    assert.deepEqual(admitted, [], 'it asks first, and only for who has a video');
+    approved = true;
+    shutOut = 'def';
+    await click('Dar acceso'); await settle();
+    assert.deepEqual(admitted, ['new'], 'one that fails does not stop the rest');
+    assert.match(told(), /^No se pudo dar acceso a <img src=x>\. /);
+    assert.match(block.textContent, /no tiene acceso a los canales de Jellyfin: <img src=x>\./);
+    shutOut = '';
+    await click('Dar acceso'); await settle();
+    assert.deepEqual(admitted, ['new', 'def']);
+    assert.match(told(), /^Ya tienen acceso\./);
+    assert.ok(!find('Dar acceso') && !/no tiene acceso a los canales/.test(block.textContent), 'and nothing is left to give');
+    assert.equal(block.querySelector('img'), null);
+    }
     // All of them at once. Whoever has one, or nothing in that year, is left out.
     const made = [], everyone = 'Crear el vídeo de ' + last + ' para los demás';
     window.PersonalAIWrapped.film = async (data, options) => { made.push([data.Asked, options.first, options.url('Items/1')]); return { pages: [{Key:'intro'}], tracks: ['t1'] }; };
@@ -742,7 +854,7 @@ async function run() {
     keysFail = true;
     await reopen();
     assert.match(panel.textContent, /No se han podido leer tus claves/);
-    assert.ok(block.querySelector('input[type=checkbox]') && panel.querySelector('.sync-panel').textContent.includes('Sincronización entre cuentas')
+    assert.ok(block.querySelector('input[type=checkbox]') && !panel.querySelector('.ai-sync').hidden
         && find('Enviar a Seerr'), 'the rest does not depend on the keys');
     keysFail = false;
     await reopen();
@@ -935,6 +1047,59 @@ async function run() {
         delete refused['GET ' + part];
         assert.match(panel.querySelector('[role=alert]').textContent, /^Clave revocada\. ./, 'also when it is this part that fails: ' + part);
     }
+
+    // Folded sections. Each one says what it has, and unfolds by itself only when something waits for an answer.
+    const part = name => panel.querySelector('.ai-card>.ai-' + name), state = name => part(name).querySelector('.ai-state').textContent;
+    const ticketOf = (id, state) => ({ Id: id, Status: state, Agent: 'nest', Created: '2026-12-25T17:54:39Z', SeerrId: state === 'Submitted' ? 36 : null,
+        Media: { Title: 'Show ' + id, Year: 2027, Type: 'Tv', Tmdb: 234591, Seasons: [1] } });
+    let requests = [ticketOf('a', 'Submitted'), ticketOf('b', 'Submitted')], batches = [];
+    const sections = { 'GET Requests': () => ({ Enabled: true, Items: requests }), 'GET Imports': () => batches,
+        'GET Sync': () => ({ Enabled: true, Name: 'A', Peers: [], Links: [], Conflicts: [], Offline: [], Folders: [], Jellyfin: { Servers: [], Links: [] },
+            Services: { Trakt: true, AniList: '123', Mal: true, Connections: [] } }) };
+    const usual = window.fetch;
+    window.fetch = async (url, opts) => {
+        const own = sections[opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', '')];
+        return own ? { ok: true, status: 200, json: async () => own(opts.body && JSON.parse(opts.body)) } : usual(url, opts);
+    };
+    keys = [];
+    await reopen();
+    assert.deepEqual([...panel.querySelectorAll('.ai-card>details')].filter(d => d.open).length, 0, 'nothing waits, so everything is folded');
+    assert.ok(part('sync').hidden, 'there is no other server to link');
+    assert.equal(state('services'), ' · Sin conectar');
+    assert.deepEqual([...part('services').querySelectorAll('.sync-service>summary')].map(x => x.textContent.split(' ·')[0]), ['Trakt','AniList','MyAnimeList']);
+    assert.ok(part('services').querySelector('.letterboxd-file') && state('keys') === ' · Ninguna' && !state('requests'));
+    const history = () => part('requests').querySelector('.ai-history');
+    assert.ok(history().querySelector('summary').textContent === 'Historial · 2' && !history().open && history().querySelectorAll('article').length === 2);
+    assert.match(history().querySelector('article').textContent, /^Show a · 2027 · Temporada 1Enviada a Seerr · .* · nest · #36 · TMDB 234591Ocultar$/);
+    history().open = true;
+    requests = [ticketOf('a', 'Submitted'), ticketOf('c', 'Pending'), ticketOf('b', 'Submitted'), ticketOf('d', 'Uncertain')];
+    await click('Actualizar peticiones');
+    assert.ok(part('requests').open && state('requests') === ' · 2 por revisar', 'what waits is shown');
+    assert.deepEqual([...part('requests').querySelectorAll('.ai-tickets>article>strong')].map(x => x.textContent.slice(0, 6)), ['Show c','Show d']);
+    assert.ok(history().open && history() === part('requests').querySelector('.ai-tickets').lastElementChild, 'the history stays open, after what waits');
+    // Each one hides what they no longer want to see, and it can be shown again.
+    const asks = [], rowsOf = area => [...area.children].filter(x => x.tagName === 'ARTICLE').map(x => x.firstChild.textContent.slice(0, 6));
+    sections['POST Requests/Hide'] = body => { asks.push(body); requests = requests.map(r => body.Ids.includes(r.Id) ? { ...r, Hidden: body.Hidden } : r); };
+    assert.equal([...part('requests').querySelectorAll('.ai-tickets>article button')].filter(b => b.textContent === 'Ocultar').length, 0, 'what waits needs an answer');
+    await click('Ocultar');
+    assert.deepEqual(asks, [{ Ids: ['a'], Hidden: true }]);
+    const away = () => history().querySelector('.ai-hidden');
+    assert.ok(history().open && !away().open && history().firstChild.textContent === 'Historial · 1' && away().firstChild.textContent === 'Ocultas · 1');
+    assert.deepEqual([rowsOf(history()), rowsOf(away())], [['Show b'], ['Show a']]);
+    away().open = true;
+    await click('Volver a mostrar');
+    assert.ok(!away() && rowsOf(history()).length === 2 && asks[1].Hidden === false);
+    await click('Ocultar todo');
+    assert.deepEqual(asks[2], { Ids: ['a','b'], Hidden: true });
+    assert.ok(history().firstChild.textContent === 'Historial' && rowsOf(away()).length === 2 && state('requests') === ' · 2 por revisar');
+    part('requests').open = false;
+    await click('Actualizar peticiones');
+    assert.ok(!part('requests').open, 'and it is not unfolded again for the same');
+    batches = [{ ...batch, Status: 'Applied' }, { ...batch, Id: '124', Status: 'Pending' }];
+    panel.querySelector('.ai-reload').click(); await tick();
+    assert.ok(part('incoming').open && state('incoming') === ' · 1 por revisar');
+    assert.ok(part('incoming').querySelector('.ai-batches>article') && part('incoming').querySelectorAll('.ai-history article').length === 1);
+    assert.equal(panel.querySelector('[role=alert]').parentElement, panel.querySelector('.ai-card'), 'an error is seen whatever is folded');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }

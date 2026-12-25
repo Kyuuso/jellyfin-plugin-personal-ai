@@ -15,6 +15,7 @@
     <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.4" />
     <EmbeddedResource Include="../../src/Web/wrapped.js" LogicalName="Jellyfin.Plugin.PersonalAI.Web.wrapped.js" />
     <EmbeddedResource Include="../../src/Fonts/*.ttf" LogicalName="Jellyfin.Plugin.PersonalAI.Fonts.%(Filename)%(Extension)" />
+    <Compile Include="../AnimeChecks.cs;../EntryChecks.cs" />
     <Compile Include="../../src/**/*.cs" Exclude="../../src/obj/**;../../src/bin/**" />
   </ItemGroup>
 </Project>

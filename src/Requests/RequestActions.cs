@@ -81,6 +81,15 @@ public sealed partial class PersonalAIController
     [Authorize, HttpPost("Requests/{id:guid}/Reject")]
     public Task<IActionResult> RejectRequest(Guid id) => ReviewRequest(id, false);
 
+    [Authorize, HttpPost("Requests/Hide"), RequestSizeLimit(8192)]
+    public async Task<IActionResult> HideRequests([FromBody] HiddenRequests input)
+    {
+        if (SessionOwner() is not { } owner) return StatusCode(403);
+        if (input.Ids is not { Length: > 0 and <= 100 }) return BadRequest();
+        await seerr.Hide(owner.Id, input.Ids, input.Hidden, HttpContext.RequestAborted);
+        return NoContent();
+    }
+
     private async Task<IActionResult> ReviewRequest(Guid id, bool confirm, string? review = null)
     {
         if (SessionOwner() is not { } owner) return StatusCode(403);

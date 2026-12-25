@@ -1,9 +1,11 @@
 """Build the disposable Docker configuration. Run from repository root with python -I."""
 import base64
 import json
+import os
 import secrets
 import shutil
 import subprocess as sub
+import time
 from pathlib import Path
 
 w = Path('.work/cluster')
@@ -54,6 +56,14 @@ shutil.copy(w/'movie.mp4',episode.with_suffix('.mp4'))
 episode.with_suffix('.nfo').write_text('<episodedetails><title>Start</title><season>1</season><episode>1</episode>'
     '<uniqueid type="tvdb" default="true">997701</uniqueid></episodedetails>')
 shutil.copy(w/'movie.mp4',show/'Season 01/Fixture S01E02-E03.mp4')
+# C knows which entry each of these seasons has. Nothing else in the lab uses this show.
+seasons = w/'lists/Seasons (2026) [tvdbid-77522]'
+for season, episodes in ((2, 2), (3, 1)):
+    (seasons/f'Season 0{season}').mkdir(parents=True)
+    for n in range(1, episodes+1):
+        shutil.copy(w/'movie.mp4', seasons/f'Season 0{season}/Seasons S0{season}E0{n}.mp4')
+(seasons/'tvshow.nfo').write_text('<tvshow><title>Seasons</title><tvdbid>77522</tvdbid>'
+    '<uniqueid type="tvdb" default="true">77522</uniqueid></tvshow>')
 for s in 'abcd':
     d = w/s
     for folder in ['plugin', 'media', 'keys', 'tls']:
@@ -65,10 +75,16 @@ for s in 'abcd':
     peers = [dict(Name=t.upper(), Url=f'https://{t}.pai.test/{t}/', Secret=shared[''.join(sorted(s+t))])
              for t in 'abc' if s != 'd' and t != s]
     config = dict(Enabled=True, Name=s.upper(), Peers=peers,
-                  Providers=dict(TraktId='fixture-client', TraktSecret='fixture-secret', AniListId='123',
+                  Providers=dict(TraktId='fixture-client', AniListId='123',
                       MalId='lab-mal', MalRedirectUri='http://localhost:8765/callback'),
                   Jellyfin=[dict(Name='D', Url='https://d.pai.test/d')])
     if s != 'd': (d/'keys/sync.json').write_text(json.dumps(config))
+    if s == 'c':
+        # Old enough to look for another, which is not possible here.
+        table = d/'keys/anime-lists.json'
+        table.write_text(json.dumps({'$meta': {'schema_version': '3.0.0'},
+        'tvdb_show:77522:s2': {'anilist:333': {'1-2': '1-2'}}, 'tvdb_show:77522:s3': {'anilist:444': {'1-12': '1-12'}}}))
+        os.utime(table, (time.time()-172800,)*2)
     if s == 'c':
         exclusive = d/'media/Remote Only (2026) [tmdbid-86753]'
         exclusive.mkdir()
@@ -175,6 +191,7 @@ http {
         (extra/'movie.nfo').write_text('<movie><title>Edition</title><year>2026</year>'
             '<uniqueid type="tmdb" default="true">86123</uniqueid><tmdbid>86123</tmdbid></movie>')
         services['jf-'+s]['volumes'].extend(['./load:/load:ro','./anime:/anime:ro',f'./{s}/editions:/editions:ro'])
+        if s == 'c': services['jf-c']['volumes'].append('./lists:/lists:ro')
     elif s == 'b':
         services['jf-b']['volumes'].append('./a/media:/later:ro')
     routes = {s:{'aliases':[f'{t}.pai.test' for t in 'abcd'] + mock_hosts}, 'wan':{}}

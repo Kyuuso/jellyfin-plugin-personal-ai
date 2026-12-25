@@ -5,7 +5,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 public sealed record ServiceRequest(int Provider, string? Token = null, int Mask = 0, bool IncludeLinked = false,
-    int Minutes = 15, Guid[]? Exclude = null, string? Kind = null, int Page = 1, Guid? Session = null);
+    int Minutes = 15, Guid[]? Exclude = null, string? Kind = null, int Page = 1, Guid? Session = null,
+    Guid? Item = null, int Entry = 0, int From = 1, int Start = 1, bool Yes = false);
 
 [ApiController, Authorize, Route("AI/Sync/Services")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -63,7 +64,8 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                             return StatusCode(403);
                         if (imports.List(id).Count(b => b.Status is "Pending" or "Applying" or "Undoing") >= 10)
                             return StatusCode(429);
-                        var (rows, skipped) = engine.Catalog.Review(active, entries, current.Exclude);
+                        var (rows, skipped) = provider == 1 ? engine.Catalog.Review(active, entries, current.Exclude)
+                            : engine.Catalog.Review(active, provider, hub.Map, entries, current.Exclude);
                         var name = provider switch { 1 => "Trakt", 2 => "AniList", _ => "MyAnimeList" };
                         Guid? batch = rows.Length > 0 ? Guid.NewGuid() : null;
                         if (batch.HasValue)
@@ -71,11 +73,27 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                                 DateTimeOffset.UtcNow, skipped, rows, ServiceAccount: connection.Owner));
                         return Ok(new { Id = batch, Matched = rows.Length, Skipped = skipped, Received = entries.Length });
                     }
+                case "Titles" when provider != 1:
+                    return Ok(engine.Catalog.Titles(user, engine.Store.Read(id, a => a.Providers.Single(p => p.Provider == provider && p.Authorization == request.Session)), hub.Map));
+                case "Match" when provider != 1 && request is { Item: { } item, Entry: >= 0, From: >= 1 and <= 100000, Start: >= 1 and <= 100000 }:
+                    if (engine.Catalog.Correct(user, provider, item) is not { } fix) return BadRequest();
+                    return Ok(new { Title = await hub.Fix(id, request.Session, fix.Kind == "Movie" ? fix with { Entry = request.Entry }
+                        : fix with { Entry = request.Entry, From = request.From, Start = request.Start }, ct) });
+                case "Unmatch" when provider != 1 && request.Item is { } corrected:
+                    if (engine.Catalog.Correct(user, provider, corrected) is not { } title) return BadRequest();
+                    await hub.Unfix(id, request.Session, title, ct);
+                    return NoContent();
+                case "Again" when provider != 1:
+                    hub.Answer(id, provider, request.Session, request.Entry, request.Yes);
+                    return NoContent();
                 default: return BadRequest();
             }
         }
         catch (HttpRequestException e) when ((int?)e.StatusCode == 429) { return StatusCode(429); }
+        // Trakt says no to whoever refuses, and to an account that the application does not admit.
+        catch (HttpRequestException e) when ((int?)e.StatusCode == 418) { return StatusCode(424); }
         catch (InvalidOperationException e) when (e.Message == ProviderHub.OtherAccount) { return StatusCode(422); }
+        catch (InvalidOperationException e) when (e.Message == ProviderHub.NoEntry) { return StatusCode(404); }
         catch (Exception e) when (e is InvalidOperationException or InvalidDataException or HttpRequestException
             or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
             or KeyNotFoundException or FormatException or TaskCanceledException)

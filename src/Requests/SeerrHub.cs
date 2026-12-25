@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.PersonalAI;
 
-internal sealed record SeerrItem(Guid Id, string Agent, DateTimeOffset Created, string Status, SeerrMatch Media, int? SeerrId = null);
+internal sealed record SeerrItem(Guid Id, string Agent, DateTimeOffset Created, string Status, SeerrMatch Media, int? SeerrId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Hidden = false);
 internal sealed record SeerrEntry(Guid KeyId, int Account, string Endpoint, SeerrItem Item, DateTimeOffset? SubmittedAt = null,
     bool Direct = false);
 
@@ -72,6 +74,23 @@ public sealed class SeerrHub : IDisposable
         var gate = Gate(owner);
         await gate.WaitAsync(token);
         try { return Read(owner).Select(e => e.Item).ToArray(); }
+        finally { gate.Release(); }
+    }
+
+    // Only out of sight: it still counts to avoid asking twice. What waits for an answer has to be answered instead.
+    internal async Task Hide(Guid owner, Guid[] ids, bool hidden, CancellationToken token)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(token);
+        try
+        {
+            var entries = Read(owner);
+            var chosen = entries.Where(e => ids.Contains(e.Item.Id) && e.Item.Hidden != hidden
+                && e.Item.Status is not ("Pending" or "Uncertain")).ToArray();
+            if (chosen.Length == 0) return;
+            SafeFile.Write(FileName(owner), JsonSerializer.SerializeToUtf8Bytes(entries.Select(e =>
+                chosen.Contains(e) ? e with { Item = e.Item with { Hidden = hidden } } : e)));
+        }
         finally { gate.Release(); }
     }
 

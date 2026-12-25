@@ -27,6 +27,18 @@ internal static class ProviderChecks
         check(ticket.UserCode == "ABCD" && ticket.Interval >= 5, "Trakt device code");
         check((await api.Poll(ticket, ct))?.Access == tok.Access, "device approval");
         check((await api.Refresh(tok, ct)).Refresh == "rotated", "rotating refresh token");
+        // There is no answer to it here.
+        async Task Revoke(ProviderApi from) { try { await from.Revoke(tok, ct); } catch (Exception ex) when (ex.Message.Contains("/oauth/revoke")) { } }
+        await Revoke(api);
+        check(fake.Auth.Count == 4 && fake.Auth.Skip(1).All(b => b.Contains("\"client_secret\":\"secret\"")), "an application with a secret signs with it");
+        // The applications that Trakt creates now have none.
+        var bare = new ProviderApi(client, config with { TraktSecret = " " });
+        fake.Auth.Clear();
+        check((await bare.Poll(await bare.Start(ct), ct))?.Access == tok.Access && (await bare.Refresh(tok, ct)).Refresh == "rotated", "Trakt without a secret");
+        await Revoke(bare);
+        check(fake.Auth.Count == 4 && fake.Auth.All(b => b.Contains("\"client_id\":\"client\"") && !b.Contains("client_secret")), "and it is not mentioned");
+        check(new ProviderOptions("client").Enabled(1) && !new ProviderOptions(TraktSecret: "secret").Enabled(1), "only the identifier is needed");
+        fake.Revoked = 0;
         check((await api.Identify(1, tok, ct)).Name == "Tester", "Trakt identity");
         check((await api.Identify(2, tok, ct)).Id == "123", "AniList identity");
         var movie = new MediaKey("Movie", new() { ["Tmdb"] = "900" }, null, null, null, 60000000000, "");
@@ -995,6 +1007,7 @@ internal static class ProviderChecks
         public HttpStatusCode Missing = HttpStatusCode.NotFound;
         public int Saved = 3, Episodes = 12, Renewals, Reads, Codes, Slow;
         public bool Refused;
+        public readonly List<string> Auth = [];
         // When set, AniList remembers the progress that it is given.
         public int? Listed;
         public string Status = "CURRENT", Body = "";
@@ -1028,6 +1041,7 @@ internal static class ProviderChecks
                 Sent.Add(System.Diagnostics.Stopwatch.GetTimestamp());
                 if (Slow > 0) await Task.Delay(Slow, ct);
             }
+            if (uri.Host == "auth.trakt.tv") Auth.Add(body);
             if (Refused && uri.AbsolutePath == "/oauth/device/token") return new HttpResponseMessage((HttpStatusCode)418);
             if (uri.Scheme != "https") throw new Exception("non-TLS provider");
             if (uri.Host == "graphql.anilist.co" && (req.Headers.Contains("trakt-api-key") || body.Contains("secret"))) NoLeaks = false;

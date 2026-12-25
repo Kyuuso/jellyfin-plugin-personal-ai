@@ -107,3 +107,4 @@ internal sealed record AvailabilityReport(AvailableSite[] Servers)
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AvailabilityApproval(string Review);
+public sealed record HiddenRequests(Guid[] Ids, bool Hidden);

@@ -142,6 +142,10 @@ def availability_lab():
         local = lookup("Requests/Send",dict(Type="Movie",ProviderIds={"Tmdb":"67890"}))
         assert local["Status"] == "AvailableHere" and posts() == before
         call("a","/AI/Requests/"+local["Item"]["Id"]+"/Reject","POST",{})
+        for hidden in (True, False):
+            call("a","/AI/Requests/Hide","POST",dict(Ids=[local["Item"]["Id"]],Hidden=hidden))
+            item = next(i for i in call("a","/AI/Requests")["Items"] if i["Id"] == local["Item"]["Id"])
+            assert item.get("Hidden", False) == hidden, item
         rules("c","b",False)
         proposal = lookup("Requests/Propose",movie)
         assert proposal["Status"] == "Pending"
@@ -1879,6 +1883,10 @@ def deleted_lab():
         sync(site, "Now")
     assert progress("a", items["a"]) == (0, True) and not disputed("a", items["a"]) and not disputed("c", items["c"])
     print("PASS - what was seen before deleting the file is shared", flush=True)
+    # It was already deleted when C excluded a library, so C doubts about it until it looks at its libraries again without
+    # the exclusion, which it does every 30 seconds.
+    reset()
+    time.sleep(32)
     # C knows in which library it was when the exclusion came before.
     for name, i in folders.items():
         items = fresh("ac")
@@ -2053,6 +2061,80 @@ def anime_lab():
     for site in "ac":
         sync(site,"Unlink",Id=status(site)["Links"][0]["Id"])
     print("PASS - blocked wrong edition, episode pause and completion, one write each to local AniList and MAL")
+
+
+def lists_lab():
+    """Seasons and second viewings, with what a real server says while something is played."""
+    assert Path("/mock/cert.pem").is_file()
+    import secrets
+    use('c')
+    admin = api("/Users/AuthenticateByName","POST",dict(Username="LabAdmin", Pw=password),auth=fixture["client"])["AccessToken"]
+    task = next(t for t in api("/ScheduledTasks",token=admin) if t["Key"] == "PersonalAIAnimeLists")
+    assert task["LastExecutionResult"]["Status"] == "Failed", "there is no Internet here"
+    name = "Lists-"+secrets.token_hex(4)
+    api("/Users/New","POST",dict(Name=name,Password=password),admin)
+    tokens['c'] = api("/Users/AuthenticateByName","POST",dict(Username=name,Pw=password),auth=fixture["client"].replace("demo","lists-"+name))["AccessToken"]
+    if not any(f['Name']=='Lists' for f in api("/Library/VirtualFolders",token=admin)):
+        query = urllib.parse.urlencode(dict(name='Lists',collectionType='tvshows',refreshLibrary='false',paths='/lists'))
+        api("/Library/VirtualFolders?"+query,"POST",{"LibraryOptions":{"EnableRealtimeMonitor":False,"EnableInternetProviders":False,
+            "TypeOptions":[{"Type":t,"MetadataFetchers":[],"ImageFetchers":[]} for t in ('Series','Season','Episode')]}},admin)
+        api("/Library/Refresh","POST",token=admin)
+    for _ in range(90):
+        items = [e for e in call('c',"/Items?recursive=true&includeItemTypes=Episode&fields=ProviderIds")["Items"] if e.get("SeriesName", "").startswith("Seasons")]
+        if len(items) == 3 and all(e.get("RunTimeTicks") for e in items): break
+        time.sleep(1)
+    episodes = {(e["ParentIndexNumber"],e["IndexNumber"]):e["Id"] for e in items}
+    assert set(episodes) == {(2,1),(2,2),(3,1)}, episodes
+    lists = Path('/tmp/ani-lists.json')
+    lists.write_text(json.dumps({"333":dict(episodes=2,progress=2,status="COMPLETED",repeat=0),"444":dict(episodes=12,progress=0,status=None,repeat=0)}))
+    entry = lambda n: (lambda e: (e["status"],e["progress"],e["repeat"]))(json.loads(lists.read_text())[str(n)])
+
+    def play(which, *minutes):
+        item = episodes[which]
+        body = dict(ItemId=item, MediaSourceId=item, PlaySessionId=secrets.token_hex(8), CanSeek=True)
+        call('c',"/Sessions/Playing","POST",dict(body,PositionTicks=0))
+        for at in minutes: call('c',"/Sessions/Playing/Progress","POST",dict(body,PositionTicks=at*600000000))
+        call('c',"/Sessions/Playing/Stopped","POST",dict(body,PositionTicks=99*600000000))
+        for _ in range(40):
+            if call('c',"/Items/"+item)["UserData"]["Played"]: break
+            time.sleep(.25)
+        assert call('c',"/Items/"+item)["UserData"]["Played"]
+
+    def service(action, expect=(200,204), **values):
+        connected = status('c')["Services"]["Connections"]
+        return sync('c',"Services/"+action,expect,Provider=2,**(dict(Session=connected[0]["Session"]) if connected else {}),**values)
+
+    def again():
+        sync('c',"Now")
+        return status('c')["Services"]["Connections"][0]["Again"]
+
+    # Watched before there was an account to send it to.
+    for n in (1,2): call('c',"/UserPlayedItems/"+episodes[2,n],"POST")
+    service("Connect",Token="lab-ani-token")
+    service("Settings",Mask=5,Minutes=0)
+    play((3,1),10,60,95)
+    assert again() == [] and entry(444) == ("CURRENT",1,0), entry(444)
+    print("PASS - the first episode of a third season goes to the entry of that season", flush=True)
+    play((2,1),5)
+    assert again() == [], "seeking to the end is not watching it"
+    play((2,1),5,40,60,80)
+    asked = again()
+    assert asked == [dict(Entry=333,Title="Season")] and entry(333) == ("COMPLETED",2,0), (asked, entry(333))
+    service("Again",(409,),Entry=444,Yes=True)
+    service("Again",Entry=333,Yes=True)
+    assert again() == [] and entry(333) == ("REPEATING",1,0), entry(333)
+    play((2,2),5,40,60,80)
+    assert again() == [] and entry(333) == ("COMPLETED",2,1), entry(333)
+    print("PASS - a second viewing is asked about once, begins, ends and counts one more", flush=True)
+    found = {t["Season"]:t for t in service("Titles")}
+    assert [e["Id"] for e in found[3]["Entries"]] == [444], found
+    service("Match",(404,),Item=episodes[3,1],Entry=333,Start=3)
+    service("Match",Item=episodes[3,1],Entry=333)
+    assert {t["Season"]:t for t in service("Titles")}[3]["Fixes"][0]["Entry"] == 333
+    service("Unmatch",Item=episodes[3,1])
+    lists.write_text(json.dumps({"333":dict(episodes=2,progress=2,status="COMPLETED",repeat=1),"444":dict(episodes=12,progress=1,status="CURRENT",repeat=0)}))
+    service("Disconnect")
+    print("PASS - entries are listed and corrected through the real controller", flush=True)
 
 
 def activation(step):
@@ -2324,6 +2406,8 @@ if __name__ == "__main__":
         versions_lab()
     elif sys.argv[1] == "anime":
         anime_lab()
+    elif sys.argv[1] == "lists":
+        lists_lab()
     elif sys.argv[1] in ("activation","recover"):
         activation(sys.argv[1])
     else:

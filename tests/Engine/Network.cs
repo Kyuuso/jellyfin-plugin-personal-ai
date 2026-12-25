@@ -38,7 +38,7 @@ internal sealed class Network : IDisposable
     {
         foreach (var name in names) Sites[name] = new(this, name, names.Where(n => n != name).ToArray(), films);
         // Jellyfin looks for the series and the other versions of a title through this static property.
-        BaseItem.LibraryManager = Double.Of<ILibraryManager>(("GetItemsResult", q => new QueryResult<BaseItem>(Sites.Values.SelectMany(s => s.Find((InternalItemsQuery)q[0]!)).ToArray())),
+        BaseItem.LibraryManager = Double.Of<ILibraryManager>(("GetItemsResult", q => new QueryResult<BaseItem>(Sites.Values.SelectMany(s => s.Find((InternalItemsQuery)q[0]!).Concat(s.Shows((InternalItemsQuery)q[0]!))).ToArray())),
             ("GetItemById", a => Sites.Values.Select(s => s.Item((Guid)a[0]!)).FirstOrDefault(i => i != null)),
             ("GetLinkedAlternateVersions", a => Sites.Values.SelectMany(s => s.Films).Where(f => f.PrimaryVersionId == ((BaseItem)a[0]!).Id).ToArray()));
     }
@@ -92,12 +92,15 @@ internal sealed class Site
     internal static readonly Guid KidsLibrary = Guid.NewGuid(), MainLibrary = Guid.NewGuid();
     // Also the episodes and the other versions of a title, which are numbered as they are added.
     internal readonly List<Video> Films;
-    private readonly List<Tv> _shows = [];
+    private readonly List<Tape.Series> _shows = [];
     internal SyncStore Store = null!;
     internal SyncEngine Engine = null!;
     private IUserDataManager _data = null!;
     private ILibraryManager _library = null!;
     internal bool Online = true;
+    // Its AniList, with the entries that a test adds.
+    internal readonly EntryChecks.Services Ani = new();
+    private HttpMessageInvoker _ani => new(Ani, false);
     // Films that this server does not have.
     internal readonly HashSet<Guid> Gone = [], Deleted = [];
     // The libraries of an administrator, once they change.
@@ -113,7 +116,6 @@ internal sealed class Site
     internal Func<string, SyncReply, SyncReply>? Lies;
 
     internal sealed class Movie(Site site) : MediaBrowser.Controller.Entities.Movies.Movie { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
-    internal sealed class Tv(Site site) : Series { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
 
     private sealed class Library(Site site) : Folder
     {
@@ -127,6 +129,7 @@ internal sealed class Site
         .Where(f => query.IncludeOwnedItems || f.PrimaryVersionId is not { } main || Item(main) == null || Kids.Contains(main) != Kids.Contains(f.Id))
         .Where(f => query.IsPlayed != true || Read(f.Id).Played)
         .Where(f => query.IsResumable != true || Read(f.Id).PlaybackPositionTicks > 0);
+    internal IEnumerable<BaseItem> Shows(InternalItemsQuery query) => _shows.Where(s => query.ItemIds.Contains(s.Id) && !Gone.Contains(s.Id));
     // A series is where its episodes are.
     private bool Kid(Guid id) => Kids.Contains(id) || Films.Any(f => f is Episode e && e.SeriesId == id && Kids.Contains(f.Id));
     // What a query without a user finds in the database, where a title that has changed has another date.
@@ -183,7 +186,7 @@ internal sealed class Site
         (_network, Name) = (network, name);
         _folder = Directory.CreateDirectory(Path.Combine(network.Folder, name)).FullName;
         File.WriteAllText(Path.Combine(_folder, "sync.json"), JsonSerializer.Serialize(new SyncConfig(true, name,
-            peers.Select(p => new SyncPeer(p, $"https://{p.ToLowerInvariant()}.test", Network.Secret(name, p))).ToArray(), new("id", "secret"))));
+            peers.Select(p => new SyncPeer(p, $"https://{p.ToLowerInvariant()}.test", Network.Secret(name, p))).ToArray(), new("id", "secret", "1"))));
         User.AddDefaultPermissions();
         User.AddDefaultPreferences();
         Films = Enumerable.Range(1, films).Select(n =>
@@ -224,10 +227,11 @@ internal sealed class Site
             : new[] { new SessionInfo(Double.Of<ISessionManager>(), NullLogger.Instance) { UserId = User.Id, NowPlayingItem = new BaseItemDto { Id = now } } })), _database, Store);
         var services = new HttpClient(new Wire(async request =>
         {
+            if (request.RequestUri!.Host == "graphql.anilist.co") return await _ani.SendAsync(request, default);
             Trakt.Add($"{request.Method} {request.RequestUri!.AbsolutePath} {(request.Content == null ? "" : await request.Content.ReadAsStringAsync())}");
             return new(HttpStatusCode.Created) { Content = new StringContent("{\"action\":\"pause\",\"added\":{\"movies\":1,\"episodes\":1}}", null, "application/json") };
         }));
-        Engine = new(Store, catalog, data, new ProviderHub(Store, services, _vault) { TraktPause = TimeSpan.Zero }, new CompatHub(Store), NullLogger<SyncEngine>.Instance);
+        Engine = new(Store, catalog, data, new ProviderHub(Store, services, _vault, new(Path.Combine(_folder, "anime-lists.json"), new Wire(_ => throw new HttpRequestException("Off")))) { TraktPause = TimeSpan.Zero }, new CompatHub(Store), NullLogger<SyncEngine>.Instance);
         typeof(SyncEngine).GetField("_client", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(Engine, new HttpClient(new Wire(Send)));
     }
 
@@ -291,6 +295,23 @@ internal sealed class Site
         state.LastPlayedDate = DateTime.UtcNow;
         Save(id, state, UserDataSaveReason.PlaybackFinished);
         if (minutes < 0) Rest(film, true);
+    }
+
+    // From the beginning to the end, with what the player says on the way. Jellyfin may take the mark off meanwhile.
+    internal void Watch(int film, bool skip = false, bool unmark = false)
+    {
+        var id = Films[film - 1].Id;
+        var state = Read(id);
+        state.LastPlayedDate = DateTime.UtcNow;
+        state.Played &= !unmark;
+        Save(id, state, UserDataSaveReason.PlaybackStart);
+        foreach (var minutes in skip ? [5] : new[] { 5, 40, 60, 80 })
+        {
+            state.PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks;
+            Save(id, state, UserDataSaveReason.PlaybackProgress);
+        }
+        (state.Played, state.PlaybackPositionTicks) = (true, 0);
+        Save(id, state, UserDataSaveReason.PlaybackFinished);
     }
 
     // Jellyfin marks all the versions of a title, whatever their cut.
@@ -379,19 +400,19 @@ internal sealed class Site
         return Films.Count;
     }
 
-    internal Tv Series(params (string Service, string Id)[] ids)
+    internal Tape.Series Series(params (string Service, string Id)[] ids)
     {
-        var show = new Tv(this) { Id = Guid.NewGuid(), Name = "Show" };
+        var show = new Tape.Series(this) { Id = Guid.NewGuid(), Name = "Show" };
         foreach (var (service, id) in ids) show.ProviderIds[service] = id;
         _shows.Add(show);
         _database.Add([show]);
         return show;
     }
 
-    internal int Episode(Tv show, int number, int? last = null, bool kids = false, params (string Service, string Id)[] ids)
+    internal int Episode(Tape.Series show, int number, int? last = null, bool kids = false, int season = 1, params (string Service, string Id)[] ids)
     {
-        var episode = new Tape.Episode(this) { Id = Guid.NewGuid(), Name = "Episode " + number, SeriesId = show.Id, SeriesName = show.Name, ParentIndexNumber = 1, IndexNumber = number,
-            IndexNumberEnd = last, RunTimeTicks = Length, Path = $"/media/Show/{number}.mkv" };
+        var episode = new Tape.Episode(this) { Id = Guid.NewGuid(), Name = "Episode " + number, SeriesId = show.Id, SeriesName = show.Name, ParentIndexNumber = season, IndexNumber = number,
+            IndexNumberEnd = last, RunTimeTicks = Length, Path = $"/media/Show/{(season == 1 ? "" : season + "x")}{number}.mkv" };
         foreach (var (service, id) in ids) episode.ProviderIds[service] = id;
         if (kids) Kids.Add(episode.Id);
         return Add(episode);
@@ -447,7 +468,7 @@ internal sealed class Site
         Start();
         return file;
     }
-    internal void Identify(Tv show, string? tvdb)
+    internal void Identify(Tape.Series show, string? tvdb)
     {
         if (tvdb == null) show.ProviderIds.Remove("Tvdb");
         else show.ProviderIds["Tvdb"] = tvdb;
@@ -474,6 +495,28 @@ internal sealed class Site
     {
         var conflict = Account.Conflicts.Single(c => c.Item == Films[film - 1].Id);
         if (!await Engine.Resolve(User, conflict.Item, conflict.Choices().Single(option).Id, conflict.Version, default)) throw new InvalidOperationException("Not resolved");
+    }
+
+    // Its own account of AniList, with the table that these checks use.
+    internal Guid List(int mask = 5, params Guid[] exclude)
+    {
+        File.WriteAllText(Path.Combine(_folder, "anime-lists.json"), AnimeChecks.Table);
+        return Store.Update(User.Id, a =>
+        {
+            a.Providers.Add(new() { Provider = 2, Name = "Test", Account = "test", Mask = mask, Minutes = 1, Exclude = exclude, Starts = new() { [a.Node] = a.Revision },
+                Encrypted = _vault.Lock(User.Id, 2, new("fixture-token", null, DateTimeOffset.MaxValue)) });
+            return a.Providers[^1].Authorization;
+        });
+    }
+
+    // What the profile does with it, through the real controller.
+    internal async Task<(int Status, JsonElement Body)> Service(string operation, ServiceRequest request)
+    {
+        using var services = new ServiceCollection().AddSingleton(Engine).BuildServiceProvider();
+        var http = new DefaultHttpContext { User = new(new ClaimsIdentity([new Claim("Jellyfin-UserId", User.Id.ToString("N")), new Claim("Jellyfin-IsApiKey", "False")], "test")) };
+        var imports = new ImportStore(Path.Combine(_folder, "service-imports"));
+        var answer = await new ServiceController(services, imports) { ControllerContext = new() { HttpContext = http } }.Manage(operation, request, default);
+        return answer switch { ObjectResult o => (o.StatusCode ?? 200, JsonSerializer.SerializeToElement(o.Value)), StatusCodeResult s => (s.StatusCode, default), _ => (0, default) };
     }
 
     internal void Connect(bool linked, params Guid[] exclude)
@@ -526,7 +569,7 @@ internal sealed class Database : IDbContextFactory<JellyfinDbContext>
         using (var db = CreateDbContext())
         {
             db.Set<BaseItemEntity>().AddRange(titles.Select(t => new BaseItemEntity { Id = t.Id, Type = t.GetType().BaseType!.FullName!,
-                SeriesId = (t as Episode)?.SeriesId, PrimaryVersionId = (t as Video)?.PrimaryVersionId }));
+                SeriesId = (t as Episode)?.SeriesId, ParentIndexNumber = t.ParentIndexNumber, IndexNumber = t.IndexNumber, PrimaryVersionId = (t as Video)?.PrimaryVersionId }));
             db.SaveChanges();
         }
         foreach (var title in titles)
@@ -599,5 +642,6 @@ internal class Double : DispatchProxy
 // Imports look at the name of the type.
 internal static class Tape
 {
+    internal sealed class Series(Site site) : MediaBrowser.Controller.Entities.TV.Series { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
     internal sealed class Episode(Site site) : MediaBrowser.Controller.Entities.TV.Episode { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
 }

@@ -16,7 +16,7 @@ void Shows(Network net, int film, string expected, string why) => Check(net.Row(
 [
     ("restored", Restored), ("unsaved", Unsaved), ("forged", Forged), ("broken", Broken), ("hidden", Hidden), ("long", Long), ("deleted", Deleted), ("watched", Watched),
     ("versions", () => { VersionChecks.Run(Check); return Task.CompletedTask; }), ("imports", () => { ImportChecks.Run(Check); return Task.CompletedTask; }),
-    ("edges", () => EdgeChecks.Run(Check)), ("titles", () => TitleChecks.Run(Check)), ("years", () => YearChecks.Run(Check))
+    ("edges", () => EdgeChecks.Run(Check)), ("titles", () => TitleChecks.Run(Check)), ("years", () => YearChecks.Run(Check)), ("lists", () => ListChecks.Run(Check))
 ];
 if (args.Except(parts.Select(p => p.Name)).Any()) throw new ArgumentException("Unknown part");
 foreach (var part in parts)
