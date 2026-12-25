@@ -128,6 +128,12 @@ try
         && db.Lookup(votesKey!.Key)!.Permissions.Allows("Ratings") && db.Revoke(other, votesKey.Id), "explicit all ratings");
     Check(!new Scopes(AllRatings: true).Allows("Profile") && !new Scopes(AllRatings: true).Allows("History"),
         "all ratings do not imply profile or history");
+    Check(!v12.Wrapped && !JsonSerializer.Deserialize<Scopes>("{}")!.Wrapped, "the Wrapped has to be asked for, and older keys do not have it");
+    var recap = new Scopes(Wrapped: true);
+    Check(db.TryIssue(other, "Only the Wrapped", recap, out var recapKey) && new AccessStore(path).Lookup(recapKey!.Key)!.Permissions == recap
+        && db.Revoke(other, recapKey.Id), "the Wrapped alone is enough for a key, and it is saved");
+    Check(!recap.Allows("Context") && !recap.Allows("History") && !recap.Allows("Stats") && !recap.CanPropose && !recap.CanRequest,
+        "the Wrapped does not give anything else");
     Check(new Scopes(History: true, Progress: true).Allows("NextUp")
         && !scope.Allows("NextUp") && !new Scopes(Progress: true).Allows("NextUp"), "next up needs both scopes");
     Check(new Scopes(Library: true).Allows("RecentlyAdded") && !scope.Allows("RecentlyAdded"), "new releases need library");

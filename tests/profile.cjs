@@ -221,6 +221,8 @@ async function run() {
     assert.ok(form.elements.WriteRatings);
     assert.ok(form.elements.ProposeRequests && form.elements.SendRequests);
     assert.ok(form.elements.Availability && !form.elements.Availability.checked);
+    assert.ok(form.elements.Wrapped && !form.elements.Wrapped.checked);
+    assert.match(form.elements.Wrapped.closest('label').textContent, /clasificación.*hora/, 'who allows it knows what the videos show');
     assert.ok(!panel.querySelector('.ai-request-options').hidden);
     assert.equal(panel.querySelector('.ai-requests img'), null);
     await click('Consultar cuota');
@@ -271,6 +273,13 @@ async function run() {
     assert.ok(issued.Permissions.SendRequests && !issued.Permissions.ProposeRequests);
     assert.match(panel.querySelector('.ai-key textarea').value, /POST .*Requests\/Search/);
     assert.match(panel.querySelector('.ai-key textarea').value, /POST .*AI\/Availability/);
+    assert.ok(!issued.Permissions.Wrapped && !/WrappedVideos/.test(panel.querySelector('.ai-key textarea').value));
+    form.elements.agent.value = 'Resumen';
+    form.elements.Wrapped.checked = true;
+    form.requestSubmit();
+    await tick();
+    assert.deepEqual(Object.keys(issued.Permissions).filter(k => issued.Permissions[k]), ['Wrapped']);
+    assert.match(panel.querySelector('.ai-key textarea').value, /^GET \S*\/AI\/WrappedVideos\nX-AI-Key: /);
     approved = false;
     seerr = false;
     await click('Actualizar peticiones');
