@@ -243,10 +243,18 @@ internal static class SeerrChecks
             var next = (await Act(propose, "Propose", film)).Item!;
             check((await Review(next.Id, false)).Status == "Rejected" && stub.Posts == 0, "reject");
             var pending = (await Act(propose, "Propose", film)).Item!;
+            var order = (await hub.List(owner, default)).Select(i => i.Id).ToArray();
+            await hub.Hide(owner, [next.Id, stale.Id, pending.Id, Guid.NewGuid()], true, default);
+            await hub.Hide(owner, [stale.Id], false, default);
+            var listed = await hub.List(owner, default);
+            check(listed.Where(i => i.Hidden).Select(i => i.Id).SequenceEqual([next.Id]) && listed.Select(i => i.Id).SequenceEqual(order),
+                "only what was already answered is hidden, it can be shown again, and nothing is lost or moved");
+            check(!JsonSerializer.Serialize(pending).Contains("Hidden"), "agents are told nothing about it");
             AgeFirst(2);
             using var reopened = Open();
             check((await reopened.Review(owner, pending.Id, true, () => true, default)).Item?.SeerrId == 88, "durable approval");
-            check((await Act(send, "Send", film)).Status == "Duplicate", "delay measured from submission");
+            await hub.Hide(owner, [pending.Id], true, default);
+            check((await Act(send, "Send", film)).Status == "Duplicate", "delay measured from submission, also when it is hidden");
             await Fails(() => Review(pending.Id), "NotPending");
             var sends = await Task.WhenAll(Act(send, "Send", show), Act(send, "Send", show));
             check(stub.Posts == 2 && sends.Count(x => x.Status == "Submitted") == 1, "concurrent direct deduplication");

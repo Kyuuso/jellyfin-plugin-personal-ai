@@ -102,6 +102,8 @@
           .personal-ai :is(.sync-service,.ai-history,.ai-services .ai-files)[open]>summary{margin-left:-1.15em}
           .personal-ai .ai-services .ai-files{border-top:1px solid #8885;margin-top:.6em}
           .personal-ai .ai-history article{padding:.5em 0}
+          .personal-ai .ai-history button{font-size:.88em;padding:.3em .8em;margin:.4em .5em .2em 0}
+          .personal-ai .ai-hidden{margin-top:.6em}
           .personal-ai .ai-history article strong{font-weight:500}
           .personal-ai .ai-note{opacity:.83;font-size:.92em;margin:0 0 1em}
           .personal-ai label{display:block;padding:.28em 0;cursor:pointer}
@@ -342,7 +344,7 @@
         }
         // What needs nothing else is kept apart, folded, and stays open when its list is drawn again.
         function past(area, count, open) {
-            const folded = fold(area, 'Historial · ' + count, 'ai-history');
+            const folded = fold(area, 'Historial' + (count ? ' · ' + count : ''), 'ai-history');
             folded.open = open;
             return folded;
         }
@@ -1214,18 +1216,29 @@
             quotaInfo.textContent = '';
             get('.ai-requests').hidden = !enabled && !items.length;
             if (!enabled) form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
-            const open = !!tickets.querySelector('.ai-history')?.open;
+            const open = !!tickets.querySelector('.ai-history')?.open, unfolded = !!tickets.querySelector('.ai-hidden')?.open;
             const mine = items.filter(item => ['Pending', 'Uncertain'].includes(t(item, 'Status')));
             tickets.replaceChildren();
             if (!mine.length) line(tickets, 'small', items.length ? 'No hay peticiones pendientes.' : 'Sin peticiones.');
             summarize(get('.ai-requests'), '', mine.length);
-            const old = mine.length < items.length && past(tickets, items.length - mine.length, open);
+            const done = items.filter(item => !mine.includes(item)), hidden = done.filter(item => t(item, 'Hidden'));
+            const hide = (parent, text, which, value) => button(parent, text, async () => {
+                await request('POST', '/Hide', { Ids: which.map(item => t(item, 'Id')), Hidden: value }, 'Requests');
+                await refreshRequests();
+            }, ticketFeedback);
+            const seen = done.filter(item => !hidden.includes(item));
+            const old = done.length && past(tickets, seen.length, open);
+            if (seen.length > 1) hide(old, 'Ocultar todo', seen, true);
+            const away = hidden.length && fold(old, 'Ocultas · ' + hidden.length, 'ai-hidden');
+            if (away) away.open = unfolded;
             for (const item of items) {
                 const state = t(item, 'Status'), media = t(item, 'Media'), seasons = t(media, 'Seasons') || [];
                 const title = [t(media, 'Title'), t(media, 'Year'), seasons.length ? (seasons.length > 1 ? 'Temporadas ' : 'Temporada ') + seasons.join(', ') : 'Película']
                     .filter(Boolean).join(' · ');
                 const card = document.createElement('article');
-                if (mine.includes(item)) tickets.insertBefore(card, old || null); else old.append(card);
+                if (mine.includes(item)) tickets.insertBefore(card, old || null);
+                else if (hidden.includes(item)) away.append(card);
+                else old.insertBefore(card, away || null);
                 line(card, 'strong', title);
                 const about = line(card, 'small', [ticketStates[state] || state, new Date(t(item, 'Created')).toLocaleString(), t(item, 'Agent'),
                     t(item, 'SeerrId') && '#' + t(item, 'SeerrId')].filter(Boolean).join(' · '));
@@ -1236,6 +1249,10 @@
                     link.href = 'https://www.themoviedb.org/' + (t(media, 'Type') === 'Movie' ? 'movie/' : 'tv/') + tmdb;
                     link.target = '_blank';
                     link.rel = 'noopener noreferrer';
+                }
+                if (!mine.includes(item)) {
+                    const now = hidden.includes(item);
+                    hide(card, now ? 'Volver a mostrar' : 'Ocultar', [item], !now);
                 }
                 const review = async (decision, body = {}) => {
                     let result;

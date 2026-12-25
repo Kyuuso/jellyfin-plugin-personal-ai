@@ -132,9 +132,9 @@ La respuesta tiene un estado general y una fila por servidor consultado. En este
 
 ## Revisión y conservación
 
-Solo la sesión del titular puede consultar `GET /AI/Requests` o usar `POST /AI/Requests/{id}/Confirm`, `POST /AI/Requests/{id}/ConfirmAnyway` y `POST /AI/Requests/{id}/Reject`. Si al confirmar aparece un aviso, el perfil devuelve el valor `Review` de esa comprobación en la segunda confirmación. Se vuelven a comprobar la identidad, la ficha, la disponibilidad y la clave antes del envío. Confirmar no admite cambios de título ni de cuenta.
+Solo la sesión del titular puede consultar `GET /AI/Requests` o usar `POST /AI/Requests/{id}/Confirm`, `POST /AI/Requests/{id}/ConfirmAnyway`, `POST /AI/Requests/{id}/Reject` y `POST /AI/Requests/Hide`. Si al confirmar aparece un aviso, el perfil devuelve el valor `Review` de esa comprobación en la segunda confirmación. Se vuelven a comprobar la identidad, la ficha, la disponibilidad y la clave antes del envío. Confirmar no admite cambios de título ni de cuenta.
 
-Se guardan hasta diez propuestas o envíos sin confirmar y los últimos treinta resultados por usuario en `DataPath/personal-ai/requests`. Las propuestas caducan a los siete días. Un envío sin respuesta se conserva hasta que el usuario compruebe el resultado y lo archive. Para detectar coincidencias se usan el tipo, el identificador TMDB y las temporadas en común. La protección local frente a duplicados complementa el control de Seerr.
+Se guardan hasta diez propuestas o envíos sin confirmar y los últimos treinta resultados por usuario en `DataPath/personal-ai/requests`. Las propuestas caducan a los siete días. En **Historial** puedes ocultar las que ya se enviaron, rechazaste o caducaron, una a una o todas a la vez. Pasan a **Ocultas**, desde donde puedes volver a mostrarlas. Ocultar no cancela nada en Seerr ni permite pedir lo mismo dos veces por error. Una petición pendiente hay que enviarla o rechazarla antes. Un envío sin respuesta se conserva hasta que el usuario compruebe el resultado y lo archive. Para detectar coincidencias se usan el tipo, el identificador TMDB y las temporadas en común. La protección local frente a duplicados complementa el control de Seerr.
 
 ## Comprobación manual sin solicitar contenido
 

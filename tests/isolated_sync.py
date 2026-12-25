@@ -142,6 +142,10 @@ def availability_lab():
         local = lookup("Requests/Send",dict(Type="Movie",ProviderIds={"Tmdb":"67890"}))
         assert local["Status"] == "AvailableHere" and posts() == before
         call("a","/AI/Requests/"+local["Item"]["Id"]+"/Reject","POST",{})
+        for hidden in (True, False):
+            call("a","/AI/Requests/Hide","POST",dict(Ids=[local["Item"]["Id"]],Hidden=hidden))
+            item = next(i for i in call("a","/AI/Requests")["Items"] if i["Id"] == local["Item"]["Id"])
+            assert item.get("Hidden", False) == hidden, item
         rules("c","b",False)
         proposal = lookup("Requests/Propose",movie)
         assert proposal["Status"] == "Pending"

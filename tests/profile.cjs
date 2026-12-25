@@ -1030,7 +1030,7 @@ async function run() {
     const usual = window.fetch;
     window.fetch = async (url, opts) => {
         const own = sections[opts.method + ' ' + url.pathname.replace('/jellyfin/AI/', '')];
-        return own ? { ok: true, status: 200, json: async () => own() } : usual(url, opts);
+        return own ? { ok: true, status: 200, json: async () => own(opts.body && JSON.parse(opts.body)) } : usual(url, opts);
     };
     keys = [];
     await reopen();
@@ -1041,13 +1041,28 @@ async function run() {
     assert.ok(part('services').querySelector('.letterboxd-file') && state('keys') === ' · Ninguna' && !state('requests'));
     const history = () => part('requests').querySelector('.ai-history');
     assert.ok(history().querySelector('summary').textContent === 'Historial · 2' && !history().open && history().querySelectorAll('article').length === 2);
-    assert.match(history().querySelector('article').textContent, /^Show a · 2027 · Temporada 1Enviada a Seerr · .* · nest · #36 · TMDB 234591$/);
+    assert.match(history().querySelector('article').textContent, /^Show a · 2027 · Temporada 1Enviada a Seerr · .* · nest · #36 · TMDB 234591Ocultar$/);
     history().open = true;
     requests = [ticketOf('a', 'Submitted'), ticketOf('c', 'Pending'), ticketOf('b', 'Submitted'), ticketOf('d', 'Uncertain')];
     await click('Actualizar peticiones');
     assert.ok(part('requests').open && state('requests') === ' · 2 por revisar', 'what waits is shown');
     assert.deepEqual([...part('requests').querySelectorAll('.ai-tickets>article>strong')].map(x => x.textContent.slice(0, 6)), ['Show c','Show d']);
     assert.ok(history().open && history() === part('requests').querySelector('.ai-tickets').lastElementChild, 'the history stays open, after what waits');
+    // Each one hides what they no longer want to see, and it can be shown again.
+    const asks = [], rowsOf = area => [...area.children].filter(x => x.tagName === 'ARTICLE').map(x => x.firstChild.textContent.slice(0, 6));
+    sections['POST Requests/Hide'] = body => { asks.push(body); requests = requests.map(r => body.Ids.includes(r.Id) ? { ...r, Hidden: body.Hidden } : r); };
+    assert.equal([...part('requests').querySelectorAll('.ai-tickets>article button')].filter(b => b.textContent === 'Ocultar').length, 0, 'what waits needs an answer');
+    await click('Ocultar');
+    assert.deepEqual(asks, [{ Ids: ['a'], Hidden: true }]);
+    const away = () => history().querySelector('.ai-hidden');
+    assert.ok(history().open && !away().open && history().firstChild.textContent === 'Historial · 1' && away().firstChild.textContent === 'Ocultas · 1');
+    assert.deepEqual([rowsOf(history()), rowsOf(away())], [['Show b'], ['Show a']]);
+    away().open = true;
+    await click('Volver a mostrar');
+    assert.ok(!away() && rowsOf(history()).length === 2 && asks[1].Hidden === false);
+    await click('Ocultar todo');
+    assert.deepEqual(asks[2], { Ids: ['a','b'], Hidden: true });
+    assert.ok(history().firstChild.textContent === 'Historial' && rowsOf(away()).length === 2 && state('requests') === ' · 2 por revisar');
     part('requests').open = false;
     await click('Actualizar peticiones');
     assert.ok(!part('requests').open, 'and it is not unfolded again for the same');
