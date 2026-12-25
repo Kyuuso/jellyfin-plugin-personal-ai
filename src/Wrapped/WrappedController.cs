@@ -159,13 +159,29 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
         return new
         {
             Id = user.Id.ToString("N"), Name = user.Username, Channel = channel?.Name ?? "Wrapped de " + user.Username, Restart = channel == null,
-            Hidden = !user.HasPermission(PermissionKind.EnableAllChannels) && !(channel != null && Allowed(user, channel.Name)),
+            Hidden = !Allowed(user),
             Videos = made.OrderByDescending(v => v.Year).ToArray()
         };
     }
 
-    private bool Allowed(User user, string channel) =>
-        library.GetItemById(library.GetNewItemId("Channel " + channel, typeof(MediaBrowser.Controller.Channels.Channel)))?.IsVisible(user) == true;
+    // Jellyfin takes this ID from the name, so it is known before the channel is there.
+    private Guid ChannelId(User user) => library.GetNewItemId("Channel " + (services.GetRequiredService<PlayChannels>().Find(user.Id)?.Name ?? "Wrapped de " + user.Username),
+        typeof(MediaBrowser.Controller.Channels.Channel));
+
+    private bool Allowed(User user) => user.HasPermission(PermissionKind.EnableAllChannels) || (ChannelId(user) is var id && library.GetItemById(id) is { } channel
+        ? channel.IsVisible(user) : user.GetPreferenceValues<Guid>(PreferenceKind.EnabledChannels).Contains(id));
+
+    // The dashboard only lists the channels that the administrator can see, which are never the ones of the others.
+    [Authorize(Policy = Policies.RequiresElevation), HttpPost("Users/{user:guid}/Channel")]
+    public async Task<IActionResult> Admit(Guid user)
+    {
+        if (Caller == null) return StatusCode(403);
+        if (users.GetUserById(user) is not { } person || !Store.Enabled(user) || services.GetRequiredService<PlayVideos>().List(user).Length == 0) return NotFound();
+        if (Allowed(person)) return NoContent();
+        person.SetPreference(PreferenceKind.EnabledChannels, [.. person.GetPreferenceValues<Guid>(PreferenceKind.EnabledChannels).Append(ChannelId(person)).Distinct()]);
+        await users.UpdateUserAsync(person);
+        return NoContent();
+    }
 
     [Authorize, HttpDelete("Videos/{year:int:range(2000,2200)}")]
     public async Task<IActionResult> Discard(int year)

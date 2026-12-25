@@ -436,13 +436,29 @@
                     .map(([state, text]) => [text, names(video => video.year === year && video.state === state)]).filter(([, who]) => who);
                 line(area, 'p', 'Wrapped de ' + year + '. ' + said.map(([text, who]) => text + ': ' + who + '.').join(' '));
             }
-            const hidden = names(video => video.state === 'Ready' && t(video.person,'Hidden'));
+            const shut = people.filter(person => t(person,'Hidden') && t(person,'Videos').some(video => t(video,'State') === 'Ready'));
             const waiting = names(video => video.state === 'Ready' && !t(video.person,'Hidden') && t(video.person,'Restart'));
-            if (hidden) line(area, 'small', 'No pueden verlo, porque su cuenta no tiene acceso a los canales de Jellyfin: ' + hidden + '.');
+            if (shut.length) {
+                line(area, 'small', 'No pueden verlo, porque su cuenta no tiene acceso a los canales de Jellyfin: ' + shut.map(person => t(person,'Name')).join(', ') + '.');
+                button(area, 'Dar acceso', () => admit(shut), yearlyStatus);
+            }
             if (waiting) line(area, 'small', 'Lo verán cuando se reinicie Jellyfin: ' + waiting + '.');
             clearTimeout(later);
             if (videos.some(video => video.state === 'Working')) later = setTimeout(() => { if (area.isConnected) showTheirs(); }, 4000);
             else if (told && yearlyStatus.textContent === told) yearlyStatus.textContent = told = '';
+        }
+        // Each one to its own channel. The dashboard does not list them, because only their owner sees them.
+        async function admit(people) {
+            if (!confirm('¿Dar acceso a ' + named(people.map(person => t(person,'Name'))) + '? Cada persona verá solo su Wrapped. El resto de sus permisos no cambia.')) return;
+            const failed = [];
+            let reason;
+            for (const person of people) {
+                try { await wrapped('POST', '/Users/' + t(person,'Id') + '/Channel'); }
+                catch (error) { failed.push(t(person,'Name')); reason = error.message; }
+            }
+            await showTheirs();
+            yearlyStatus.textContent = failed.length ? 'No se pudo dar acceso a ' + named(failed) + '. ' + reason
+                : 'Ya tienen acceso. Si no les aparece, tienen que volver a abrir la aplicación.';
         }
         // This browser draws the screens of each one, and the server makes the videos later, one by one.
         async function filmOthers(year) {

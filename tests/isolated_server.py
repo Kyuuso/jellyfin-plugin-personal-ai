@@ -615,6 +615,27 @@ def check_wrapped(admin_id, admin, uid, movie, policy):
     assert state() == [] and channel(token) == [], "and that person can take it away"
     made(others, admin)
 
+    # The dashboard only lists the channels of the administrator, so the access to this one is given from the profile.
+    admit = f"/AI/Wrapped/Users/{uid}/Channel"
+    shut = lambda: next(v["Hidden"] for v in api("/AI/Wrapped/Users/Videos", token=admin) if v["Id"] == uid)
+    other = uuid.uuid4().hex
+    policy.update(EnableAllChannels=False, EnabledChannels=[other])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+    assert shut() and channel(token) == [] and [c["Name"] for c in api("/Channels", token=admin)["Items"]] == []
+    api(admit, "POST", expect=(401, 403))
+    api(admit, "POST", token=token, expect=(403,))
+    api(f"/AI/Wrapped/Users/{admin_id}/Channel", "POST", token=admin, expect=(404,))
+    assert shut() and channel(token) == []
+    for _ in range(2):
+        api(admit, "POST", token=admin)
+        assert not shut() and [v["Name"] for v in channel(token)] == ["Wrapped de Demo"] and channel(admin) == []
+    given = api("/Users/" + uid, token=admin)["Policy"]
+    assert not given["EnableAllChannels"] and given["EnabledChannels"] == [other, channel(token)[0]["Id"]], "only its own one"
+    assert {k: v for k, v in given.items() if k != "EnabledChannels"} == {k: v for k, v in policy.items() if k != "EnabledChannels"}, "and nothing else changes"
+    assert len(api(f"/Items?parentId={channel(token)[0]['Id']}&userId={uid}", token=token)["Items"]) == 1
+    policy.update(EnableAllChannels=True, EnabledChannels=[])
+    api("/Users/" + uid + "/Policy", "POST", policy, admin)
+
     # The task that makes the videos of the last finished year. This account has none.
     task = next(t for t in api("/ScheduledTasks", token=admin) if t["Key"] == "PersonalAIWrappedVideos")
     assert task["Category"] == "Personal AI" and [t["Type"] for t in task["Triggers"]] == ["DailyTrigger"]
