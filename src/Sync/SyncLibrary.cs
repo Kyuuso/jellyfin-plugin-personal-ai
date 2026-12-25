@@ -183,39 +183,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         var source = entries.DistinctBy(e => e.Kind + "/" + string.Join("/", e.Ids.OrderBy(p => p.Key))).ToArray();
         if (source.Length == 0) return ([], 0);
         var matches = catalog.Resolve(source.Select(e => new ImportInput(e.Kind, ProviderIds: e.Ids)).ToArray(), false, partial: true).Results;
-        var series = matches.Where(m => m.Id != null && source[m.Index] is { Kind: "Series", Score: null })
-            .GroupBy(m => Guid.Parse(m.Id!)).ToDictionary(g => g.Key, g => g.Max(m => source[m.Index].Episodes));
-        IEnumerable<Guid> EpisodeIds()
-        {
-            if (series.Count == 0) yield break;
-            using var db = database.CreateDbContext();
-            var parents = series.Keys.ToArray();
-            var children = db.Set<BaseItemEntity>().AsNoTracking()
-                .Where(e => e.SeriesId != null && parents.Contains(e.SeriesId.Value));
-            // Keep the per-series safety limit without dropping other series on the same page.
-            var allowed = children.GroupBy(e => e.SeriesId).Where(g => g.Count() <= 5000).Select(g => g.Key).ToArray();
-            var candidates = children.Where(e => allowed.Contains(e.SeriesId) && e.Type == typeof(Episode).FullName
-                && e.ParentIndexNumber == 1 && e.IndexNumber > 0).Select(e => new { e.Id, e.SeriesId, e.IndexNumber });
-            foreach (var e in candidates)
-                if (e.IndexNumber <= series[e.SeriesId!.Value]) yield return e.Id;
-        }
-        var episodes = ProviderImport.Episodes(EpisodeIds(), ids => catalog.Visible(ids).Values.OfType<Episode>()
-            .Where(e => e.ParentIndexNumber == 1 && e.IndexNumber is > 0)
-            .Select(e => (e.SeriesId, MediaKey.LastOf(e.IndexNumber, e.IndexNumberEnd) ?? e.IndexNumber!.Value, e.Id)));
         var inputs = new List<(Guid Id, string Type, double? Rating)>();
         int skipped = 0;
         foreach (var m in matches)
         {
             if (m.Id == null) { skipped++; continue; }
-            var entry = source[m.Index];
-            if (entry.Kind == "Series" && !entry.Score.HasValue)
-            {
-                var before = inputs.Count;
-                foreach (var ep in episodes[Guid.Parse(m.Id)].TakeWhile(e => e.Number <= entry.Episodes))
-                    inputs.Add((ep.Id, "Episode", null));
-                if (before == inputs.Count) skipped++;
-            }
-            else inputs.Add((Guid.Parse(m.Id), entry.Kind, entry.Score));
+            inputs.Add((Guid.Parse(m.Id), source[m.Index].Kind, source[m.Index].Score));
         }
         var changed = ProviderImport.Changes(inputs, chunk => catalog.Resolve(chunk, true).Rows, id => excluded.Length == 0 ||
             (library.GetItemById(id) is { } item && !Excluded(item, excluded)));

@@ -1492,7 +1492,7 @@ internal static class TitleChecks
         // Its identifiers can be those of the series, and its number can be corrected.
         foreach (var how in new[] { "", "series", "another delete", "number", "number delete" })
         {
-            Site.Tv show = null!;
+            Tape.Series show = null!;
             var file = 0;
             var (net, a, b, c, d) = await Four(1, s => file = s.Episode(show = s.Series(("Tvdb", "9")), 3, kids: true));
             using var _ = net;
@@ -1654,7 +1654,7 @@ internal static class TitleChecks
         foreach (var wrong in new[] { false, true })
         foreach (var kid in new[] { false, true })
         {
-            Site.Tv open = null!;
+            Tape.Series open = null!;
             int main = 0, copy = 0;
             var (net, a, b, c, d) = await Four(1, s =>
             {
@@ -1717,12 +1717,12 @@ internal static class TitleChecks
         a.Age();
         await net.Poll();
         a.Chapters = 0;
-        for (var i = 0; i < 4; i++) a.Identify((Site.Tv)((MediaBrowser.Controller.Entities.TV.Episode)a.Films[parts[i] - 1]).Series, $"{i + 1}");
+        for (var i = 0; i < 4; i++) a.Identify((Tape.Series)((MediaBrowser.Controller.Entities.TV.Episode)a.Films[parts[i] - 1]).Series, $"{i + 1}");
         for (var i = 0; i < 5; i++) a.Engine.Catalog.Remember();
         check(a.Chapters == 1, $"the episodes of four series are read at once, and only once: {a.Chapters}");
         var saved = a.Store.Excluded.Current.Titles;
         check(parts.All(p => saved[a.Films[p - 1].Id].Media.Series?.ContainsKey("Tvdb") == true), "and they have the new identifiers");
-        a.Identify((Site.Tv)((MediaBrowser.Controller.Entities.TV.Episode)a.Films[parts[0] - 1]).Series, "9");
+        a.Identify((Tape.Series)((MediaBrowser.Controller.Entities.TV.Episode)a.Films[parts[0] - 1]).Series, "9");
         a.Engine.Catalog.Remember();
         check(a.Chapters == 2 && a.Store.Excluded.Current.Titles[a.Films[parts[0] - 1].Id].Media.Series!["Tvdb"] == "9", "a later change is read too");
     }

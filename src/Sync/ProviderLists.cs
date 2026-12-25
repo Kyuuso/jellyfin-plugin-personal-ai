@@ -9,7 +9,7 @@ internal sealed partial class ProviderHub
     internal AnimeMap? Map => _lists?.Current;
 
     // The episodes of a series are asked about once, however many of them there are.
-    private static Func<MediaKey, (int Season, int Episode)[]> Once(Func<MediaKey, (int Season, int Episode)[]> shelf)
+    internal static Func<MediaKey, (int Season, int Episode)[]> Once(Func<MediaKey, (int Season, int Episode)[]> shelf)
     {
         var known = new Dictionary<string, (int, int)[]>();
         return m =>

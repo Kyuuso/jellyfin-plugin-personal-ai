@@ -113,13 +113,6 @@ internal sealed record ImportRow(Guid Id, string Type, string Title, string Iden
 
 internal static class ProviderImport
 {
-    internal static ILookup<Guid, (int Number, Guid Id)> Episodes(IEnumerable<Guid> candidates,
-        Func<Guid[], IEnumerable<(Guid Series, int Number, Guid Id)>> visible) =>
-        candidates.Chunk(500).SelectMany(visible)
-            // Two versions of one episode can fall in different visibility batches.
-            .GroupBy(e => (e.Series, e.Number)).Where(g => g.Count() == 1).Select(g => g.Single())
-            .OrderBy(e => e.Number).ToLookup(e => e.Series, e => (e.Number, e.Id));
-
     internal static ImportRow[] Changes(List<(Guid Id, string Type, double? Rating)> items,
         Func<ImportInput[], ImportRow[]> resolve, Func<Guid, bool> included)
     {
