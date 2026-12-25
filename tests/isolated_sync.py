@@ -1879,6 +1879,10 @@ def deleted_lab():
         sync(site, "Now")
     assert progress("a", items["a"]) == (0, True) and not disputed("a", items["a"]) and not disputed("c", items["c"])
     print("PASS - what was seen before deleting the file is shared", flush=True)
+    # It was already deleted when C excluded a library, so C doubts about it until it looks at its libraries again without
+    # the exclusion, which it does every 30 seconds.
+    reset()
+    time.sleep(32)
     # C knows in which library it was when the exclusion came before.
     for name, i in folders.items():
         items = fresh("ac")

@@ -75,7 +75,7 @@ for s in 'abcd':
     peers = [dict(Name=t.upper(), Url=f'https://{t}.pai.test/{t}/', Secret=shared[''.join(sorted(s+t))])
              for t in 'abc' if s != 'd' and t != s]
     config = dict(Enabled=True, Name=s.upper(), Peers=peers,
-                  Providers=dict(TraktId='fixture-client', TraktSecret='fixture-secret', AniListId='123',
+                  Providers=dict(TraktId='fixture-client', AniListId='123',
                       MalId='lab-mal', MalRedirectUri='http://localhost:8765/callback'),
                   Jellyfin=[dict(Name='D', Url='https://d.pai.test/d')])
     if s != 'd': (d/'keys/sync.json').write_text(json.dumps(config))
