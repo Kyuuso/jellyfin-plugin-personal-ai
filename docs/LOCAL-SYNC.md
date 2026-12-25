@@ -1,8 +1,8 @@
-# Jellyfin Personal Sync & AI · rama de desarrollo
+# Sincronización entre servidores y servicios externos
 
-La función viene desactivada. No se ha cambiado el número del plugin, el manifiesto ni el catálogo publicado. Las pruebas usan Jellyfin 12.4, cuentas ficticias y una copia local del plugin. No instales esta compilación en producción. Actualiza todos los pares del laboratorio a la misma revisión. Los prototipos anteriores no reconocen la nueva aprobación ni las marcas de entrega. Crea nuevas invitaciones y revisa los permisos de envío de cada proveedor después del cambio.
+Disponible desde la versión 2.0 y desactivada por defecto. Todos los servidores vinculados deben usar la misma versión del plugin. Antes de activarla, haz una copia de seguridad de los datos de Jellyfin en cada uno. Se ha probado con Jellyfin 12.4, cuentas ficticias y servicios simulados. Falta comprobarla con cuentas reales de los servicios externos y entre servidores conectados por Internet.
 
-## Configuración de laboratorio
+## Configuración del servidor
 
 En cada instancia guarda `sync.json` dentro de `DataPath/personal-ai`. Los administradores deben acordar los nombres y autorizar explícitamente al otro servidor. Usa identificadores ASCII de hasta 64 caracteres, sin comas ni espacios en los extremos. Solo se admiten URL HTTPS con certificado válido. Configura un secreto diferente por pareja de servidores, generado a partir de 32 bytes aleatorios codificados en base64 o base64url. Guárdalo fuera del repositorio y restringe los permisos del archivo y las copias de seguridad. La cuenta de usuario no recibe ese secreto. Si el archivo no se puede leer o contiene un valor no válido, la sincronización queda desactivada y el registro de Jellyfin muestra un error. Mientras tanto, las peticiones a Seerr de las cuentas con vínculos requieren revisión. Corrige el archivo y reinicia Jellyfin.
 
@@ -24,7 +24,9 @@ En A ↔ B ↔ C, B descifra los mensajes de A y cifra los de C con una clave di
 
 El receptor entrega un identificador de sesión público mediante HTTP 428 al empezar, al reiniciar o al rotar la sesión. El cliente repite la solicitud con la nueva sesión, dos veces como máximo. También lo hace si la sesión cambia mientras llega el mensaje. Las claves de AES-256-GCM se derivan con HKDF-SHA256 de la clave del par, la sesión, los servidores, el sentido, la operación y el tipo de mensaje. Cada petición autenticada se acepta una vez por sesión. La respuesta se asocia a la petición concreta. La sesión se renueva tras cinco minutos o 8192 peticiones aceptadas. Los datos se comprimen con Brotli antes de cifrarlos. El límite de datos comprimidos es 8 MiB, y un mensaje admite hasta 30.000 eventos. Cuentan también los que un servidor retransmite de otros, y cada cuenta aporta los suyos. Si se supera, el perfil muestra **Sin sincronizar** con el nombre del servidor y el motivo, y no se recibe nada por ese vínculo. Para reducirlos, usa **Solo desde ahora**, limita las categorías o excluye bibliotecas. Si usas un proxy, permite hasta 12 MiB para el cuerpo codificado.
 
-**Migración desde el prototipo anterior.** Detén la sincronización de ambos extremos, actualiza ambos plugins y reemplaza la clave de cada pareja por una nueva. El prototipo anterior enviaba la clave en una cabecera HTTPS. La compilación nueva rechaza esa cabecera y los mensajes sin cifrar. Conserva los nombres de los pares, los archivos de cuentas y los vínculos existentes. Si una clave no alcanza 32 bytes al decodificarla o se reutiliza para dos vecinos de un mismo servidor, la sincronización de esa instancia queda desactivada.
+**Si probaste una compilación anterior a la 2.0**, detén la sincronización de ambos extremos, actualiza los dos plugins y reemplaza la clave de cada pareja por una nueva. Conserva los nombres de los pares, los archivos de cuentas y los vínculos existentes, y revisa los permisos de envío a los servicios externos. Las primeras enviaban la clave en una cabecera HTTPS, que ahora se rechaza igual que los mensajes sin cifrar.
+
+Si una clave no alcanza 32 bytes al decodificarla o se reutiliza para dos vecinos de un mismo servidor, la sincronización de esa instancia queda desactivada.
 
 ## Vinculación
 
@@ -34,7 +36,7 @@ El receptor entrega un identificador de sesión público mediante HTTP 428 al em
 4. Vuelve a B y pulsa **Vista previa**. La comparación comparte identificadores y posiciones con las cuentas autorizadas. Revisa los cambios previstos en cada destino y pulsa **Confirmar y vincular** o **Cancelar**. No aparecen las cuentas que ya tienen un vínculo directo con el otro extremo, porque para ellas no cambia nada. Si el vínculo nuevo cierra un círculo entre cuatro o más cuentas, la vista previa puede contar cambios que los permisos de otro vínculo retendrán, pero nunca menos de los que habrá. Una vista parcial informa de las sedes ausentes y permite volver a intentarlo. Si cierras el perfil, vuelve a **Vista previa** para recuperar el borrador antes de que caduque. Puedes cancelarlo. Si ha cambiado el plan, cancela y crea otra invitación. Para activar el vínculo hace falta revisar el conjunto completo. Repite desde B hacia C para enlazar tu tercera cuenta.
 5. **Sincronizar ahora** anticipa la consulta periódica de 30 segundos. Cada usuario dispone de una ráfaga de cuatro consultas y recupera una cada tres segundos. Si se alcanza el límite, el servidor devuelve HTTP 429. **Desvincular** corta la ruta sin borrar lo ya aplicado.
 
-## Comportamiento y límites de esta prueba
+## Comportamiento y límites
 
 - Si paras un título en un servidor y lo terminas en otro antes de la siguiente consulta, de unos 30 segundos, el perfil pide elegir.
 - Al borrar un usuario de Jellyfin se retiran sus vínculos y servicios, y se elimina todo lo que el plugin guardaba de su cuenta, también sus claves e importaciones. Si el plugin estaba apagado, se hace cuando la cuenta lleva 30 días sin aparecer. Así no se pierde nada si Jellyfin arranca un día con una base de datos nueva o antigua.
@@ -99,7 +101,7 @@ En el servidor con plugin, añade la lista opcional `Jellyfin` a `sync.json` y c
 
 Conexión rápida crea una sesión de usuario convencional con sus permisos. Úsala solo en servidores de confianza. B guarda el token cifrado, asociado a la cuenta, al dispositivo y a la URL autorizada. El tráfico entre B y D usa HTTPS. La actividad recibida por Conexión rápida no se envía a Trakt, AniList ni MyAnimeList, incluso si permites el reenvío a otros Jellyfin. La capa de cifrado adicional entre plugins y las conexiones compartidas de proveedores solo están disponibles entre pares compatibles. Para detectar cambios, B consulta el catálogo visible y los estados de esa cuenta, incluso en modo de solo envío. Procura que los proxies no registren parámetros de Conexión rápida.
 
-## Servicios externos · compilación local
+## Servicios externos
 
 ### Configuración del administrador
 

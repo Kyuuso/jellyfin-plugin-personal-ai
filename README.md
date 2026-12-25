@@ -1,10 +1,12 @@
 # Jellyfin Personal Sync & AI
 
-En la rama 2.0, [consulta la disponibilidad antes de pedir contenido](docs/SEERR.md#antes-de-pedir-una-copia). La IA puede localizar películas, calidades y episodios por identificador en tus cuentas autorizadas. Si ya hay una copia o algún servidor no responde, el perfil te permite decidir antes del envío a Seerr.
+Claves personales para agentes de IA, sincronización entre servidores de Jellyfin, peticiones en Seerr y un resumen anual para cada usuario. Lo nuevo de la 2.0 viene desactivado.
 
-En esta [rama de desarrollo](docs/LOCAL-SYNC.md), el apartado del perfil se llama **Jellyfin Personal Sync & AI**. El catálogo y las instrucciones de instalación de la versión pública 1.5.0.0 mantienen los nombres **Personal AI** e **Integraciones de IA**. Las rutas `/AI` y el directorio de datos se conservan.
+La 2.0 [consulta la disponibilidad antes de pedir contenido](docs/SEERR.md#antes-de-pedir-una-copia). La IA puede localizar películas, calidades y episodios por identificador en tus cuentas autorizadas. Si ya hay una copia o algún servidor no responde, el perfil te permite decidir antes del envío a Seerr.
 
-La rama de desarrollo de la 2.0 permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. Los proveedores externos se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de usarla en un entorno de prueba.
+También permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. Los proveedores externos solo se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de activarla.
+
+El apartado del perfil se llama **Jellyfin Personal Sync & AI**. Hasta la 1.5 era **Integraciones de IA**. En el catálogo y en la lista de plugins sigue siendo **Personal AI**. Las rutas `/AI` y el directorio de datos se conservan.
 
 **Jellyfin 12.4 · .NET 10 · [Descargas](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases) · [English](README.en.md)**
 
@@ -12,7 +14,7 @@ Desde su perfil web, cada usuario crea claves independientes para agentes y pued
 
 Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada clave puede incluir historial, favoritos, contenido en curso, catálogo, estadísticas y valoraciones opcionales. El resumen agrupa los episodios por serie. El agente realiza las recomendaciones y cualquier búsqueda externa. El plugin no llama a servicios de IA.
 
-**Al actualizar a 1.5**, las claves existentes siguen siendo de solo lectura. Para importar gustos, crea una clave nueva con **Catálogo** y los permisos de propuesta que necesites. Cada lote requiere tu confirmación en Jellyfin Web. Las recomendaciones habituales siguen funcionando sin activar las importaciones.
+**Al actualizar a 2.0**, las claves existentes conservan sus permisos. Haz antes una copia de seguridad de los datos de Jellyfin. Las claves anteriores a la 1.5 siguen siendo de solo lectura. Para importar gustos, crea una clave nueva con **Catálogo** y los permisos de propuesta que necesites. Cada lote requiere tu confirmación en Jellyfin Web. Las recomendaciones habituales siguen funcionando sin activar las importaciones.
 
 ## Instalar desde el catálogo de Jellyfin
 
@@ -28,18 +30,18 @@ Las consultas son de solo lectura y respetan las bibliotecas de la cuenta. Cada 
 
 ## Conectar un agente
 
-1. Abre Jellyfin Web desde la dirección HTTPS que utilizará el agente. Entra en **Menú de usuario → Perfil → Integraciones de IA**.
+1. Abre Jellyfin Web desde la dirección HTTPS que utilizará el agente. Entra en **Menú de usuario → Perfil → Jellyfin Personal Sync & AI**.
 2. Escribe el nombre del agente, marca los permisos deseados y pulsa **Crear clave**. No hay permisos preseleccionados.
 3. Usa **Copiar conexión**. Configura el agente con la URL de `GET /AI/Context` y la cabecera `X-AI-Key`. Guarda la clave como secreto en el agente. Evita ponerla en la URL o en conversaciones. La dirección privada del NAS solo sirve desde una red con acceso a él.
 4. Pulsa **Ocultar clave**. Si la pierdes, revócala y crea otra. **Revocar** impide futuras consultas, pero no borra los datos ya guardados por el agente.
 
 Se admiten hasta 10 claves por cuenta. Las cuentas limitadas a una lista de dispositivos no pueden crear ni usar claves de agente. Se comprueban el horario parental, la desactivación de la cuenta y las restricciones de acceso remoto en cada consulta.
 
-## Peticiones en Seerr · Rama de desarrollo
+## Peticiones en Seerr
 
 El administrador puede [activar Seerr y consultar ejemplos para agentes](docs/SEERR.md). Cada usuario decide si una clave puede proponer peticiones para su revisión, enviarlas directamente o ambas cosas. Las dos opciones vienen desactivadas. Las claves actuales se mantienen sin cambios. El perfil y los agentes autorizados pueden consultar cuántas películas y temporadas le quedan a la cuenta vinculada en Seerr.
 
-## Wrapped · Rama de desarrollo
+## Wrapped
 
 Un resumen anual de lo que ve y escucha cada usuario, con pantallas que se pueden compartir como imagen. Viene apagado. Cada uno lo activa en su perfil, en **Wrapped · Tu resumen del año**, y ve solo el suyo. El administrador del servidor puede ver el de quien lo tenga activado.
 
@@ -67,13 +69,13 @@ Cada usuario importa lo suyo al activar el Wrapped, solo de antes de ese momento
 
 El archivo contiene el historial de todos. Protégelo como el resto de los datos de Jellyfin y elimínalo cuando no lo necesites. Si lo eliminas, dejarás de ver a las personas sin cuenta.
 
-## En desarrollo local · Letterboxd
+## Buscar por título y año · Letterboxd
 
-En esta rama, `POST /AI/Match` admite `{"Items":[{"Type":"Movie","Title":"The Godfather","Year":1972}]}`. El agente extrae el título y el año del CSV. Se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay varias películas visibles del mismo año se devuelve `Ambiguous`. No se selecciona una automáticamente. Usa el `Id` verificado al enviar `/AI/Imports`. La versión publicada 1.5.0.0 requiere identificadores también para buscar.
+Desde la 2.0, `POST /AI/Match` también admite `{"Items":[{"Type":"Movie","Title":"The Godfather","Year":1972}]}`. El agente extrae el título y el año del CSV. Se compara el título completo, local u original, sin distinguir mayúsculas ni espacios repetidos. Si hay varias películas visibles del mismo año se devuelve `Ambiguous`. No se selecciona una automáticamente. Usa el `Id` verificado al enviar `/AI/Imports`.
 
 ## Importar gustos desde un agente
 
-1. En **Perfil → Integraciones de IA**, activa **Catálogo** y elige qué puede proponer el agente. Puedes autorizar notas, favoritos y vistos por separado. Estos permisos no le dan acceso de lectura al historial ni a las notas.
+1. En **Perfil → Jellyfin Personal Sync & AI**, activa **Catálogo** y elige qué puede proponer el agente. Puedes autorizar notas, favoritos y vistos por separado. Estos permisos no le dan acceso de lectura al historial ni a las notas.
 2. Pide al agente que convierta tu exportación de MovieLens, Trakt, AniList o MyAnimeList al formato de abajo. El agente se encarga de obtener los datos y adaptar la escala de las notas. El plugin recibe JSON y no necesita las contraseñas de esos servicios.
 3. En **Importaciones e historial**, pulsa **Actualizar → Revisar**. Comprueba los títulos, las notas anteriores y nuevas y cualquier cambio en las reproducciones. Elige **Confirmar cambios** o **Rechazar**. Si quieres corregir una fila, rechaza el lote y pide otro.
 4. Para revertirlo, abre **Ver cambios → Deshacer cambios**. Funciona incluso tras revocar la clave. **Borrar registro** elimina la opción de deshacer y conserva los cambios en Jellyfin.

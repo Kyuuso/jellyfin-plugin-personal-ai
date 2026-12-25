@@ -1,20 +1,22 @@
 # Jellyfin Personal Sync & AI
 
-The 2.0 branch adds [availability checks before Seerr requests](docs/SEERR.md#antes-de-pedir-una-copia). Agents with the separate availability permission can look up copies, video quality and individual episodes across authorized accounts. When a copy exists or a server cannot be checked, only the account owner can approve the request in Jellyfin.
+Personal keys for AI agents, sync between Jellyfin servers, Seerr requests and a yearly summary for each user. Everything new in 2.0 is off by default.
 
-The [development build](docs/LOCAL-SYNC.md) uses **Jellyfin Personal Sync & AI** in the profile. The public 1.5.0.0 release and its setup instructions below still use **Personal AI** and **Integraciones de IA**. The `/AI` routes and data directory are unchanged.
+Version 2.0 adds [availability checks before Seerr requests](docs/SEERR.md#antes-de-pedir-una-copia). Agents with the separate availability permission can look up copies, video quality and individual episodes across authorized accounts. When a copy exists or a server cannot be checked, only the account owner can approve the request in Jellyfin.
 
-The local build links Jellyfin accounts, with permissions for each direction and library. It also includes Quick Connect for servers without the plugin, optional Trakt, AniList and MyAnimeList connections, and Letterboxd CSV files. Provider tests use simulated responses. See the [lab setup and limitations](docs/LOCAL-SYNC.md) before testing.
+It also links Jellyfin accounts, with permissions for each direction and library. It includes Quick Connect for servers without the plugin, optional Trakt, AniList and MyAnimeList connections, and Letterboxd CSV files. The providers have only been tested with simulated responses. See the [setup and limitations](docs/LOCAL-SYNC.md), in Spanish, before turning it on.
+
+The section in the profile is called **Jellyfin Personal Sync & AI**. Up to 1.5 it was **Integraciones de IA**. The catalog and the list of plugins still use **Personal AI**. The `/AI` routes and data directory are unchanged.
 
 [Español](README.md) · [Releases](https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases)
 
 Give a recommendation agent a personal key for your own Jellyfin profile. Each agent can read only the categories you select. Optionally authorize proposals for changes you review and confirm in Jellyfin Web. No server API key or account password is required. The plugin does not contact an AI provider.
 
-## Seerr requests · Development branch
+## Seerr requests
 
 Administrators can [configure Seerr and review API examples](docs/SEERR.md). Each user chooses whether an agent can propose requests for review, submit requests directly, or both. Both options default to off. Existing keys retain their original permissions. Requests use the linked user's Seerr account. The profile and authorized agents can check the remaining movie and season quotas.
 
-## Wrapped · Development branch
+## Wrapped
 
 A yearly summary of what each user watches and listens to, with screens that can be shared as images. It is off by default. Each user turns it on in their profile, under **Wrapped · Tu resumen del año**, and sees only their own. The server administrator can see the one of anyone who has it on.
 
@@ -49,7 +51,7 @@ Each user imports their own rows when they turn the Wrapped on, only from before
 
 ## Connect an agent
 
-Open **Profile → Integraciones de IA** in Jellyfin Web. The current controls are in Spanish. Enter a name, choose permissions and press **Crear clave**. Copy your connection details once and keep the key in the agent's secret store. Use HTTPS for remote access. The agent must support custom HTTP headers.
+Open **Profile → Jellyfin Personal Sync & AI** in Jellyfin Web. The current controls are in Spanish. Enter a name, choose permissions and press **Crear clave**. Copy your connection details once and keep the key in the agent's secret store. Use HTTPS for remote access. The agent must support custom HTTP headers.
 
 ```http
 GET /AI/Context
@@ -58,9 +60,9 @@ X-AI-Key: <personal key>
 
 The response includes only approved sections. It groups episodes by series on each page of history, progress and favorites. Individual routes include `/AI/History`, `/AI/Progress`, `/AI/Favorites`, `/AI/Library`, `/AI/Profile`, `/AI/Stats` and the three feeds below. Pagination uses `?startIndex=0&limit=100` with a maximum of 200 per section. History means items marked as played, with their most recent playback date when available. Genre counts reflect distinct titles from the selected page of permitted personal data. Stats count watched movies and episodes across accessible libraries.
 
-## Importing preferences in 1.5
+## Importing preferences
 
-Existing keys stay read-only. For imports, create a new key with **Catálogo** and the proposal permissions you want. Authorizing proposals does not grant read access to viewing history or ratings. The agent converts exports from MovieLens, Trakt, AniList or MyAnimeList into the JSON below. No external service credentials are needed by the plugin.
+When updating to 2.0, existing keys keep their permissions. Back up the Jellyfin data first. Keys from before 1.5 stay read-only. For imports, create a new key with **Catálogo** and the proposal permissions you want. Authorizing proposals does not grant read access to viewing history or ratings. The agent converts exports from MovieLens, Trakt, AniList or MyAnimeList into the JSON below. No external service credentials are needed by the plugin.
 
 1. Send HTTPS requests with `X-AI-Key` and `Content-Type: application/json`. Both routes require `Library`.
 2. Use `POST /AI/Match` with `{"Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"}}]}` for a read-only lookup.
@@ -76,7 +78,7 @@ Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or th
 - `WriteFavorites` accepts `Favorite` (boolean).
 - `WritePlayed` accepts `Played` on movies and individual episodes. Changing watched status resets the resume point. Marking watched ensures at least one play without inventing a date. Marking unwatched clears the date and play count.
 
-Omitted fields are preserved. In **Perfil → Integraciones de IA → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the confirmation (409). Undoing leaves alone the titles that were deleted or changed since then, and undoes the rest. Writes are per item. Interrupted batches can be undone from the same panel.
+Omitted fields are preserved. In **Perfil → Jellyfin Personal Sync & AI → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the confirmation (409). Undoing leaves alone the titles that were deleted or changed since then, and undoes the rest. Writes are per item. Interrupted batches can be undone from the same panel.
 
 Requests are limited to 256 KiB. Invalid rows (400) and missing permissions (403) reject the request. Up to ten open batches are allowed per account (429). Pending batches expire after seven days or on key revocation. Protect `DataPath/personal-ai/imports` and backups. The journal stores titles and changes for up to 30 completed batches ordered by review date.
 

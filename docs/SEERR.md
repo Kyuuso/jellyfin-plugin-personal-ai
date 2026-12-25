@@ -1,6 +1,6 @@
 # Peticiones de películas y series en Seerr
 
-Disponible en la rama de desarrollo de Jellyfin Personal Sync & AI. La versión 1.5.0.0 del catálogo no incluye estas rutas. Se verificaron la identidad y las cuotas con Jellyfin 12.4 y Seerr 3.5.2 en una red aislada. Para la búsqueda y la entrega de peticiones se usó un simulador HTTPS. Queda por probar el envío completo en una instalación con catálogo y servicios de descarga.
+Disponible desde la versión 2.0 de Jellyfin Personal Sync & AI. Se verificaron la identidad y las cuotas con Jellyfin 12.4 y Seerr 3.5.2 en una red aislada. Para la búsqueda y la entrega de peticiones se usó un simulador HTTPS. Queda por probar el envío completo en una instalación con catálogo y servicios de descarga.
 
 ## Para el administrador
 
