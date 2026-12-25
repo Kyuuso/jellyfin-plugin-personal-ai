@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.3.0.0",
+        "changelog": "Nuevo permiso para las claves de IA: que un agente pueda ver y descargar los vídeos de tu Wrapped para enviarlos cuando se lo pidas. Viene apagado, solo da los vídeos de la cuenta que creó la clave y las claves anteriores no lo reciben: crea una nueva para usarlo.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.3.0.0/personal-ai_2.3.0.0.zip",
+        "checksum": "5b2593b98bc09542a9bb05e281dafd6d",
+        "timestamp": "2026-12-25T23:48:39Z"
+      },
+      {
         "version": "2.2.0.0",
         "changelog": "Cada temporada, película y especial de anime va a su ficha en AniList y MyAnimeList, con aviso al volver a ver una serie y correcciones a mano. Trakt funciona con las aplicaciones nuevas, que ya no tienen clave secreta. El perfil está ordenado en secciones plegadas, y las peticiones a Seerr ya resueltas pasan a un historial donde cada uno puede ocultarlas. El administrador puede dar acceso a cada persona a su Wrapped desde su propio perfil.",
         "targetAbi": "12.4.0.0",
