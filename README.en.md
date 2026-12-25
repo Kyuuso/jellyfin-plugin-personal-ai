@@ -18,13 +18,17 @@ Administrators can [configure Seerr and review API examples](docs/SEERR.md). Eac
 
 ## Wrapped
 
-A yearly summary of what each user watches and listens to, with screens that can be shared as images or with a link. It is off by default. Each user turns it on in their profile, under **Wrapped · Tu resumen del año**, and sees only their own. The server administrator can see the one of anyone who has it on.
+A yearly summary of what each user watches and listens to, with screens that can be shared as images or with a link, and watched as a video in other apps. It is off by default. Each user turns it on in their profile, under **Wrapped · Tu resumen del año**, and sees only their own. The server administrator can see the one of anyone who has it on.
 
 - **What is stored:** one line for each film, episode or song played, with its title, genres, IDs, date, seconds really watched, length, whether it was finished, and the device name. No IP address. Pauses and jumps do not count. Less than 60 seconds, or 30 for a song, is not stored.
 - **Where:** in `DataPath/personal-ai/wrapped/<user id>/<year>.jsonl`, with the preferences in `settings.json`. Nothing leaves the server, except what each user shares.
 - **When it can be seen:** each year appears once it has ended.
 - **Ranking:** video hours of those who have it on, without names. It needs at least three people. In a small group, someone could still guess whose they are.
 - **Sharing with a link:** **Crear enlace**, inside the Wrapped, gives an address that opens without an account. It shows the same screens, without the ranking or the latest hour. Whoever has it sees the name, the titles and the hours watched. It ends after 30 days and can be withdrawn earlier in the profile. It also stops when the checkbox is cleared or the data is erased. Creating it again updates the screens and keeps the address. The administrator sees every link and can withdraw it. Only the pictures are stored, in `DataPath/personal-ai/wrapped/links`. To open it from outside, Jellyfin must be reachable from the Internet.
+- **Watching it in Moonfin and other apps:** **Vídeo para mis apps**, inside the Wrapped, makes a video with the same screens and their music. It appears on the home screen as one more library, **Wrapped de** and the name of the user, with nothing to install in the app. Tested in the web versions of Jellyfin and Moonfin 3.2.0. Apps that do not show Jellyfin channels will not show it.
+  - It only appears in the account of its owner, which needs access to channels. As with any Jellyfin video, whoever knows its internal ID could open it.
+  - It does not update by itself: making it again replaces the one of that year. It is removed in the profile, by clearing the checkbox or by erasing the data. Watching it does not count in the Wrapped.
+  - Jellyfin's ffmpeg makes it, one at a time and with low priority. It is stored in `DataPath/personal-ai/wrapped/videos`. There is no video for people without an account.
 - **Music:** **Poner música** uses the most played song of the year or, without one, the theme song (`theme.mp3`) of what was watched the most. With neither, there is no button. Links have no music.
 - **How to erase it:** **Borrar mis datos** removes every year and the user's rows in the import file. It cannot be undone. Clearing the checkbox stops recording and hides the Wrapped, also from the administrator, until it is checked again. What was saved is kept. Deleting a Jellyfin account erases its data too. If the plugin was not running then, it does so once the account has been missing from Jellyfin for 30 days.
 

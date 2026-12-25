@@ -382,6 +382,40 @@ async function links() {
     button.click();
     await until(() => note.textContent === 'No cabe.');
     shown.close();
+    assert.equal(shown.node.querySelector('.video'), null, 'no video when nobody can see it');
+
+    // The video for the apps: every screen, also the place among the others, with its two halves side by side.
+    const placed = [];
+    context.drawImage = (...all) => placed.push(all.slice(1));
+    // Something between 200 and 700, and between 1400 and 1500.
+    context.getImageData = (x, y, w, h) => {
+        const pixels = new Uint8ClampedArray(w * h * 4);
+        for (const [top, bottom, left, right] of [[200, 700, 100, 500], [1400, 1500, 100, 900]])
+            for (let row = top; row < bottom; row++) pixels.fill(255, (row * w + left) * 4, (row * w + right) * 4);
+        return { data: pixels };
+    };
+    const sizes = [], blob = window.HTMLCanvasElement.prototype.toBlob;
+    window.HTMLCanvasElement.prototype.toBlob = function (...all) { sizes.push([this.width, this.height]); blob.apply(this, all); };
+    const video = { ask: '¿Vídeo?', create: async (pages, tracks) => { sent = [pages, tracks]; return 'En marcha.'; } };
+    const filmed = await api.open(data([...nights, song('C', 'G', '2026-03-02T10:00:00Z', { Item: 'c1' })], { Visible: ['c1'], Ranking: { Hours: [30, 3, 1], Place: 2 } }), { ...options, video });
+    const film2 = filmed.node.querySelector('.video'), said = filmed.node.querySelector('.note');
+    sent = undefined;
+    answer = false;
+    film2.click(); await wait();
+    assert.ok(asked === '¿Vídeo?' && !sent, 'it asks first');
+    answer = true;
+    placed.length = 0;
+    film2.click();
+    await until(() => said.textContent === 'En marcha.');
+    same(sent[0].map(p => p.Key), filmed.pages.map(p => p.key), 'every screen');
+    assert.ok(sent[0].some(p => p.Key === 'ranking') && sizes.every(([w, h]) => w === 1920 && h === 1080), 'as wide as a television');
+    same(sent[1], ['c1'], 'and what plays');
+    // The first screen splits between the two: 400 x 500 and 800 x 100, in the middle of 1920.
+    same(placed.slice(0, 2), [[100, 200, 400, 500, 295, 330, 400, 500], [100, 1400, 800, 100, 825, 530, 800, 100]], 'one beside the other');
+    video.create = async () => { throw Error('Ya hay otro.'); };
+    film2.click();
+    await until(() => said.textContent === 'Ya hay otro.');
+    filmed.close();
 
     // The page of the link has nothing behind, so it does not close.
     const got = [], drawings = [];

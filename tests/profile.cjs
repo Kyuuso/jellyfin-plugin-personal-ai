@@ -31,7 +31,7 @@ async function run() {
     const last = new Date().getFullYear() - 1;
     let another = false;
     let yearly = {Enabled:false,Administrator:false,RecoveryRequired:false,Years:[]};
-    let people = [], guests = [], down = false, slowList, links = [], tooBig = false;
+    let people = [], guests = [], down = false, slowList, links = [], tooBig = false, videos = [], channel = {}, busy = false;
     let full = false, removed = false, hold, keys = [], listed = false;
     let keysFail = false, halfErased = false, preview;
     let quotaFail = false, requestsFail = false, mismatch = false, revokeFail = false;
@@ -168,6 +168,13 @@ async function run() {
             links = [body];
         }
         else if (path === 'DELETE Wrapped/Links/l1') links = [];
+        else if (path === 'GET Wrapped/Videos') { if (videos === null) return {ok:false,status:500}; body = {Channel:'Wrapped de <img src=x>',Restart:false,Hidden:false,...channel,Videos:videos}; }
+        else if (path === 'POST Wrapped/' + last + '/Video') {
+            if (busy) return {ok:false,status:409};
+            assert.deepEqual(JSON.parse(opts.body), {Pages:[{Key:'intro'}],Tracks:['t1']});
+            videos = [{Year:last,State:'Working'}];
+        }
+        else if (path === 'DELETE Wrapped/Videos/' + last) videos = [];
         else if (path === 'POST Wrapped') yearly = {...yearly, ...JSON.parse(opts.body)};
         else if (path === 'DELETE Wrapped' && halfErased) { yearly = {...yearly, Enabled:false}; return {ok:false,status:500}; }
         else if (path === 'DELETE Wrapped') yearly = {...yearly, Enabled:false, RecoveryRequired:false, Years:[]};
@@ -524,8 +531,8 @@ async function run() {
     assert.equal(block.querySelectorAll('select').length, 1, 'the list is there once');
     slowList = undefined;
     // A link is created from the screens, and its list is drawn again on its own.
-    let offered;
-    window.PersonalAIWrapped = { open: async (data, options) => { opened.push([data.Asked]); offered = options.link; } };
+    let offered, filmed;
+    window.PersonalAIWrapped = { open: async (data, options) => { opened.push([data.Asked]); offered = options.link; filmed = options.video; } };
     yearly.Years = [last];
     await reopen();
     await click('Ver mi Wrapped de ' + last);
@@ -559,6 +566,48 @@ async function run() {
     await reopen();
     assert.match(block.textContent, /No se pudieron leer los enlaces/);
     links = [];
+    // A video for the apps: the server takes a while, and the list says when it is there.
+    const timers = [], later = window.setTimeout;
+    window.setTimeout = (run, ms, ...more) => ms === 4000 ? timers.push(run) : later(run, ms, ...more);
+    await reopen();
+    assert.ok(!/Vídeos para tus aplicaciones/.test(block.textContent) && !timers.length, 'nothing to say without videos');
+    assert.match(filmed.ask, /Moonfin.*Los otros usuarios no la verán/);
+    assert.match(await filmed.create([{Key:'intro'}], ['t1']), /puedes cerrar esto/);
+    await tick();
+    assert.match(block.textContent, new RegExp('Vídeos para tus aplicaciones.*Wrapped de ' + last + '\\. Preparando el vídeo…Cancelar'));
+    assert.equal(timers.length, 1);
+    timers.pop()(); await tick();
+    assert.equal(timers.length, 1, 'it asks again while it is not ready');
+    videos = [{Year:last,State:'Ready'}];
+    timers.pop()(); await tick();
+    assert.match(block.textContent, /Listo\..*pantalla de inicio de tus aplicaciones, dentro de «Wrapped de <img src=x>»/);
+    assert.equal(timers.length, 0, 'and then no more');
+    assert.equal(block.querySelector('img'), null);
+    busy = true;
+    await assert.rejects(filmed.create([{Key:'intro'}], ['t1']), /Ya se está preparando/);
+    busy = false;
+    tooBig = false;
+    for (const [state, text] of [[{Restart:true}, /cuando se reinicie Jellyfin/], [{Hidden:true,Restart:true}, /no tiene acceso a los canales/]]) {
+        channel = state;
+        await reopen();
+        assert.match(block.textContent, text);
+    }
+    channel = {};
+    approved = false;
+    await click('Quitar vídeo');
+    assert.equal(videos.length, 1, 'removing asks first');
+    approved = true;
+    await click('Quitar vídeo');
+    assert.ok(!videos.length && !find('Quitar vídeo') && !/Vídeos para tus/.test(block.textContent));
+    assert.match(block.querySelector('[role=status]').textContent, /Vídeo quitado/);
+    videos = [{Year:last,State:'Failed'}];
+    await reopen();
+    assert.match(block.textContent, /No se pudo crear\. Vuelve a intentarlo/);
+    videos = null;
+    await reopen();
+    assert.match(block.textContent, /No se pudieron leer los vídeos/);
+    videos = [];
+    window.setTimeout = later;
     yearly.Years = [last - 1];
     await reopen();
     const pick = block.querySelector('select');
@@ -573,12 +622,13 @@ async function run() {
     await click('Ver el Wrapped de ' + last);
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Guests/g1/' + last);
     assert.match(offered.ask, /con su nombre/);
+    assert.equal(filmed, null, 'there is no account to show the video to');
     await offered.create([{Key:'intro'}]); await tick();
     assert.match(block.textContent, /\(sin cuenta\)\. Caduca/, 'the ones of somebody without an account say so');
     await choose('/Users/def');
     await click('Ver el Wrapped de ' + last);
     assert.equal(opened.at(-1)[0], 'GET Wrapped/Users/def/' + last);
-    assert.equal(offered, null, 'nobody shares the Wrapped of another account');
+    assert.ok(offered === null && filmed === null, 'nobody shares the Wrapped of another account');
     await choose('/Users/gone');
     await click('Ver el Wrapped de ' + last);
     assert.match(block.querySelector('[role=status]').textContent, /No se pudo completar/, 'a deleted account is only an error');
@@ -593,7 +643,7 @@ async function run() {
     assert.ok(!/No se pudo leer/.test(block.textContent));
     approved = false;
     await click('Borrar mis datos');
-    assert.match(prompt, /tus enlaces, y no se podrán recuperar\. Se dejará de apuntar/);
+    assert.match(prompt, /tus enlaces y tus vídeos, y no se podrán recuperar\. Se dejará de apuntar/);
     assert.ok(yearly.Years.length, 'erasing asks first');
     approved = halfErased = true;
     await click('Borrar mis datos');

@@ -5,6 +5,7 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Data;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,6 +19,7 @@ public sealed record WrappedRequest([Required] bool? Enabled);
 public sealed record WrappedScreen([Required, RegularExpression("^[a-z]{1,20}$")] string? Key, [Required, StringLength(2000)] string? Alt,
     [Required, MaxLength(2 * 1024 * 1024)] byte[]? Image);
 public sealed record WrappedLink([Required, MinLength(1), MaxLength(16)] WrappedScreen[]? Pages);
+public sealed record WrappedVideo([Required, MinLength(1), MaxLength(16)] WrappedScreen[]? Pages, [MaxLength(3)] Guid[]? Tracks);
 
 [ApiController, Route("AI/Wrapped")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -27,6 +29,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     private PlayStore Store => services.GetRequiredService<PlayStore>();
     private PlayTracker Tracker => services.GetRequiredService<PlayTracker>();
     private PlayLinks Links => services.GetRequiredService<PlayLinks>();
+    private PlayFilms Films => services.GetRequiredService<PlayFilms>();
 
     // Only the web session of a user. An agent key never gets here, not even one of an administrator.
     private Guid? Caller => Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key") ? null : AccessStore.Owner(User);
@@ -60,6 +63,7 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
             try { Tracker.Finish(id); }
             catch (AggregateException ex) { logger.LogWarning("Wrapped could not record a playback ({Kind})", ex.InnerException?.GetType().Name); }
             Links.Remove(Own(id));
+            await Films.Remove(id);
             Store.Enable(id, false, DateTime.UtcNow);
             return NoContent();
         }
@@ -69,11 +73,15 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     }
 
     [Authorize, HttpDelete]
-    public IActionResult Erase()
+    public async Task<IActionResult> Erase()
     {
         if (Caller is not { } id) return StatusCode(403);
         Tracker.Drop(id);
-        try { Links.Remove(Own(id)); }
+        try
+        {
+            try { Links.Remove(Own(id)); }
+            finally { await Films.Remove(id); }
+        }
         finally
         {
             if (!Store.Erase(id, DateTime.UtcNow)) logger.LogWarning("Wrapped could not take the erased rows out of the import file. They are not used, and go when Jellyfin starts");
@@ -102,9 +110,11 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     private IActionResult Share(Guid owner, Guid? guest, string name, int year, WrappedLink request)
     {
         // Only pictures, since anybody can open them.
-        if (request.Pages!.Any(p => p?.Image is not [0xFF, 0xD8, 0xFF, ..])) return BadRequest();
+        if (!Drawn(request.Pages!)) return BadRequest();
         return Ok(Shown(Links.Create(owner, guest, name, year, [.. request.Pages!.Select(p => (new PlayLinkPage(p.Key!, p.Alt!), p.Image!))])));
     }
+
+    private static bool Drawn(WrappedScreen[] pages) => pages.All(p => p?.Image is [0xFF, 0xD8, 0xFF, ..]);
 
     private static object Shown(PlayLink link) => new { Id = link.Id.ToString("N"), link.Token, link.Name, Guest = link.Guest != null, link.Year, link.Expires };
 
@@ -116,6 +126,44 @@ public sealed class WrappedController(IServiceProvider services, IUserManager us
     [Authorize, HttpDelete("Links/{link:guid}")]
     public IActionResult Withdraw(Guid link) => Caller is not { } id ? StatusCode(403)
         : Links.Remove(l => l.Id == link && (l.Owner == id || User.IsInRole("Administrator"))) ? NoContent() : NotFound();
+
+    // A video of the same screens, for the apps of Jellyfin that cannot open the profile. Only for the user who asks for it.
+    [Authorize, HttpPost("{year:int:range(2000,2200)}/Video"), RequestSizeLimit(16 * 1024 * 1024)]
+    public IActionResult Film(int year, [FromBody] WrappedVideo request)
+    {
+        if (Caller is not { } id || users.GetUserById(id) is not { } user) return StatusCode(403);
+        if (!Store.Enabled(id) || PlayYears.With(Store, id, TimeZoneInfo.Local)?.Contains(year) != true) return NotFound();
+        if (!Drawn(request.Pages!)) return BadRequest();
+        return Films.Start(id, year, [.. request.Pages!.Select(p => (p.Alt!, p.Image!))], request.Tracks?.Select(t => Song(t, user)).FirstOrDefault(s => s != null))
+            ? Accepted() : Conflict(new { Status = "Working" });
+    }
+
+    // The file of a song that this account can see. A theme song is seen by who sees its title.
+    private string? Song(Guid track, User user) => library.GetItemById(track) is Audio { Path: { Length: > 0 } path } song
+        && (song.OwnerId == Guid.Empty ? song : library.GetItemById(song.OwnerId))?.IsVisibleStandalone(user) == true && System.IO.File.Exists(path) ? path : null;
+
+    // "Restart" when Jellyfin has to start again to show the channel, and "Hidden" when the account cannot see the channels.
+    [Authorize, HttpGet("Videos")]
+    public IActionResult Recorded()
+    {
+        if (Caller is not { } id || users.GetUserById(id) is not { } user) return StatusCode(403);
+        var channel = services.GetRequiredService<PlayChannels>().Find(id);
+        var now = Films.Now(id);
+        var made = services.GetRequiredService<PlayVideos>().List(id).Where(v => v.Year != now?.Year).Select(v => new { v.Year, State = "Ready" });
+        if (now is { } job) made = made.Append(new { job.Year, State = job.Failed ? "Failed" : "Working" });
+        return Ok(new
+        {
+            Channel = channel?.Name ?? "Wrapped de " + user.Username, Restart = channel == null,
+            Hidden = !user.HasPermission(PermissionKind.EnableAllChannels) && !(channel != null && Allowed(user, channel.Name)),
+            Videos = made.OrderByDescending(v => v.Year).ToArray()
+        });
+    }
+
+    private bool Allowed(User user, string channel) =>
+        library.GetItemById(library.GetNewItemId("Channel " + channel, typeof(MediaBrowser.Controller.Channels.Channel)))?.IsVisible(user) == true;
+
+    [Authorize, HttpDelete("Videos/{year:int:range(2000,2200)}")]
+    public async Task<IActionResult> Discard(int year) => Caller is not { } id ? StatusCode(403) : await Films.Remove(id, year) ? NoContent() : NotFound();
 
     // Without an account. The secret of the link goes after the "#", so the browser does not send it with this address and no log
     // has it. The page asks for the rest with a header.

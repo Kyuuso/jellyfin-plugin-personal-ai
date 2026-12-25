@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Jellyfin.Plugin.PersonalAI.Wrapped;
 
@@ -50,6 +51,7 @@ internal static class WrappedChecks
             Years(check, Path.Combine(root, "e"));
             Blocked(check, Path.Combine(root, "f"));
             Links(check, Path.Combine(root, "g"));
+            Videos(check, Path.Combine(root, "v"));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -278,6 +280,66 @@ internal static class WrappedChecks
 
     private static PlayRow Row(string id, DateTime start) =>
         new(id, id, null, "Movie", "Una", null, null, null, null, null, [], [], start, 100, null, false, null);
+
+    private static void Videos(Action<bool, string> check, string folder)
+    {
+        var (user, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var videos = new PlayVideos(folder);
+        PlayVideo Make(Guid owner, int year, byte mark)
+        {
+            var video = new PlayVideo(year, Convert.ToHexStringLower(Guid.NewGuid().ToByteArray()), 12, "Resumen", new(2026, 1, 2));
+            var place = videos.Open(owner, video.Secret);
+            File.WriteAllBytes(Path.Combine(place, "film.mp4"), [mark]);
+            File.WriteAllBytes(Path.Combine(place, "0.jpg"), [mark]);
+            // The daily cleaning can come while it is made.
+            videos.Clean();
+            videos.Add(owner, video, Path.Combine(place, "film.mp4"), Path.Combine(place, "0.jpg"));
+            videos.Close(place);
+            return video;
+        }
+        string Home(Guid owner) => Path.Combine(folder, owner.ToString("N"));
+        check(videos.List(user).Length == 0 && videos.Owners().Length == 0 && !videos.Remove(user) && !Directory.Exists(folder), "videos: nothing at first");
+        var given = videos.Open(user, new string('a', 32));
+        videos.Close(given);
+        check(!Directory.Exists(Home(user)), "videos: one that is not finished leaves nothing, not even a channel for the next start");
+        var first = Make(user, 2025, 1);
+        check(videos.List(user) is [var one] && one == first && File.ReadAllBytes(videos.Film(user, first)) is [1] && Directory.GetFileSystemEntries(Home(user)).Length == 3,
+            "videos: the video, its cover and the list");
+        var second = Make(user, 2025, 2);
+        check(videos.List(user) is [var two] && two == second && !File.Exists(videos.Film(user, first)) && !File.Exists(videos.Cover(user, first)), "videos: one for each year");
+        var older = Make(user, 2024, 3);
+        var hers = Make(other, 2025, 4);
+        videos = new(folder);
+        check(videos.List(user).Length == 2 && videos.List(other) is [var she] && she == hers && videos.Owners().Length == 2, "videos: they outlive a restart, each one with its owner");
+        check(videos.Remove(user, 2025) && !videos.Remove(user, 2025) && videos.List(user) is [var left] && left == older && !File.Exists(videos.Film(user, second)), "videos: withdrawn");
+        // Half of one, after a power cut.
+        Directory.CreateDirectory(Path.Combine(Home(user), "making-" + new string('b', 32)));
+        File.WriteAllText(Path.Combine(Home(user), new string('c', 32) + ".mp4"), "x");
+        videos = new(folder);
+        videos.Clean();
+        check(Directory.GetFileSystemEntries(Home(user)).Length == 3 && File.Exists(videos.Film(user, older)), "videos: what is left of an interrupted one goes");
+        File.Delete(videos.Film(other, hers));
+        check(new PlayVideos(folder).List(other).Length == 0, "videos: without its file there is no video");
+        File.WriteAllText(Path.Combine(Home(user), "videos.json"), "{");
+        videos = new(folder);
+        check(videos.List(user).Length == 0, "videos: a damaged list is an empty one");
+        videos.Clean();
+        videos.Remove(other);
+        check(videos.Remove(user) == false && videos.Owners().Length == 0, "videos: and nothing stays");
+
+        check(PlayFilm.Seconds("") == 5 && PlayFilm.Seconds(new('a', 100)) == 8 && PlayFilm.Seconds(new('a', 2000)) == 10, "videos: more time for what has more to read");
+        check(PlayFilm.List([5, 10]) == "ffconcat version 1.0\nfile 0.jpg\nduration 5\nfile 1.jpg\nduration 10\nfile 1.jpg\n", "videos: the screens in their order");
+        var before = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new("es-ES");
+        var pictures = PlayFilm.Pictures([5, 10]);
+        CultureInfo.CurrentCulture = before;
+        check(pictures[Array.IndexOf(pictures, "-vf") + 1].EndsWith(",fade=t=in:st=5:d=0.4:enable='between(t,5,5.4)',fade=t=out:st=14.6:d=0.4:enable='between(t,14.6,15)'", StringComparison.Ordinal)
+            && pictures[Array.IndexOf(pictures, "-t") + 1] == "15", "videos: each screen comes and goes, whatever the language of the server");
+        check(!pictures.Contains("-stream_loop") && Array.IndexOf(pictures, "-max_pixels") < Array.IndexOf(pictures, "-i"), "videos: with no music next to the pictures, and no picture larger than ours");
+        var music = PlayFilm.Music("/media/a.mp3", 15);
+        check(music[(Array.IndexOf(music, "-stream_loop"))..].Take(6).SequenceEqual(["-stream_loop", "-1", "-t", "15", "-i", "file:/media/a.mp3"]), "videos: a song that repeats has an end");
+        check(!PlayFilm.Music(null, 15).Contains("-stream_loop") && PlayFilm.Music(null, 15).Contains("anullsrc=r=48000:cl=stereo"), "videos: or silence");
+    }
 
     private static void Links(Action<bool, string> check, string folder)
     {

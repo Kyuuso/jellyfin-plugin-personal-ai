@@ -234,6 +234,7 @@
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');
             if (section === 'Wrapped' && response.status === 413) throw Error('El proxy del servidor no admite un envío tan grande. ' +
                 'El administrador puede subir su límite a 20 MB.');
+            if (section === 'Wrapped' && response.status === 409 && suffix.endsWith('/Video')) throw Error('Ya se está preparando un vídeo. Espera a que termine.');
             if (!response.ok && section === 'Wrapped') throw Error('No se pudo completar la operación del Wrapped. Vuelve a intentarlo.');
             if (section === 'Letterboxd' && response.status === 429)
                 throw Error('Hay demasiadas importaciones pendientes. Confirma o rechaza alguna antes de preparar más páginas.');
@@ -338,6 +339,14 @@
                         return { address: linkAddress(made), about: linkUntil(made) + (local ? ' Has abierto Jellyfin con una dirección de tu red, ' +
                             'así que solo funcionará en ella. Para compartirlo fuera, créalo desde la dirección pública.' : '') };
                     }
+                }, video: who ? null : {
+                    ask: '¿Crear un vídeo con estas pantallas? Aparecerá en Moonfin y en las demás aplicaciones que muestren los canales de Jellyfin, como una biblioteca más de tu cuenta. ' +
+                        'Los otros usuarios no la verán.',
+                    create: async (pages, tracks) => {
+                        await wrapped('POST', '/' + year + '/Video', { Pages: pages, Tracks: tracks });
+                        showVideos();
+                        return 'El servidor está montando el vídeo. Puede tardar unos minutos, y puedes cerrar esto. En tu perfil verás cuándo está listo.';
+                    }
                 } });
         }
         // The secret goes after the "#", so that no log has it.
@@ -369,6 +378,40 @@
                     refocus();
                 }, yearlyStatus);
             }
+        }
+        // Drawn again until the server has made the last one.
+        let videosArea, again;
+        async function showVideos() {
+            const fresh = turn('Videos'), area = videosArea;
+            const info = await wrapped('GET', '/Videos').catch(() => null);
+            if (!fresh()) return;
+            const focused = area.contains(document.activeElement);
+            area.replaceChildren();
+            if (!info) return line(area, 'p', 'No se pudieron leer los vídeos. Vuelve a intentarlo más tarde.');
+            const videos = t(info,'Videos'), name = '«' + t(info,'Channel') + '»';
+            const working = videos.some(video => t(video,'State') === 'Working');
+            if (videos.length) line(line(area, 'p', ''), 'strong', 'Vídeos para tus aplicaciones');
+            for (const video of videos) {
+                const year = t(video,'Year'), state = t(video,'State');
+                const row = line(area, 'div', '');
+                line(row, 'p', 'Wrapped de ' + year + '. ' + (state === 'Working' ? 'Preparando el vídeo…'
+                    : state === 'Failed' ? 'No se pudo crear. Vuelve a intentarlo desde el Wrapped. Si se repite, el administrador puede mirar el registro de Jellyfin.'
+                    : 'Listo.'));
+                button(row, state === 'Working' ? 'Cancelar' : 'Quitar vídeo', async () => {
+                    if (state === 'Ready' && !confirm('¿Quitar este vídeo de tus aplicaciones? Puedes volver a crearlo desde el Wrapped.')) return;
+                    await wrapped('DELETE', '/Videos/' + year);
+                    await showVideos();
+                    yearlyStatus.textContent = state === 'Working' ? 'Vídeo cancelado.' : 'Vídeo quitado.';
+                    refocus();
+                }, yearlyStatus);
+            }
+            if (videos.some(video => t(video,'State') === 'Ready')) line(area, 'small', t(info,'Hidden')
+                ? 'Tu cuenta no tiene acceso a los canales de Jellyfin. Pide al administrador que te dé acceso a ' + name + '.'
+                : t(info,'Restart') ? 'Aparecerá en tus aplicaciones, dentro de ' + name + ', cuando se reinicie Jellyfin.'
+                : 'Está en la pantalla de inicio de tus aplicaciones, dentro de ' + name + '. Si no aparece, vuelve a abrir la aplicación.');
+            if (focused && lost()) area.querySelector('button')?.focus();
+            clearTimeout(again);
+            if (working) again = setTimeout(() => { if (area.isConnected) showVideos(); }, 4000);
         }
         // A year appears when it has ended.
         function yearButtons(parent, years, user) {
@@ -407,12 +450,12 @@
                 refocus();
             };
             line(yearly, 'small', 'Mientras esté marcado, el administrador del servidor puede ver tu Wrapped. Si lo usan tres personas o más, tus horas de vídeo ' +
-                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado y se anulan tus enlaces.');
+                'salen sin tu nombre en la clasificación de los demás. Al desmarcarlo se conserva lo apuntado, se anulan tus enlaces y se quitan tus vídeos.');
             if (t(info,'RecoveryRequired')) line(yearly, 'p', 'No se pueden leer tus preferencias. Para volver a usarlo, borra tus datos.');
             const years = t(info,'Years');
             if (t(info,'Enabled')) yearButtons(yearly, years, '');
             if (t(info,'Enabled') || years.length || t(info,'RecoveryRequired')) button(yearly, 'Borrar mis datos', async () => {
-                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borran el historial antiguo y tus enlaces, y no se podrán recuperar. ' +
+                if (!confirm('¿Borrar todo lo que guarda tu Wrapped? También se borran el historial antiguo, tus enlaces y tus vídeos, y no se podrán recuperar. ' +
                     'Se dejará de apuntar hasta que lo vuelvas a marcar.')) return;
                 // It may have stopped halfway, and then the box is no longer what the server has.
                 try { await wrapped('DELETE'); } catch (error) { await refreshWrapped().catch(() => {}); refocus(); throw error; }
@@ -423,6 +466,8 @@
             // Nobody waits for these, not even the button that drew the block again.
             linksArea = line(yearly, 'div', '');
             if (t(info,'Enabled') || t(info,'Administrator')) showLinks();
+            videosArea = line(yearly, 'div', '');
+            if (t(info,'Enabled')) showVideos();
             if (t(info,'Administrator')) showOthers(line(yearly, 'div', ''));
         }
         // Its own Wrapped does not depend on the lists of the others, which can take long, or fail when the import file cannot be read.
