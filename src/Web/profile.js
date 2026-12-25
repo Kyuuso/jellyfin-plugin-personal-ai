@@ -230,6 +230,7 @@
                 'Comprueba la conexión, la cuenta vinculada en Seerr y el estado de la petición.');
             if (!response.ok && section === 'Sync/Services') throw Error(response.status === 429
                 ? 'Límite alcanzado. Revisa las importaciones pendientes o inténtalo más tarde.'
+                : response.status === 424 ? 'Trakt no ha admitido esta cuenta. Si has aceptado el permiso, pide al administrador que la invite en su aplicación de Trakt y solicita otro código.'
                 : response.status === 404 ? 'Esa ficha no existe o tiene menos episodios. Comprueba el enlace y los números.'
                 : response.status === 422 ? 'Esa es otra cuenta. Entra con la que ya está conectada o desconéctala antes.'
                 : 'No se pudo completar la conexión. Comprueba los permisos, el código y la configuración del servicio.');

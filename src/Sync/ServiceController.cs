@@ -90,6 +90,8 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
             }
         }
         catch (HttpRequestException e) when ((int?)e.StatusCode == 429) { return StatusCode(429); }
+        // Trakt says no to whoever refuses, and to an account that the application does not admit.
+        catch (HttpRequestException e) when ((int?)e.StatusCode == 418) { return StatusCode(424); }
         catch (InvalidOperationException e) when (e.Message == ProviderHub.OtherAccount) { return StatusCode(422); }
         catch (InvalidOperationException e) when (e.Message == ProviderHub.NoEntry) { return StatusCode(404); }
         catch (Exception e) when (e is InvalidOperationException or InvalidDataException or HttpRequestException

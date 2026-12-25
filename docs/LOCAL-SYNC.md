@@ -114,7 +114,6 @@ Añade `Providers` al mismo archivo `sync.json` solo en la instancia que va a gu
   "Peers": [],
   "Providers": {
     "TraktId": "<client_id de Trakt>",
-    "TraktSecret": "<client_secret de Trakt>",
     "AniListId": "<client_id numérico de AniList>",
     "MalId": "<client_id de MyAnimeList>",
     "MalRedirectUri": "http://localhost:8765/callback"
@@ -126,7 +125,7 @@ Define en el proceso de Jellyfin la variable `PERSONAL_SYNC_KEY` con 32 bytes al
 
 Jellyfin escribe en su registro el valor de las variables que empiezan por `JELLYFIN_`. Si usaste `JELLYFIN_PERSONAL_SYNC_KEY` en una compilación anterior, desconecta los servicios y los Jellyfin sin plugin, cambia el nombre de la variable, genera otra clave, vuelve a autorizar y borra los registros antiguos. El nombre anterior sigue funcionando, con un aviso en el registro.
 
-Utiliza una aplicación registrada para [Trakt](https://developer.trakt.tv/docs/authentication-oauth) y configura en [AniList](https://docs.anilist.co/guide/auth/) el retorno `https://anilist.co/api/v2/oauth/pin`. El perfil utiliza HTTPS para las autorizaciones, salvo en el equipo local. No compartas códigos, secretos ni tokens con agentes o grupos.
+Utiliza una aplicación registrada para [Trakt](https://developer.trakt.tv/docs/create-an-app), con el retorno `urn:ietf:wg:oauth:2.0:oob`. Trakt ya no da un secreto a las aplicaciones nuevas y basta con `TraktId`; si la tuya lo tiene, añádelo como `TraktSecret`. Una aplicación en modo Development solo admite tu cuenta y hasta 16 más, que debes invitar desde [My Apps](https://developer.trakt.tv/apps). Configura en [AniList](https://docs.anilist.co/guide/auth/) el retorno `https://anilist.co/api/v2/oauth/pin`. El perfil utiliza HTTPS para las autorizaciones, salvo en el equipo local. No compartas códigos, secretos ni tokens con agentes o grupos.
 
 Estos identificadores son de la aplicación de tu servidor y se crean una sola vez. Cada persona enlaza después su propia cuenta desde su perfil. Mientras falte algún servicio por configurar, el perfil lo indica.
 

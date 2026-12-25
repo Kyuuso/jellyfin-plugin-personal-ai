@@ -13,7 +13,7 @@ internal sealed record ProviderOptions(string? TraktId = null, string? TraktSecr
 {
     internal bool Enabled(int provider) => provider switch
     {
-        1 => !string.IsNullOrWhiteSpace(TraktId) && !string.IsNullOrWhiteSpace(TraktSecret),
+        1 => !string.IsNullOrWhiteSpace(TraktId),
         2 => int.TryParse(AniListId, out var id) && id > 0,
         4 => MalAuth.Valid(this),
         _ => false
@@ -88,6 +88,14 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
         return result.GetProperty("data");
     }
 
+    // Trakt gives no secret to new applications, and signs in with a code, renews and revokes without it.
+    private Dictionary<string, string?> Signed(Dictionary<string, string?> fields)
+    {
+        fields["client_id"] = options.TraktId;
+        if (!string.IsNullOrWhiteSpace(options.TraktSecret)) fields["client_secret"] = options.TraktSecret;
+        return fields;
+    }
+
     internal async Task<DeviceTicket> Start(CancellationToken ct)
     {
         var data = await Call(Auth + "device/code", null, new { client_id = options.TraktId }, ct);
@@ -112,18 +120,17 @@ internal sealed partial class ProviderApi(HttpClient http, ProviderOptions optio
     {
         try
         {
-            return ReadToken(await Call(Auth + "device/token", null, new { code = ticket.Code,
-                client_id = options.TraktId, client_secret = options.TraktSecret }, ct));
+            return ReadToken(await Call(Auth + "device/token", null, Signed(new() { ["code"] = ticket.Code }), ct));
         }
         catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.BadRequest) { return null; }
     }
 
     internal async Task<ProviderToken> Refresh(ProviderToken token, CancellationToken ct) =>
-        ReadToken(await Call(Auth + "token", null, new { refresh_token = token.Refresh, grant_type = "refresh_token",
-            client_id = options.TraktId, client_secret = options.TraktSecret, redirect_uri = "urn:ietf:wg:oauth:2.0:oob" }, ct));
+        ReadToken(await Call(Auth + "token", null, Signed(new() { ["refresh_token"] = token.Refresh, ["grant_type"] = "refresh_token",
+            ["redirect_uri"] = "urn:ietf:wg:oauth:2.0:oob" }), ct));
 
     internal async Task Revoke(ProviderToken token, CancellationToken ct) =>
-        await Call(Auth + "revoke", null, new { token = token.Access, client_id = options.TraktId, client_secret = options.TraktSecret }, ct);
+        await Call(Auth + "revoke", null, Signed(new() { ["token"] = token.Access }), ct);
 
     internal async Task<(string Id, string Name)> Identify(int provider, ProviderToken token, CancellationToken ct)
     {

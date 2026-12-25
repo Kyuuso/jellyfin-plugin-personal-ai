@@ -128,7 +128,7 @@ async function run() {
             body = options.Provider === 1 ? {Url:'https://trakt.tv/activate', UserCode:'TRAKT-CODE'} : {Url:'https://myanimelist.net/v1/oauth2/authorize?state=fixture'};
         } else if (path === 'POST Sync/Services/Poll') {
             options = JSON.parse(opts.body);
-            if (another) return {ok:false,status:422};
+            if (another) return {ok:false,status:another};
             body = {Connected:true};
         } else if (path === 'POST Sync/Services/Connect') options = JSON.parse(opts.body);
         else if (path === 'POST Sync/Services/Titles') { options = JSON.parse(opts.body); body = titles; }
@@ -314,7 +314,10 @@ async function run() {
     await click('Volver a autorizar Trakt');
     assert.deepEqual([options.Provider, options.Session], [1, 'trakt-1']);
     assert.ok(panel.querySelector('.sync-provider-again').textContent.includes('TRAKT-CODE'));
-    another = true;
+    another = 424;
+    await click('Comprobar autorización');
+    assert.match(panel.textContent, /Trakt no ha admitido esta cuenta/, 'an application only admits those it invites');
+    another = 422;
     await click('Comprobar autorización');
     assert.match(panel.textContent, /Esa es otra cuenta/, 'another account does not take the place of this one');
     another = false;
