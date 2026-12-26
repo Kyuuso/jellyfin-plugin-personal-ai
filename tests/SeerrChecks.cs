@@ -259,6 +259,29 @@ internal static class SeerrChecks
             var sends = await Task.WhenAll(Act(send, "Send", show), Act(send, "Send", show));
             check(stub.Posts == 2 && sends.Count(x => x.Status == "Submitted") == 1, "concurrent direct deduplication");
             check(stub.LastBody == """{"mediaType":"tv","mediaId":73,"seasons":[2],"is4k":false}""", "only selected seasons under X-API-User");
+            keys.TryIssue(owner, "tracker", new(TrackRequests: true), out var t);
+            var tracker = keys.Lookup(t!.Key)!;
+            check(!tracker.Permissions.CanRequest && !tracker.Permissions.Allows("Context"), "following requests gives nothing else");
+            await Fails(() => hub.Track(send, () => true, default), "Forbidden");
+            await Fails(() => Act(tracker, "Search", film), "Forbidden");
+            await Fails(() => hub.Track(tracker, () => false, default), "Revoked");
+            async Task<string> Tracked(int? status, int newest = 88)
+            {
+                stub.Requests = status is { } value ? [(newest, value)] : [];
+                return (await hub.Track(tracker, () => true, default)).Single(i => i.Id == pending.Id).Status;
+            }
+            foreach (var (value, name) in new[] { (1, "AwaitingApproval"), (2, "Approved"), (3, "Declined"), (4, "Failed"), (5, "Completed"), (9, "Submitted") })
+                check(await Tracked(value) == name, "status of a request in Seerr: " + name);
+            check(await Tracked(null) == "Deleted" && await Tracked(2, 90) == "Deleted", "a request that Seerr no longer has");
+            stub.Requests = [.. Enumerable.Range(101, 100).Select(n => (n, 2))];
+            var tracked = await hub.Track(tracker, () => true, default);
+            check(tracked.Single(i => i.Id == pending.Id).Status == "Submitted", "one older than the page is not taken as deleted");
+            check(tracked.Single(i => i.Id == next.Id).Status == "Rejected" && !JsonSerializer.Serialize(tracked).Contains("Hidden"),
+                "what never reached Seerr keeps its status, and agents are not told what is hidden");
+            stub.Requester = 11;
+            await Fails(() => Tracked(2), "SeerrError");
+            stub.Requester = null;
+            check((await hub.List(owner, default)).Single(i => i.Id == pending.Id).Status == "Submitted", "following a request does not change it");
             var another = new SeerrInput("Movie", ProviderIds: new() { ["Tmdb"] = "55" });
             stub.Timeout = true;
             check((await Act(send, "Send", another)).Status == "Uncertain", "unknown delivery");
@@ -300,6 +323,8 @@ internal static class SeerrChecks
         public string? LastBody;
         public Action? OnPost;
         public int Pages = 1;
+        public int? Requester;
+        public (int Id, int Status)[] Requests = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
         {
             Calls++;
@@ -316,6 +341,8 @@ internal static class SeerrChecks
             if (path == $"/sub/api/v1/user/{Account}/quota") return Reply(new {
                 movie = new { days = 7, limit = MoviesLeft.HasValue ? 2 : 0, remaining = MoviesLeft, restricted = MoviesLeft == 0 },
                 tv = new { days = 30, limit = SeasonsLeft.HasValue ? 4 : 0, remaining = SeasonsLeft, restricted = SeasonsLeft == 0 } });
+            if (path == $"/sub/api/v1/user/{Account}/requests?take=100") return Reply(new { results = Requests.Select(r => new {
+                id = r.Id, status = r.Status, requestedBy = new { id = Requester ?? Account } }) });
             if (path.StartsWith("/sub/api/v1/search?"))
             {
                 var query = Uri.UnescapeDataString(path);

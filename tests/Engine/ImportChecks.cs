@@ -209,6 +209,26 @@ internal static class ImportChecks
         check(Status(Open(issued!.Key).Confirm(id)) == 403 && Status(Open(issued.Key).Undo(id)) == 403 && Status(Open(issued.Key).Discard(id)) == 403
             && Status(Open(issued.Key).ListImports()) == 403, "a key cannot confirm, undo, discard or list");
 
+        // Unless the user allowed the key to apply its changes. Undoing them is still only for the user.
+        check(Status(Open().Discard(id)) == 204 && !keys.TryIssue(user.Id, "Nothing", new(Library: true, WriteDirectly: true), out _), "applying needs something to change");
+        check(Propose(By(plain[1], rating: 2)).GetProperty("Status").GetString() == "Pending" && states[plain[1].Id].Rating == null, "a proposal says that it waits");
+        check(keys.TryIssue(user.Id, "Direct", new(Library: true, WriteRatings: true, WritePlayed: true, WriteDirectly: true), out var direct), "a key that applies its changes");
+        JsonElement Apply(params ImportInput[] rows) => Body(Open(direct!.Key).Propose(new(rows)));
+        foreach (var film in plain) states[film.Id] = new() { Key = "d" };
+        var applied = Apply(By(plain[1], true, 8));
+        id = applied.GetProperty("Id").GetGuid();
+        check(applied.GetProperty("Status").GetString() == "Applied" && states[plain[1].Id] is { Rating: 8, Played: true }, "what it sends is applied");
+        check(Status(Open(direct!.Key).Undo(id)) == 403 && Status(Open(direct.Key).Confirm(id)) == 403, "the key cannot undo or confirm");
+        check(Status(Open(direct.Key).Propose(new([new("Movie", plain[1].Id.ToString("N"), Favorite: true)]))) == 403 && !states[plain[1].Id].IsFavorite, "nor change what was not allowed");
+        check(Status(Open().Undo(id)) == 204 && states[plain[1].Id] is { Rating: null, Played: false }, "the user undoes it");
+        check(Apply(new ImportInput("Movie", Guid.NewGuid().ToString("N"), Rating: 5)).GetProperty("Status").ValueKind == JsonValueKind.Null, "nothing is applied without a match");
+        saved = () => states[plain[1].Id].PlaybackPositionTicks = 5;
+        applied = Apply(By(plain[0], true), By(plain[1], true));
+        saved = null;
+        id = applied.GetProperty("Id").GetGuid();
+        check(applied.GetProperty("Status").GetString() == "Applying" && Marks(plain) == "seen new new new", "one that is interrupted says so");
+        check(Status(Open().Undo(id)) == 204 && Marks(plain) == "new new new new", "and the user undoes what it wrote");
+
         // A damaged file of keys leaves the rest of the plugin working.
         var path = Path.Combine(folder, "bad.json");
         foreach (var bad in new[] { "[{", "null", "[null]", "[{}]" })

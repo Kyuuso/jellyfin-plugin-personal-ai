@@ -14,7 +14,7 @@ Give a recommendation agent a personal key for your own Jellyfin profile. Each a
 
 ## Seerr requests
 
-Administrators can [configure Seerr and review API examples](docs/SEERR.md). Each user chooses whether an agent can propose requests for review, submit requests directly, or both. Both options default to off. Existing keys retain their original permissions. Requests use the linked user's Seerr account. The profile and authorized agents can check the remaining movie and season quotas.
+Administrators can [configure Seerr and review API examples](docs/SEERR.md). Each user chooses whether an agent can propose requests for review, submit requests directly, or check the status of the requests made here. All three options default to off. Existing keys retain their original permissions. Requests use the linked user's Seerr account. The profile and authorized agents can check the remaining movie and season quotas.
 
 ## Wrapped
 
@@ -85,13 +85,14 @@ When updating to 2.0, existing keys keep their permissions. Back up the Jellyfin
 {"Source":"MovieLens","Items":[{"Type":"Movie","ProviderIds":{"Imdb":"tt0133093"},"Rating":9,"Favorite":true}]}
 ```
 
-Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or the item's own `ProviderIds`. All supplied IDs must agree. Convert source-specific IDs to recognized provider IDs first. Use episode IDs for episodes. The agent receives a proposal ID if any rows matched, counts and zero-based results. Unmatched, ambiguous and duplicate items are skipped. Two versions of a film in different libraries count as one when marking it watched or unwatched: the main one is used and the other is a duplicate. The response never reveals previous preferences.
+Each row needs `Type` (Movie, Series or Episode) and a local Jellyfin `Id` or the item's own `ProviderIds`. All supplied IDs must agree. Convert source-specific IDs to recognized provider IDs first. Use episode IDs for episodes. The agent receives a proposal ID if any rows matched, counts, zero-based results and the `Status` of the batch: `Pending` while it waits for the owner, `Applied`, or `Applying` when it was interrupted. With `WriteDirectly`, a batch that cannot be applied stays `Pending`. Do not send it again, tell the user. Unmatched, ambiguous and duplicate items are skipped. Two versions of a film in different libraries count as one when marking it watched or unwatched: the main one is used and the other is a duplicate. The response never reveals previous preferences.
 
 - `WriteRatings` accepts one of `Rating` (0–10), `Likes` (true maps to 10, false to 1) or `ClearRating: true`.
 - `WriteFavorites` accepts `Favorite` (boolean).
 - `WritePlayed` accepts `Played` on movies and individual episodes. Changing watched status resets the resume point. Marking watched ensures at least one play without inventing a date. Marking unwatched clears the date and play count.
+- `WriteDirectly` applies those changes at once, without waiting for the owner. It is off by default and needs at least one of the other three. Only the owner can undo them, while the batch is among the last 30.
 
-Omitted fields are preserved. In **Perfil → Jellyfin Personal Sync & AI → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the confirmation (409). Undoing leaves alone the titles that were deleted or changed since then, and undoes the rest. Writes are per item. Interrupted batches can be undone from the same panel.
+Omitted fields are preserved. In **Perfil → Jellyfin Personal Sync & AI → Importaciones e historial**, choose **Actualizar → Revisar**. Only the owner can confirm or reject a pending batch. Use **Ver cambios → Deshacer cambios** to undo it, including after revocation. Deleting a record removes the undo option. Changed access, identity or conflicting edits block the confirmation (409). Undoing leaves alone the titles that were deleted or changed since then, and undoes the rest. Writes are per item. Interrupted batches can be undone from the same panel.
 
 Requests are limited to 256 KiB. Invalid rows (400) and missing permissions (403) reject the request. Up to ten open batches are allowed per account (429). Pending batches expire after seven days or on key revocation. Protect `DataPath/personal-ai/imports` and backups. The journal stores titles and changes for up to 30 completed batches ordered by review date.
 

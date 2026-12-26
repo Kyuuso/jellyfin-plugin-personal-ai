@@ -39,10 +39,16 @@ public sealed partial class PersonalAIController
             // Never disclose whether an item was already rated, watched or a favorite.
             Guid? id = rows.Length == 0 ? null : Guid.NewGuid();
             var skipped = matches.Length - rows.Length;
+            string? status = null;
             if (id.HasValue)
+            {
                 imports.Save(owner.Id, new(id.Value, grant.Info.Id, grant.Info.Name, request.Source?.Trim(),
                     DateTimeOffset.UtcNow, skipped, rows));
-            return Ok(new { Id = id, Matched = rows.Length, Skipped = skipped, Items = matches });
+                // What cannot be applied now stays in the profile for the owner to review.
+                if (grant.Permissions.WriteDirectly) Review(owner, id.Value, "Confirm");
+                status = imports.Get(owner.Id, id.Value)!.Status;
+            }
+            return Ok(new { Id = id, Status = status, Matched = rows.Length, Skipped = skipped, Items = matches });
         }
     }
 
@@ -83,9 +89,11 @@ public sealed partial class PersonalAIController
         }
     }
 
-    private IActionResult Review(Guid id, string action)
+    private IActionResult Review(Guid id, string action) =>
+        SessionOwner() is { } owner ? Review(owner, id, action) : StatusCode(403);
+
+    private IActionResult Review(User owner, Guid id, string action)
     {
-        if (SessionOwner() is not { } owner) return StatusCode(403);
         lock (imports.Gate(owner.Id))
         {
             if (imports.Get(owner.Id, id) is not { } batch || batch.Expired) return NotFound();
