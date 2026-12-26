@@ -28,6 +28,7 @@ En Jellyfin Web, abre **Perfil → Jellyfin Personal Sync & AI** y crea una clav
 | --- | --- |
 | `ProposeRequests` | Buscar y dejar una propuesta en tu perfil. Solo tu sesión de Jellyfin puede confirmarla o rechazarla. |
 | `SendRequests` | Buscar y pedir directamente en tu nombre. Puede gastar cuota e iniciar una descarga si Seerr la aprueba automáticamente. |
+| `TrackRequests` | Consultar el estado de tus peticiones hechas desde este plugin, también las de otros agentes. Por sí solo no permite buscar ni pedir. |
 | `Availability` | Consultar un título por identificador y ver en qué servidores autorizados está disponible. Funciona incluso sin Seerr y por sí solo no permite pedir contenido. |
 
 Comparte solo la conexión generada con el agente por privado. Para probar, concede únicamente **Proponer peticiones**. En **Peticiones de películas y series**, comprueba el título, año, temporadas, agente y enlace a TMDB antes de pulsar **Enviar a Seerr**. Revocar una clave invalida sus propuestas pendientes. Las peticiones que ya llegaron a Seerr se gestionan allí.
@@ -63,7 +64,22 @@ Un título con su año también sirve, por ejemplo `{"Type":"Movie","Title":"Dun
 - **Proponer** con `POST /AI/Requests/Propose`. Usa la ficha confirmada. `Pending` significa que falta la decisión en Jellyfin Web.
 - **Enviar directamente** con `POST /AI/Requests/Send` si la clave lo permite y el usuario quiere el envío. `Submitted` y `Item.SeerrId` indican que Seerr recibió la petición. La aprobación y la descarga dependen de Seerr.
 
-Las tres rutas aceptan el mismo formato. Usa **un** objeto por llamada. Para series indica las temporadas concretas al proponer o enviar.
+- **Consultar el estado** con `GET /AI/Requests/Status` si la clave tiene `TrackRequests`. Devuelve en `Items` las peticiones que guarda el plugin, con su `Status`. No incluye las que hiciste en Seerr o en otra aplicación.
+
+| Estado | Significado |
+| --- | --- |
+| `Pending` | Espera tu decisión en el perfil. Seerr aún no la tiene. |
+| `AwaitingApproval` | Seerr la tiene y falta que un administrador la apruebe. |
+| `Approved` | Aprobada. |
+| `Declined` | Denegada por un administrador de Seerr. Seerr no guarda el motivo. |
+| `Failed` | Aprobada, pero Seerr no pudo pasarla a Radarr o Sonarr. |
+| `Completed` | Seerr la da por terminada. |
+| `Deleted` | Ya no está en Seerr. |
+| `Submitted` | Enviada, sin estado conocido. Ocurre si no está entre tus últimas 100 peticiones de Seerr o si cambió la cuenta o el servidor de Seerr. |
+
+Los demás estados, como `Rejected`, `Expired` o `Uncertain`, son los del perfil y no han cambiado.
+
+Buscar, proponer y enviar aceptan el mismo formato. Usa **un** objeto por llamada. Para series indica las temporadas concretas al proponer o enviar.
 
 ```json
 {"Type":"Movie","Url":"https://www.imdb.com/title/tt1160419/"}

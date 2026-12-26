@@ -64,6 +64,16 @@ public sealed partial class PersonalAIController
         catch (SeerrFault f) { return StatusCode(f.Status, new { Status = f.Code }); }
     }
 
+    [AllowAnonymous, HttpGet("Requests/Status")]
+    public async Task<IActionResult> RequestStatus()
+    {
+        if (Request.Query.Count > 0) return BadRequest();
+        if (store.Lookup(Request.Headers["X-AI-Key"].ToString()) is not { } grant || ActiveOwner(grant.Owner) == null)
+            return Unauthorized();
+        try { return Ok(new { Items = await seerr.Track(grant, () => ActiveOwner(grant.Owner) != null, HttpContext.RequestAborted) }); }
+        catch (SeerrFault f) { return StatusCode(f.Status, new { Status = f.Code }); }
+    }
+
     [Authorize, HttpGet("Requests")]
     public async Task<IActionResult> ListRequests()
     {

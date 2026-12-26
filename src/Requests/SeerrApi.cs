@@ -23,6 +23,7 @@ internal sealed class SeerrApi : IDisposable
     private sealed record External(string? ImdbId, int? TvdbId);
     private sealed record Season(int SeasonNumber, int Status, int? EpisodeCount);
     private sealed record Ticket(int Id, int Status, Season[]? Seasons, Account? RequestedBy, bool Is4k);
+    private sealed record TicketPage(Ticket[] Results);
     private sealed record Info(int Status, Season[]? Seasons, Ticket[]? Requests);
     private sealed record Media(int Id, string? MediaType, string? Title, string? OriginalTitle, string? Name,
         string? OriginalName, string? ReleaseDate, string? FirstAirDate, External? ExternalIds, string? ImdbId,
@@ -101,6 +102,19 @@ internal sealed class SeerrApi : IDisposable
         var quota = await Call<SeerrQuota>($"user/{user}/quota", user, token);
         if (quota.Movie?.Valid != true || quota.Tv?.Valid != true) throw BadResponse();
         return quota;
+    }
+
+    internal async Task<Func<int, string>> Progress(int user, CancellationToken token)
+    {
+        const int Latest = 100;
+        var page = await Call<TicketPage>($"user/{user}/requests?take={Latest}", user, token);
+        if (page.Results == null || page.Results.Any(r => r?.RequestedBy?.Id != user)) throw BadResponse();
+        var known = page.Results.ToDictionary(r => r.Id, r => r.Status switch
+        {
+            1 => "AwaitingApproval", 2 => "Approved", 3 => "Declined", 4 => "Failed", 5 => "Completed", _ => "Submitted"
+        });
+        // One older than the page may still exist.
+        return id => known.GetValueOrDefault(id) ?? (known.Count < Latest || id > known.Keys.Min() ? "Deleted" : "Submitted");
     }
 
     internal async Task<SeerrResult> Resolve(SeerrQuery query, int user, CancellationToken token)

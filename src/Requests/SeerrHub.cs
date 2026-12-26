@@ -127,6 +127,29 @@ public sealed class SeerrHub : IDisposable
         finally { gate.Release(); }
     }
 
+    // What Seerr received has the status it gives now. The rest keeps the one it has here.
+    internal async Task<SeerrItem[]> Track(Grant grant, Func<bool> active, CancellationToken token)
+    {
+        if (_api == null) throw new SeerrFault(503, "Disabled");
+        if (!grant.Permissions.TrackRequests) throw new SeerrFault(403, "Forbidden");
+        var owner = grant.Owner;
+        var gate = Gate(owner);
+        if (!await gate.WaitAsync(TimeSpan.FromSeconds(5), token)) throw new SeerrFault(429, "Busy");
+        try
+        {
+            Check(owner, grant.Info.Id, active);
+            var user = await _api.Identify(owner, token);
+            var progress = await _api.Progress(user, token);
+            Check(owner, grant.Info.Id, active);
+            return Read(owner).Select(e => e.Item with
+            {
+                Hidden = false,
+                Status = e.Item.SeerrId is { } id && e.Account == user && e.Endpoint == _api.Endpoint ? progress(id) : e.Item.Status
+            }).ToArray();
+        }
+        finally { gate.Release(); }
+    }
+
     internal async Task<SeerrResult> Act(Grant grant, string action, SeerrInput input, Func<bool> active, CancellationToken token)
     {
         if (_api == null) throw new SeerrFault(503, "Disabled");

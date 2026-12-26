@@ -17,8 +17,10 @@
         WriteRatings: 'Proponer notas, votos o quitar valoraciones',
         WriteFavorites: 'Proponer añadir o quitar favoritos',
         WritePlayed: 'Proponer marcar películas y episodios como vistos o no vistos',
+        WriteDirectly: 'Aplicar esos cambios directamente, sin esperar a que yo los confirme',
         ProposeRequests: 'Proponer peticiones para que yo las revise',
-        SendRequests: 'Enviar peticiones directamente a Seerr en mi nombre'
+        SendRequests: 'Enviar peticiones directamente a Seerr en mi nombre',
+        TrackRequests: 'Consultar el estado de las peticiones hechas desde aquí, también las de otros agentes'
     };
     const t = (obj, key) => obj[key] ?? obj[key[0].toLowerCase() + key.slice(1)];
     const normalized = value => String(value || '').replaceAll('-', '').toLowerCase();
@@ -184,18 +186,18 @@
           </details>
           <details class="ai-keys">
             <summary>Claves para agentes de IA<span class="ai-state"></span></summary>
-            <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí. Ninguna clave permite reproducir contenido.</p>
+            <p class="ai-note">Cada clave permite consultar solo lo que marques. Si autorizas propuestas, tendrás que revisar y confirmar los cambios aquí, salvo que permitas aplicarlos directamente. Ninguna clave permite reproducir contenido.</p>
             <div class="ai-saved"></div>
             <form>
               <label>Nombre del agente<input type="text" name="agent" maxlength="60" required autocomplete="off" placeholder="Ej. Sumomo"></label>
               <div class="ai-choices"></div>
               <div class="ai-proposals">
                 <strong>Propuestas de cambios · Opcional</strong>
-                <small>Requieren catálogo. El agente no puede confirmar ni deshacer cambios.</small>
+                <small>Requieren catálogo. Solo tú puedes deshacer los cambios, también los que se apliquen directamente.</small>
               </div>
               <div class="ai-proposals ai-request-options" hidden>
                 <strong>Peticiones en Seerr · Opcional</strong>
-                <small>Ambos permisos permiten buscar en Seerr y consultar tu cuota de películas y temporadas. El envío directo puede consumir cuota e iniciar descargas sin pedirte confirmación.</small>
+                <small>Proponer y enviar permiten buscar en Seerr y consultar tu cuota de películas y temporadas. El envío directo puede consumir cuota e iniciar descargas sin pedirte confirmación.</small>
               </div>
               <button type="submit">Crear clave</button>
             </form>
@@ -1223,6 +1225,9 @@
             Mismatch: 'La ficha ha cambiado', InvalidSeasons: 'Revisa las temporadas', SeerrDenied: 'Denegada por Seerr',
             RateLimited: 'Límite de Seerr alcanzado', SeerrRejected: 'Rechazada por Seerr', Dismissed: 'Archivada',
             Uncertain: 'Envío sin confirmar. Comprueba en Seerr si llegó antes de volver a pedirlo.' };
+        const clearRequestOptions = () => {
+            for (const option of get('.ai-request-options').querySelectorAll('input')) option.checked = false;
+        };
         async function refreshRequests() {
             const fresh = turn('Requests');
             const data = await request('GET', '', null, 'Requests');
@@ -1232,7 +1237,7 @@
             get('.ai-quota').hidden = !enabled;
             quotaInfo.textContent = '';
             get('.ai-requests').hidden = !enabled && !items.length;
-            if (!enabled) form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
+            if (!enabled) clearRequestOptions();
             const open = !!tickets.querySelector('.ai-history')?.open, unfolded = !!tickets.querySelector('.ai-hidden')?.open;
             const mine = items.filter(item => ['Pending', 'Uncertain'].includes(t(item, 'Status')));
             tickets.replaceChildren();
@@ -1433,7 +1438,7 @@
             ticketFeedback.textContent = '';
             quotaInfo.textContent = '';
             get('.ai-request-options').hidden = get('.ai-requests').hidden = true;
-            form.elements.ProposeRequests.checked = form.elements.SendRequests.checked = false;
+            clearRequestOptions();
             if (node.open) refresh().catch(report);
         };
         get('.ai-done').onclick = clear;
@@ -1455,6 +1460,10 @@
                 status.textContent = 'Para que el agente identifique los títulos de una propuesta, marca también Catálogo.';
                 return;
             }
+            if (permissions.WriteDirectly && !permissions.WriteRatings && !permissions.WriteFavorites && !permissions.WritePlayed) {
+                status.textContent = 'Para aplicar cambios directamente, marca también notas, favoritos o vistos.';
+                return;
+            }
             if (permissions.Ratings && !permissions.History && !permissions.Favorites && !permissions.Progress) {
                 status.textContent = 'Para compartir valoraciones selecciona también historial, favoritos o contenido en curso.';
                 return;
@@ -1464,6 +1473,7 @@
                 return;
             }
             if (permissions.SendRequests && !confirm('¿Permitir que este agente envíe peticiones a Seerr sin tu confirmación? Puede consumir tu cuota e iniciar descargas.')) return;
+            if (permissions.WriteDirectly && !confirm('¿Permitir que este agente cambie tus notas, favoritos o vistos, según lo que hayas marcado, sin tu confirmación? Podrás deshacer cada cambio en Importaciones e historial mientras siga entre los últimos 30.')) return;
             const submit = get('button[type=submit]');
             submit.disabled = true;
             try {
@@ -1483,6 +1493,7 @@
                     }
                     if (permissions.ProposeRequests) endpoints.push('POST ' + new URL('Requests/Propose', root).href);
                     if (permissions.SendRequests) endpoints.push('POST ' + new URL('Requests/Send', root).href);
+                    if (permissions.TrackRequests) endpoints.push('GET ' + new URL('Requests/Status', root).href);
                     secret.value = endpoints.join('\n') + '\nX-AI-Key: ' + t(issued, 'Key');
                     box.hidden = false;
                     shown = normalized(t(issued, 'Id'));

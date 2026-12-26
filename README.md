@@ -39,7 +39,7 @@ Se admiten hasta 10 claves por cuenta. Las cuentas limitadas a una lista de disp
 
 ## Peticiones en Seerr
 
-El administrador puede [activar Seerr y consultar ejemplos para agentes](docs/SEERR.md). Cada usuario decide si una clave puede proponer peticiones para su revisión, enviarlas directamente o ambas cosas. Las dos opciones vienen desactivadas. Las claves actuales se mantienen sin cambios. El perfil y los agentes autorizados pueden consultar cuántas películas y temporadas le quedan a la cuenta vinculada en Seerr.
+El administrador puede [activar Seerr y consultar ejemplos para agentes](docs/SEERR.md). Cada usuario decide si una clave puede proponer peticiones para su revisión, enviarlas directamente o consultar en qué estado están. Las tres opciones vienen desactivadas. Las claves actuales se mantienen sin cambios. El perfil y los agentes autorizados pueden consultar cuántas películas y temporadas le quedan a la cuenta vinculada en Seerr.
 
 ## Wrapped
 
@@ -93,6 +93,8 @@ Desde la 2.0, `POST /AI/Match` también admite `{"Items":[{"Type":"Movie","Title
 3. En **Importaciones e historial**, pulsa **Actualizar → Revisar**. Comprueba los títulos, las notas anteriores y nuevas y cualquier cambio en las reproducciones. Elige **Confirmar cambios** o **Rechazar**. Si quieres corregir una fila, rechaza el lote y pide otro.
 4. Para revertirlo, abre **Ver cambios → Deshacer cambios**. Funciona incluso tras revocar la clave. **Borrar registro** elimina la opción de deshacer y conserva los cambios en Jellyfin.
 
+Si no quieres confirmar cada lote, crea una clave con **Aplicar esos cambios directamente**. Viene desactivado y las claves anteriores no lo tienen. El agente solo puede cambiar lo que hayas marcado, y solo tú puedes deshacerlo, en **Importaciones e historial**. El historial guarda los últimos 30 lotes, así que un agente que envía muchos lotes pequeños deja antes sin deshacer los más antiguos.
+
 ### Formato para agentes
 
 Usa HTTPS con `X-AI-Key` y `Content-Type: application/json`. Las dos rutas requieren `Library`. No envíes credenciales ni identificadores de usuario en el cuerpo o la URL.
@@ -116,12 +118,13 @@ Usa HTTPS con `X-AI-Key` y `Content-Type: application/json`. Las dos rutas requi
 | `WriteRatings` | Una opción entre `Rating` (0 a 10), `Likes` (sí equivale a 10 y no a 1) y `ClearRating: true` (quitar nota). |
 | `WriteFavorites` | `Favorite` con valor verdadero o falso. |
 | `WritePlayed` | `Played` para películas y episodios individuales. No marca series enteras. |
+| `WriteDirectly` | Aplica al momento los cambios de los otros tres permisos. Necesita al menos uno de ellos. |
 
 Cada fila requiere `Type` y el `Id` local de Jellyfin o uno o varios `ProviderIds` del propio elemento. Si se indican varios identificadores, todos deben coincidir. Para un episodio usa su identificador de episodio. Un ID de MovieLens necesita convertirse primero a uno compatible, por ejemplo IMDb. Si una película tiene 4,5 sobre 5, envía 9 sobre 10. Evita inferir vistos o favoritos a partir de una nota.
 
 Los campos omitidos se conservan. Cambiar a visto borra el punto de reanudación, asegura al menos una reproducción y conserva la fecha disponible. Cambiar a no visto borra el avance, la fecha y el contador. Una nota por sí sola no altera estos datos.
 
-El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, un `Id` de propuesta. `Unmatched`, `Ambiguous` y `Duplicate` se omiten. Dos versiones de una película en bibliotecas distintas cuentan como una al marcarla como vista o no vista: se usa la principal, y la otra sale como `Duplicate`. Una respuesta correcta aún requiere confirmación. Solo la sesión de la cuenta puede revisar, confirmar, rechazar o deshacer. Si falta un permiso se rechaza toda la petición (403). Una propuesta con datos inválidos devuelve 400. Al alcanzar diez propuestas abiertas se devuelve 429.
+El agente recibe `Matched`, `Skipped`, `Items` y, si hay coincidencias únicas, un `Id` de propuesta. `Unmatched`, `Ambiguous` y `Duplicate` se omiten. Dos versiones de una película en bibliotecas distintas cuentan como una al marcarla como vista o no vista: se usa la principal, y la otra sale como `Duplicate`. `Status` indica cómo queda el lote: `Pending` si espera la confirmación, `Applied` si se ha aplicado y `Applying` si se interrumpió a medias. Con `WriteDirectly`, un lote que no se puede aplicar queda en `Pending` y uno interrumpido se deshace desde el perfil. No lo envíes otra vez, avisa al usuario. Solo la sesión de la cuenta puede revisar, confirmar, rechazar o deshacer. Si falta un permiso se rechaza toda la petición (403). Una propuesta con datos inválidos devuelve 400. Al alcanzar diez propuestas abiertas se devuelve 429.
 
 ### Historial y seguridad
 

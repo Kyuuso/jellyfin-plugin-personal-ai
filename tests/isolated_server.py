@@ -308,6 +308,24 @@ def check_imports(uid, admin, token, policy, visible, movie, secret):
     assert state()["Rating"] == 8
     remove(read)
 
+    # A key that applies its changes without the owner, who is still the only one that can undo them.
+    api("/AI/Keys", "POST", {"Name":"Direct", "Permissions":{"Library":True, "WriteDirectly":True}}, token, expect=(400,))
+    direct = issue(WriteRatings=True, WriteDirectly=True)
+    submit(direct, dict(base, Rating=3, Favorite=False), expect=(403,))
+    assert not submit(direct, dict(hidden, Rating=3)).get("Status") and state()["Rating"] == 8
+    receipt = submit(direct, dict(base, Rating=3), dict(hidden, Rating=3))
+    path = listed(receipt)
+    assert receipt["Status"] == "Applied" and receipt["Matched"] == receipt["Skipped"] == 1 and state()["Rating"] == 3
+    assert "Rating" not in str(receipt) and "Secret" not in str(receipt)
+    api(path + "/Undo", "POST", key=direct["Key"], expect=(401,403))
+    api("/AI/Requests/Status", key=direct["Key"], expect=(503,))
+    remove(direct)
+    submit(direct, dict(base, Rating=5), expect=(401,))
+    api("/AI/Requests/Status", key=direct["Key"], expect=(401,))
+    api("/AI/Requests/Status", token=token, expect=(401,))
+    api(path + "/Undo", "POST", token=token)
+    assert state()["Rating"] == 8
+
 
 def check_series(api, uid, admin, token, policy, visible, rated, history, private, votes):
     folders = api("/Library/VirtualFolders", token=admin)
