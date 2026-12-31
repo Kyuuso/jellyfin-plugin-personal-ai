@@ -24,6 +24,8 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
     private readonly SemaphoreSlim _reading = new(2, 2);
     private readonly ManualSyncLimit _large = new(clock);
 
+    internal bool Serves(string name, SyncPeer other) => name == local && other with { Url = peer.Url } == peer;
+
     internal Guid Remote { get { lock (_gate) return _remote; } set { lock (_gate) _remote = value; } }
 
     // Rotate before dropping replay state, including on restart. The two

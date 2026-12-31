@@ -239,7 +239,12 @@ internal sealed class Site
     {
         var to = _network.Sites.Values.Single(s => request.RequestUri!.Host.Equals(s.Name + ".test", StringComparison.OrdinalIgnoreCase));
         if (!Online || !to.Online) throw new HttpRequestException("Off");
-        var (action, channel) = (request.RequestUri!.Segments[^1], to.Engine.Channels[Name]);
+        // What anybody can see of a server.
+        if (request.Method == HttpMethod.Get)
+            return request.RequestUri!.AbsolutePath == "/AI/profile.js" ? new(HttpStatusCode.OK) { Content = new StringContent("", null, "text/javascript") }
+                : new(HttpStatusCode.OK) { Content = new StringContent($$"""{"ServerName":"{{to.Name}}","Version":"12.4.0","Id":"{{to.Name}}"}""", null, "application/json") };
+        if (!to.Engine.Channels.TryGetValue(request.Headers.GetValues("X-Sync-Peer").Single(), out var channel)) return new(HttpStatusCode.Unauthorized);
+        var action = request.RequestUri!.Segments[^1];
         var session = Guid.ParseExact(request.Headers.GetValues("X-Sync-Session").Single(), "N");
         if (session != channel.Session)
         {
@@ -282,6 +287,14 @@ internal sealed class Site
         var account = Account;
         if (account.Local.Keys.Any(account.Applied.ContainsKey)) throw new Exception("a title has one known event, of this server or of another");
         if (account.Covered.Keys.Any(id => !account.Applied.ContainsKey(id) && !account.Local.ContainsKey(id))) throw new Exception("nothing is covered without a known event");
+    }
+
+    // What the timer does every half minute. It asks the other servers first, and says whether it had to go on.
+    internal async Task<bool> Tick()
+    {
+        if (Folders != null) Engine.Catalog.FollowLibraries();
+        Engine.Catalog.Remember();
+        return await Engine.Poll(User, default);
     }
 
     // Minutes of a film of 100, or -1 to finish it.

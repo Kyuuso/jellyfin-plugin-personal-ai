@@ -1,0 +1,426 @@
+// The page of the dashboard. Everything that comes from a server is written as text, never as HTML.
+const t = (obj, key) => obj?.[key] ?? obj?.[key[0].toLowerCase() + key.slice(1)];
+
+const errors = {
+    Address: 'Esa dirección no es válida. Cópiala de la barra del navegador, por ejemplo https://jellyfin.ejemplo.com.',
+    Http: 'La dirección tiene que empezar por https:// y tener un certificado válido. Por http el historial viajaría sin protección.',
+    Self: 'Esa es la dirección de este mismo servidor. Escribe la del otro.',
+    Name: 'Usa un nombre de hasta 64 letras o números, sin tildes, eñes ni comas.',
+    NameTaken: 'Ya hay un servidor con ese nombre. Elige otro. Si es el mismo servidor con otra dirección, usa «Cambiar dirección».',
+    AddressTaken: 'Ese servidor ya está en la lista.',
+    Full: 'Has llegado al máximo de 16 servidores.',
+    Code: 'El código no está completo o no es de Personal Sync & AI. Cópialo entero, desde PSYNC1- hasta el final.',
+    CodeUsed: 'Ese código ya se ha usado aquí. El servidor está en la lista.',
+    CodeOwn: 'Ese código lo has creado en este servidor. Tiene que pegarlo el administrador del otro.',
+    Service: 'Comprueba el identificador. No puede llevar espacios, y el de AniList son solo números.',
+    Gone: 'Ese servidor ya no está en la lista. Actualiza la página.',
+    Broken: 'El archivo sync.json tiene un error. Corrígelo y actualiza la página.',
+    Invalid: 'El archivo sync.json contiene datos que no son válidos. Corrígelo a mano y actualiza la página.',
+    Empty: 'Añade antes un servidor o un servicio.',
+    Disk: 'Jellyfin no ha podido guardar el cambio. Comprueba el espacio y los permisos de su carpeta de datos.'
+};
+
+// What to say, how it looks and what to do about it.
+const states = {
+    Ready: ['good', 'Conectado'],
+    Waiting: ['wait', 'Falta el otro servidor', 'Su administrador tiene que pegar allí el código, en Panel de control → Personal Sync & AI → Tengo un código. Si se ha perdido, crea otro.'],
+    Offline: ['bad', 'No responde', 'Comprueba que está encendido y que se puede abrir desde Internet.'],
+    Unknown: ['bad', 'Dirección no encontrada', 'Ese dominio no existe o no se puede consultar ahora. Revisa que esté bien escrito.'],
+    Certificate: ['bad', 'Certificado no válido', 'El certificado HTTPS de ese servidor ha caducado o no es de confianza. Su administrador tiene que renovarlo.'],
+    NotJellyfin: ['bad', 'No es un Jellyfin', 'En esa dirección responde otra cosa. Si Jellyfin está en una subcarpeta, inclúyela, por ejemplo https://ejemplo.com/jellyfin.'],
+    NoPlugin: ['wait', 'Le falta el plugin', 'Ese Jellyfin responde, pero no tiene Personal Sync & AI o está desactivado.'],
+    NoQuickConnect: ['wait', 'Sin Conexión rápida', 'Su administrador tiene que activar Conexión rápida en Panel de control → General.'],
+    Failed: ['bad', 'Sin comprobar', 'No se ha podido comprobar. Inténtalo de nuevo.']
+};
+
+const guides = {
+    Trakt: {
+        page: 'https://trakt.tv/oauth/applications/new', where: 'Crea una aplicación en Trakt',
+        id: 'Client ID', secret: 'Client Secret (solo si Trakt te lo da)',
+        extra: 'Mientras la aplicación esté en modo Development, solo sirve para tu cuenta y las que invites desde Trakt.'
+    },
+    AniList: { page: 'https://anilist.co/settings/developer', where: 'Crea un cliente en AniList', id: 'ID del cliente' },
+    MyAnimeList: {
+        page: 'https://myanimelist.net/apiconfig/create', where: 'Crea una aplicación en MyAnimeList, de tipo «other»',
+        id: 'Client ID', secret: 'Client Secret (solo si lo tiene)'
+    }
+};
+
+export default function (view) {
+    const body = view.querySelector('.ps-body');
+    let info, showing = 0, open = new Set(), secret;
+
+    async function call(operation, data) {
+        const client = window.ApiClient;
+        const response = await fetch(client.getUrl('AI/Setup' + (operation ? '/' + operation : '')), {
+            method: operation ? 'POST' : 'GET', cache: 'no-store', redirect: 'error',
+            headers: { Authorization: 'MediaBrowser Token="' + client.accessToken() + '"', 'Content-Type': 'application/json' },
+            body: operation && JSON.stringify(data || {})
+        });
+        if (response.status === 409) throw Error(errors[t(await response.json(), 'Error')] || 'No se ha podido guardar el cambio.');
+        if (response.status === 401 || response.status === 403) throw Error('Entra con una cuenta de administrador.');
+        if (!response.ok) throw Error('Jellyfin no ha respondido como se esperaba. Actualiza la página e inténtalo de nuevo.');
+        return response.status === 204 ? undefined : response.json();
+    }
+
+    function make(parent, tag, text, className) {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        parent?.append(node);
+        return node;
+    }
+
+    function note(parent, kind, text) {
+        const node = make(parent, 'div', text, 'ps-note');
+        if (kind) node.dataset.kind = kind;
+        node.setAttribute('role', kind === 'bad' ? 'alert' : 'status');
+        return node;
+    }
+
+    // A button that cannot be pressed twice, with its error next to it.
+    function button(parent, text, run, className = '') {
+        const node = make(parent, 'button', text, className);
+        node.type = 'button';
+        node.addEventListener('click', async () => {
+            const place = node.closest('.ps-panel,.ps-server,details,.ps-card') || body;
+            place.querySelector(':scope > .ps-error')?.remove();
+            node.disabled = true;
+            node.setAttribute('aria-busy', 'true');
+            try { await run(); }
+            catch (error) {
+                const shown = note(place, 'bad', error instanceof TypeError ? 'No hay conexión con Jellyfin. Inténtalo de nuevo.' : error.message);
+                shown.classList.add('ps-error');
+            }
+            finally { node.disabled = false; node.removeAttribute('aria-busy'); }
+        });
+        return node;
+    }
+
+    function field(parent, text, value = '', hint = '', type = 'text') {
+        const label = make(parent, 'label', text);
+        const input = make(label, type === 'area' ? 'textarea' : 'input');
+        if (type !== 'area') input.type = type;
+        input.value = value;
+        input.autocomplete = type === 'password' ? 'new-password' : 'off';
+        input.spellcheck = false;
+        input.setAttribute('autocapitalize', 'off');
+        if (hint) make(label, 'small', hint);
+        // Enter does the main thing of its panel.
+        if (type !== 'area') input.addEventListener('keydown', event => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            [...(input.closest('.ps-panel,details,.ps-card')?.querySelectorAll('button.ps-main') || [])].pop()?.click();
+        });
+        return input;
+    }
+
+    async function copy(text, node) {
+        try { await navigator.clipboard.writeText(text); }
+        catch {
+            // The clipboard needs HTTPS, and the dashboard is often opened from the local network.
+            const area = make(view, 'textarea');
+            area.value = text;
+            area.select();
+            const done = document.execCommand('copy');
+            area.remove();
+            if (!done) throw Error('El navegador no permite copiar. Selecciona el texto y cópialo a mano.');
+        }
+        const before = node.textContent;
+        node.textContent = '✓ Copiado';
+        setTimeout(() => { node.textContent = before; }, 2000);
+    }
+
+    function copyable(parent, text) {
+        const row = make(parent, 'div', '', 'ps-copy');
+        make(row, 'code', text);
+        const node = button(row, 'Copiar', () => copy(text, node), 'ps-small');
+    }
+
+    function link(parent, text, href, outside = true) {
+        const node = make(parent, 'a', text);
+        node.href = href;
+        if (outside) { node.target = '_blank'; node.rel = 'noopener noreferrer'; }
+        return node;
+    }
+
+    // The address that the other server needs. The one that is open now works only if it is public.
+    function own() {
+        const here = window.ApiClient.serverAddress?.() || '';
+        return t(info, 'Own') || (/^https:/.test(here) ? here : '');
+    }
+
+    async function refresh(message) {
+        const turn = ++showing;
+        const fresh = await call();
+        if (turn !== showing) return;
+        info = fresh;
+        draw(message);
+    }
+
+    function draw(message) {
+        body.replaceChildren();
+        if (t(info, 'Broken')) {
+            note(body, 'bad', 'La sincronización está parada porque el archivo sync.json tiene un error. Está en la carpeta de datos de Jellyfin, dentro de personal-ai. '
+                + 'Corrígelo y actualiza esta página. No se cambia desde aquí para no perder lo que contiene.');
+            return;
+        }
+        if (message) note(body, 'good', message);
+        if (!t(info, 'Empty')) power();
+        servers();
+        services();
+        identity();
+    }
+
+    function power() {
+        const on = t(info, 'Enabled');
+        const label = make(body, 'label', '', 'ps-switch');
+        const input = make(label, 'input');
+        input.type = 'checkbox';
+        input.checked = on;
+        make(label, 'span', on ? 'Sincronización activada' : 'Sincronización desactivada');
+        input.addEventListener('change', async () => {
+            input.disabled = true;
+            try {
+                if (!input.checked && !confirm('¿Desactivar la sincronización de todas las cuentas?\nLo que se vea mientras tanto no se compartirá después. Los servidores y las cuentas vinculadas se conservan.')) {
+                    input.checked = true;
+                    return;
+                }
+                await call('Turn', { On: input.checked });
+                await refresh();
+            } catch (error) {
+                input.checked = on;
+                note(label.parentElement, 'bad', error.message);
+            } finally { input.disabled = false; }
+        });
+    }
+
+    function servers() {
+        const card = make(body, 'section', '', 'ps-card');
+        make(card, 'h2', 'Servidores');
+        const peers = t(info, 'Peers'), plain = t(info, 'Plain');
+        const list = make(card, 'div');
+        const tools = make(card, 'div');
+        const panel = make(card, 'div');
+        const show = draw => {
+            panel.replaceChildren();
+            tools.hidden = true;
+            const box = make(panel, 'div', '', 'ps-panel');
+            draw(box, () => { panel.replaceChildren(); tools.hidden = false; tools.querySelector('button')?.focus(); });
+            box.querySelector('input,textarea')?.focus();
+            box.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+        };
+        if (!peers.length && !plain.length) make(list, 'p', 'Todavía no hay ninguno. Añade el Jellyfin de un amigo o tu otro servidor. Se comparte lo visto y por dónde va cada título, nunca los archivos ni las contraseñas.', 'ps-soft');
+        // Once a server answers, what is missing is on the side of each person.
+        const next = note(card, '', 'Siguiente paso: cada persona vincula su propia cuenta desde su perfil, en Personal Sync & AI → Sincronización entre cuentas. ');
+        link(next, 'Abrir mi perfil', '#/userprofile?userId=' + window.ApiClient.getCurrentUserId(), false);
+        next.hidden = true;
+        list.after(next);
+        const ready = item => { if (!t(item, 'Accounts')) next.hidden = false; };
+        const checks = [...peers.map(p => server(list, p, true, show, ready)), ...plain.map(s => server(list, s, false, show, ready))];
+        button(tools, 'Añadir un servidor', () => show(find), peers.length || plain.length ? '' : 'ps-main');
+        button(tools, 'Tengo un código', () => show(accept));
+        if (t(info, 'Enabled')) checks.forEach(check => check());
+    }
+
+    function server(list, item, plugin, show, ready) {
+        const name = t(item, 'Name'), accounts = t(item, 'Accounts');
+        const row = make(list, 'article', '', 'ps-server');
+        const head = make(row, 'div', '', 'ps-head');
+        make(head, 'strong', name);
+        const pill = make(head, 'span', t(info, 'Enabled') ? 'Comprobando…' : 'En pausa', 'ps-pill');
+        pill.setAttribute('role', 'status');
+        make(row, 'div', t(item, 'Url') + ' · ' + (plugin ? 'con el plugin' : 'sin el plugin') + ' · '
+            + (accounts === 0 ? 'ninguna cuenta vinculada' : accounts === 1 ? '1 cuenta vinculada' : accounts + ' cuentas vinculadas'), 'ps-soft');
+        const help = make(row, 'p', '', 'ps-soft');
+        help.hidden = true;
+        let later;
+        const check = async again => {
+            clearTimeout(later);
+            if (again !== true) {
+                pill.textContent = 'Comprobando…';
+                delete pill.dataset.kind;
+            }
+            let state;
+            try { state = t(await call('Check', { Name: name }), 'State'); } catch { state = 'Failed'; }
+            const [kind, text, advice] = states[state] || states.Failed;
+            pill.dataset.kind = kind;
+            pill.textContent = text;
+            help.textContent = advice || '';
+            help.hidden = !advice;
+            if (state === 'Ready') ready(item);
+            // The other administrator may be using the code now.
+            if (state === 'Waiting') later = setTimeout(() => { if (row.isConnected && !view.classList.contains('hide')) check(true); }, 10000);
+        };
+        if (t(info, 'Enabled')) button(row, 'Comprobar', () => check(), 'ps-small');
+        if (plugin) {
+            button(row, 'Crear otro código', () => show((box, close) => renew(box, close, name)), 'ps-small');
+            button(row, 'Cambiar dirección', () => show((box, close) => move(box, close, item)), 'ps-small');
+        }
+        button(row, 'Quitar', async () => {
+            if (!confirm('¿Quitar ' + name + '?\n' + (accounts ? (accounts === 1 ? 'Una cuenta dejará' : accounts + ' cuentas dejarán') + ' de sincronizarse con él. ' : '')
+                + 'Lo que ya se ha sincronizado se conserva.')) return;
+            await call('Remove', { Name: name });
+            await refresh('Has quitado ' + name + '.' + (plugin ? ' Su administrador también puede quitar este servidor del suyo.' : ''));
+        }, 'ps-small');
+        return check;
+    }
+
+    function find(box, close) {
+        make(box, 'h3', 'Añadir un servidor');
+        const url = field(box, 'Dirección del otro Jellyfin', '', 'Cópiala de la barra del navegador, tal cual.');
+        url.placeholder = 'https://jellyfin.ejemplo.com';
+        url.inputMode = 'url';
+        const result = make(box, 'div');
+        const search = button(box, 'Buscar', async () => {
+            result.replaceChildren();
+            const found = await call('Look', { Url: url.value });
+            const state = t(found, 'State');
+            if (state !== 'Found') { const [, title, advice] = states[state]; note(result, 'bad', title + '. ' + advice); return; }
+            url.value = t(found, 'Url');
+            // Another address needs another search.
+            url.addEventListener('input', () => { result.replaceChildren(); search.hidden = false; cancel.hidden = false; }, { once: true });
+            search.hidden = cancel.hidden = true;
+            const plugin = t(found, 'Plugin');
+            note(result, 'good', 'Encontrado: Jellyfin ' + t(found, 'Version') + (plugin ? ', con el plugin.' : ', sin el plugin.'));
+            if (!plugin) make(result, 'p', 'También sirve así: cada persona entra con su cuenta de ese servidor mediante Conexión rápida. Si su administrador puede instalar el plugin, es mejor hacerlo antes, porque se sincroniza más rápido y pide elegir si hay cambios en los dos lados.', 'ps-soft');
+            const name = field(result, 'Nombre para reconocerlo', t(found, 'Name'), 'Lo verán las personas de este servidor. Sin tildes ni comas.');
+            const mine = plugin && field(result, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí. Tiene que abrirse desde Internet con https.');
+            if (plugin) button(result, 'Crear código', async () => {
+                const made = await call('Add', { Name: name.value, Url: url.value, Own: mine.value });
+                await refresh();
+                code(t(made, 'Code'), name.value.trim());
+            }, 'ps-main');
+            else button(result, 'Añadir', async () => {
+                await call('AddPlain', { Name: name.value, Url: url.value });
+                await refresh('Has añadido ' + name.value.trim() + '. Cada persona conecta su cuenta desde su perfil, en Personal Sync & AI → Sincronización entre cuentas → Jellyfin sin plugin.');
+            }, 'ps-main');
+            if (!plugin && !t(info, 'Key')) key(result);
+            button(result, 'Cancelar', close);
+            name.focus();
+        }, 'ps-main');
+        const cancel = button(box, 'Cancelar', close);
+    }
+
+    // It is shown only once, since the server does not give it again.
+    function code(text, name) {
+        const box = document.createElement('div');
+        box.className = 'ps-panel';
+        make(box, 'h3', 'Envía este código al administrador de ' + name);
+        const area = field(box, 'Código', text, 'Envíalo en privado. Quien lo tenga puede conectarse en nombre de ese servidor.', 'area');
+        area.readOnly = true;
+        area.addEventListener('focus', () => area.select());
+        const steps = make(box, 'ol');
+        make(steps, 'li', 'En su Jellyfin, abre Panel de control → Personal Sync & AI.');
+        make(steps, 'li', 'Pulsa «Tengo un código», lo pega y pulsa «Conectar».');
+        make(steps, 'li', 'En unos segundos, aquí pondrá «Conectado».');
+        const send = button(box, 'Copiar código', () => copy(text, send), 'ps-main');
+        button(box, 'Hecho', () => box.remove());
+        body.querySelector('.ps-card').append(box);
+        box.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+        send.focus();
+    }
+
+    function accept(box, close) {
+        make(box, 'h3', 'Tengo un código');
+        const text = field(box, 'Pega el código que te han enviado', '', 'Acéptalo solo si conoces a quien te lo ha dado: su servidor verá lo que compartan las cuentas que se vinculen.', 'area');
+        text.placeholder = 'PSYNC1-…';
+        button(box, 'Conectar', async () => {
+            const added = await call('Accept', { Code: text.value });
+            await refresh('Has añadido ' + t(added, 'Name') + '.');
+        }, 'ps-main');
+        button(box, 'Cancelar', close);
+    }
+
+    function renew(box, close, name) {
+        make(box, 'h3', 'Crear otro código para ' + name);
+        make(box, 'p', 'El anterior deja de servir. Hasta que su administrador pegue el nuevo, los dos servidores no se sincronizan. Las cuentas vinculadas se conservan.', 'ps-soft');
+        const mine = field(box, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí.');
+        button(box, 'Crear código', async () => {
+            const made = await call('Renew', { Name: name, Own: mine.value });
+            await refresh();
+            code(t(made, 'Code'), name);
+        }, 'ps-main');
+        button(box, 'Cancelar', close);
+    }
+
+    function move(box, close, item) {
+        const name = t(item, 'Name');
+        make(box, 'h3', 'Cambiar la dirección de ' + name);
+        const url = field(box, 'Nueva dirección', t(item, 'Url'), 'Las cuentas vinculadas se conservan.');
+        button(box, 'Guardar', async () => {
+            await call('Move', { Name: name, Url: url.value });
+            await refresh('Dirección guardada.');
+        }, 'ps-main');
+        button(box, 'Cancelar', close);
+    }
+
+    function key(parent) {
+        secret ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+        const box = note(parent, 'wait', '');
+        make(box, 'b', 'Falta una clave en este servidor');
+        make(box, 'p', 'Sirve para guardar cifradas las sesiones de cada persona. Sin ella no se pueden conectar servicios ni servidores sin el plugin.');
+        const steps = make(box, 'ol');
+        const first = make(steps, 'li', 'Añade esta línea a las variables de entorno de Jellyfin. En Docker, en el apartado environment.');
+        copyable(first, 'PERSONAL_SYNC_KEY=' + secret);
+        make(steps, 'li', 'Reinicia Jellyfin y no la cambies. Si se pierde, cada persona tendrá que volver a conectar sus cuentas.');
+    }
+
+    function services() {
+        const card = make(body, 'section', '', 'ps-card');
+        make(card, 'h2', 'Servicios externos');
+        make(card, 'p', 'Se configuran una vez. Después cada persona conecta su propia cuenta desde su perfil.', 'ps-soft');
+        for (const [name, guide] of Object.entries(guides)) {
+            const now = t(t(info, 'Services'), name);
+            const box = make(card, 'details');
+            box.open = open.has(name);
+            box.addEventListener('toggle', () => box.open ? open.add(name) : open.delete(name));
+            const title = make(box, 'summary');
+            make(title, 'b', name);
+            const works = t(now, 'Ready') && t(info, 'Key');
+            const pill = make(title, 'span', works ? 'Configurado' : t(now, 'Ready') ? 'Falta la clave' : 'Sin configurar', 'ps-pill');
+            if (t(now, 'Ready')) pill.dataset.kind = works ? 'good' : 'wait';
+            if (!t(info, 'Key')) key(box);
+            const steps = make(box, 'ol');
+            link(make(steps, 'li'), guide.where, guide.page);
+            copyable(make(steps, 'li', 'Donde pida la dirección de retorno (Redirect URI), pega esta:'), t(now, 'Callback'));
+            make(steps, 'li', 'Copia aquí lo que te da el servicio y guarda.');
+            if (guide.extra) make(box, 'p', guide.extra, 'ps-soft');
+            const id = field(box, guide.id, t(now, 'Id') || '', t(now, 'Id') ? 'Si lo cambias, cada persona tendrá que volver a conectar su cuenta.' : '');
+            const hidden = guide.secret && field(box, guide.secret, '', t(now, 'Secret') ? 'Hay uno guardado. Escribe aquí solo si quieres cambiarlo.' : '', 'password');
+            button(box, 'Guardar', async () => {
+                if (!id.value.trim()) throw Error('Escribe el identificador que te ha dado ' + name + '.');
+                await call('Service', { Service: name, Id: id.value, Secret: hidden?.value });
+                open.delete(name);
+                await refresh(!t(info, 'Key') ? name + ' está guardado, pero falta la clave del servidor.' : name + ' está configurado. Cada persona conecta su cuenta desde su perfil, en Personal Sync & AI → Servicios externos.');
+            }, 'ps-main');
+            if (t(now, 'Id')) button(box, 'Quitar', async () => {
+                if (!confirm('¿Quitar ' + name + '?\nDejará de recibir lo que vea cada persona. Lo que ya se ha enviado se conserva.')) return;
+                await call('Service', { Service: name });
+                await refresh('Has quitado ' + name + '.');
+            });
+        }
+    }
+
+    function identity() {
+        const card = make(body, 'section', '', 'ps-card');
+        make(card, 'h2', 'Este servidor');
+        const name = field(card, 'Nombre', t(info, 'Name'), 'El que verán los servidores que conectes a partir de ahora. Los que ya están siguen conectados.');
+        button(card, 'Guardar nombre', async () => {
+            await call('Rename', { Name: name.value });
+            await refresh('Nombre guardado.');
+        });
+    }
+
+    view.addEventListener('viewshow', async () => {
+        open = new Set();
+        body.replaceChildren();
+        make(body, 'p', 'Cargando…', 'ps-soft');
+        try { await refresh(); }
+        catch (error) {
+            body.replaceChildren();
+            note(body, 'bad', error instanceof TypeError ? 'No hay conexión con Jellyfin.' : error.message);
+            button(body, 'Reintentar', () => refresh(), 'ps-main');
+        }
+    });
+}

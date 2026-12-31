@@ -765,10 +765,19 @@
                 });
             }
         };
+        // Only an administrator can open that page.
+        function toSetup(root, text) {
+            const link = line(root, 'a', text);
+            link.href = '#/configurationpage?name=PersonalSync';
+        }
         // Without this, whoever looks for their accounts here finds nothing and does not know why.
-        const missing = (root, names, administrator) => line(root, 'small', 'Sin configurar en este servidor: ' + names.join(', ') + '. ' + (administrator
-            ? 'Como administrador, crea la aplicación de cada servicio y añade sus claves como explica docs/LOCAL-SYNC.md. Después cada persona enlaza su propia cuenta desde aquí.'
-            : 'Cuando el administrador lo configure, podrás enlazar aquí tu propia cuenta.')).className = 'sync-missing';
+        const missing = (root, names, administrator) => {
+            const box = line(root, 'small', 'Sin configurar en este servidor: ' + names.join(', ') + '. ' + (administrator
+                ? 'Como administrador, añade las claves de cada servicio y después cada persona enlaza su propia cuenta desde aquí. '
+                : 'Cuando el administrador lo configure, podrás enlazar aquí tu propia cuenta.'));
+            box.className = 'sync-missing';
+            if (administrator) toSetup(box, 'Configurar los servicios');
+        };
         const entryPages = { 2: ['anilist.co', 'https://anilist.co/anime/'], 4: ['myanimelist.net', 'https://myanimelist.net/anime/'] };
         // The number of an entry, or its address in the same service.
         function entryOf(provider, text) {
@@ -996,7 +1005,13 @@
                 summarize(services, 'En pausa');
                 return;
             }
+            // Without this, an administrator does not find where the other servers are configured.
+            const invite = () => {
+                section.hidden = false;
+                toSetup(line(syncPanel, 'p', 'Para vincular cuentas con otro Jellyfin, añádelo antes en el panel de control. '), 'Añadir un servidor');
+            };
             if (!t(info, 'Enabled')) {
+                if (t(info, 'Administrator')) { invite(); summarize(section, 'Sin configurar'); }
                 missing(servicesPanel, ['Trakt','AniList','MyAnimeList'], t(info, 'Administrator'));
                 summarize(services, 'Sin configurar');
                 return;
@@ -1070,6 +1085,7 @@
             const compatible = t(info, 'Jellyfin') || {}, direct = t(compatible, 'Links') || [];
             const conflicts = t(info, 'Conflicts'), claims = t(info, 'Claims') || [], waiting = t(info, 'Waiting') || [], reviewed = t(info, 'Reviewed') || [];
             section.hidden = ![links, direct, t(compatible, 'Servers') || [], t(info, 'Peers'), conflicts, claims, activating, waiting, reviewed].some(part => part.length);
+            if (section.hidden && t(info, 'Administrator')) invite();
             const partners = [...links.map(l => t(l, 'Peer')), ...direct.map(c => t(c, 'Server'))];
             summarize(section, partners.join(', ') || 'Sin vincular', conflicts.length + claims.length + activating.length + waiting.length + reviewed.length);
             if (partners.length) control(syncPanel, 'Sincronizar ahora', syncNow);

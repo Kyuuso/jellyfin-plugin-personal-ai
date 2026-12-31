@@ -8,8 +8,9 @@ internal sealed partial class ProviderHub : IDisposable
 {
     private readonly SyncStore _store;
     private readonly HttpClient _client;
-    private readonly ProviderApi _api;
-    private readonly ProviderOptions _options;
+    // An administrator can change them while the server runs.
+    private ProviderOptions Options => _store.Config.Providers ?? new();
+    private ProviderApi Api => new(_client, Options);
     private readonly ProviderVault? _vault;
     private readonly AnimeLists? _lists;
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
@@ -25,9 +26,7 @@ internal sealed partial class ProviderHub : IDisposable
         _lists = lists;
         _store = store;
         _client = http;
-        _options = store.Config.Providers ?? new();
         _vault = vault;
-        _api = new(http, _options);
     }
 
     internal static ProviderVault? Vault()
@@ -45,21 +44,21 @@ internal sealed partial class ProviderHub : IDisposable
     }
 
     private readonly MalAuth _mal = new();
-    internal object StartMal(Guid owner) => Ready(4) ? _mal.Start(owner, _options) : throw new InvalidOperationException();
+    internal object StartMal(Guid owner) => Ready(4) ? _mal.Start(owner, Options) : throw new InvalidOperationException();
     internal async Task ConnectMal(Guid owner, string callback, CancellationToken ct)
     {
         if (!Ready(4)) throw new InvalidOperationException();
-        var ticket = _mal.Complete(owner, _options, callback);
+        var ticket = _mal.Complete(owner, Options, callback);
         // The code works only once. Closing the page now must not lose the token.
         ct.ThrowIfCancellationRequested();
-        await Connect(owner, 4, await _api.MalToken(ticket.Code, ticket.Verifier, null, CancellationToken.None), CancellationToken.None);
+        await Connect(owner, 4, await Api.MalToken(ticket.Code, ticket.Verifier, null, CancellationToken.None), CancellationToken.None);
     }
 
-    internal bool Ready(int provider) => _vault != null && _options.Enabled(provider);
+    internal bool Ready(int provider) => _vault != null && Options.Enabled(provider);
     private SemaphoreSlim Gate(Guid owner) => _locks.GetOrAdd(owner, _ => new(1, 1));
     internal object Status(SyncAccount a) => new
     {
-        Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? _options.AniListId : null, Lists = Ready(2) || Ready(4) ? _lists?.Current?.At : null,
+        Mal = Ready(4), Trakt = Ready(1), AniList = Ready(2) ? Options.AniListId : null, Lists = Ready(2) || Ready(4) ? _lists?.Current?.At : null,
         Connections = a.Providers.Select(p => new
         {
             p.Provider, Session = p.Authorization, p.Name, p.Mask, p.IncludeLinked, p.Minutes, p.Exclude,
@@ -79,7 +78,7 @@ internal sealed partial class ProviderHub : IDisposable
         // A second tab gets the code of the first one. With another, the first could be authorized and never be asked about.
         if (!_pending.TryGetValue(owner, out var open) || open.Ticket.Expires <= DateTimeOffset.UtcNow.AddMinutes(1))
         {
-            var issued = await _api.Start(ct);
+            var issued = await Api.Start(ct);
             _pending[owner] = open = (issued, DateTimeOffset.UtcNow.AddSeconds(issued.Interval));
         }
         var ticket = open.Ticket;
@@ -95,7 +94,7 @@ internal sealed partial class ProviderHub : IDisposable
         ct.ThrowIfCancellationRequested();
         // Trakt hands over the token only once. Closing the page now must not lose it.
         ProviderToken? token;
-        try { token = await _api.Poll(item.Ticket, CancellationToken.None); }
+        try { token = await Api.Poll(item.Ticket, CancellationToken.None); }
         catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.Gone
             or (HttpStatusCode)418)
         {
@@ -114,7 +113,7 @@ internal sealed partial class ProviderHub : IDisposable
         catch
         {
             // Nobody else knows this token.
-            try { await _api.Revoke(token, CancellationToken.None); } catch (Exception) { }
+            try { await Api.Revoke(token, CancellationToken.None); } catch (Exception) { }
             throw;
         }
     }
@@ -124,7 +123,7 @@ internal sealed partial class ProviderHub : IDisposable
     {
         if (!Ready(provider) || token.Access.Length is < 8 or > 8192 || token.Access.Any(char.IsWhiteSpace))
             throw new InvalidOperationException();
-        var profile = await _api.Identify(provider, token, ct);
+        var profile = await Api.Identify(provider, token, ct);
         if (string.IsNullOrWhiteSpace(profile.Name) || string.IsNullOrWhiteSpace(profile.Id)) throw new InvalidDataException();
         _store.Update(owner, a =>
         {
@@ -182,7 +181,7 @@ internal sealed partial class ProviderHub : IDisposable
         _store.Tidy(owner);
         if (provider != 1 || !Ready(provider)) return false;
         // The token is already forgotten here, so closing the page must not leave it valid there.
-        try { await _api.Revoke(_vault!.Unlock(owner, provider, removed.Encrypted), CancellationToken.None); return true; }
+        try { await Api.Revoke(_vault!.Unlock(owner, provider, removed.Encrypted), CancellationToken.None); return true; }
         catch (Exception) { return false; }
     }
 
@@ -202,8 +201,8 @@ internal sealed partial class ProviderHub : IDisposable
         try
         {
             // The service replaces the old token at once. Closing the page now must not lose the new one.
-            next = p.Provider == 4 ? await _api.MalToken(null, null, token.Refresh, CancellationToken.None)
-                : await _api.Refresh(token, CancellationToken.None);
+            next = p.Provider == 4 ? await Api.MalToken(null, null, token.Refresh, CancellationToken.None)
+                : await Api.Refresh(token, CancellationToken.None);
         }
         // OAuth answers 400 when the refresh token is no longer valid, and some services 401.
         catch (Exception ex) when (early)
@@ -230,7 +229,7 @@ internal sealed partial class ProviderHub : IDisposable
             return true;
         })) return next;
         // The user disconnected the service meanwhile. Nobody else knows this token.
-        if (p.Provider == 1) await _api.Revoke(next, CancellationToken.None);
+        if (p.Provider == 1) await Api.Revoke(next, CancellationToken.None);
         throw new InvalidOperationException("Changed");
     }
 
@@ -241,7 +240,7 @@ internal sealed partial class ProviderHub : IDisposable
         {
             var p = _store.Read(owner, a => a.Providers.Single(c => c.Provider == provider && c.Authorization == session));
             if (p.RetryAfter > DateTimeOffset.UtcNow) throw new InvalidOperationException();
-            return await _api.Read(provider, await Token(owner, p, ct), p.Account, kind, page, ct);
+            return await Api.Read(provider, await Token(owner, p, ct), p.Account, kind, page, ct);
         }
         finally { Gate(owner).Release(); }
     }
@@ -319,7 +318,7 @@ internal sealed partial class ProviderHub : IDisposable
                         string result;
                         var denied = false;
                         // Once claimed, closing the page must not cut the request. HttpClient limits its duration.
-                        try { result = await _api.Send(p.Provider, token, point, claim == "Check", CancellationToken.None, To(point)); }
+                        try { result = await Api.Send(p.Provider, token, point, claim == "Check", CancellationToken.None, To(point)); }
                         catch (Exception ex) when (claim == "Check" && ProviderFlow.Transient(ex))
                         {
                             _store.UpdateExisting(owner, a => a.Providers.SingleOrDefault(x => x.Id == p.Id)?.Unasked(point.Id));

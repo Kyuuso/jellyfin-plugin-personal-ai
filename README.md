@@ -4,7 +4,7 @@ Claves personales para agentes de IA, sincronización entre servidores de Jellyf
 
 La 2.0 [consulta la disponibilidad antes de pedir contenido](docs/SEERR.md#antes-de-pedir-una-copia). La IA puede localizar películas, calidades y episodios por identificador en tus cuentas autorizadas. Si ya hay una copia o algún servidor no responde, el perfil te permite decidir antes del envío a Seerr.
 
-También permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. En AniList y MyAnimeList, cada temporada, película y especial de anime va a su ficha gracias a [anibridge-mappings](https://github.com/anibridge/anibridge-mappings) (MIT). Los proveedores externos solo se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de activarla.
+También permite vincular cuentas de Jellyfin con permisos por dirección y biblioteca. Los servidores se añaden en **Panel de control → Personal Sync & AI**. Incluye Conexión rápida para servidores sin plugin, Trakt, AniList, MyAnimeList y CSV de Letterboxd. En AniList y MyAnimeList, cada temporada, película y especial de anime va a su ficha gracias a [anibridge-mappings](https://github.com/anibridge/anibridge-mappings) (MIT). Los proveedores externos solo se han probado con respuestas simuladas. Consulta la [configuración y los límites](docs/LOCAL-SYNC.md) antes de activarla.
 
 El apartado del perfil se llama **Jellyfin Personal Sync & AI**. Hasta la 1.5 era **Integraciones de IA**. En el catálogo y en la lista de plugins sigue siendo **Personal AI**. Las rutas `/AI` y el directorio de datos se conservan.
 
@@ -194,7 +194,7 @@ node --check src/Web/shared.js
 
 La prueba opcional `python -I tests/isolated_server.py` requiere una instancia desechable y vacía de Jellyfin 12.4 en el puerto de bucle local 19546 con ambos plugins cargados, la carpeta local `.work/` y vídeos ficticios de diez minutos en `/media/Visible/Example (2023).mp4`, `/media/Private/Secret (2024).mp4` y `/media/Series/Serie IA (2025)/Season 01/Serie IA S01E01.mp4` y `S01E02`. Usa un archivo `tvshow.nfo` con el género Drama para la serie. Añade también una canción de tres minutos en `/media/Music/`. Crea usuarios y bibliotecas de prueba. Nunca debe apuntar a un servidor real.
 
-Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs` y `node tests/wrapped.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
+Para probar la interfaz de forma aislada, ejecuta `node tests/profile.cjs`, `node tests/setup.cjs` y `node tests/wrapped.cjs` con `jsdom` disponible en `NODE_PATH`. La prueba de importación por ID externo usa el identificador TMDb de la película de prueba cuando existe en su NFO.
 
 ## Publicar una actualización
 

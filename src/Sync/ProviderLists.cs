@@ -96,7 +96,7 @@ internal sealed partial class ProviderHub
         {
             ct.ThrowIfCancellationRequested();
             if (!_store.Read(owner, a => a.PolicyRevision == revision && a.Providers.Any(x => x.Id == p.Id && x.Authorization == p.Authorization))) return;
-            var next = await _api.Repeat(p.Provider, token, second.Entry, second.Known, second.Watched, CancellationToken.None);
+            var next = await Api.Repeat(p.Provider, token, second.Entry, second.Known, second.Watched, CancellationToken.None);
             _store.UpdateExisting(owner, a =>
             {
                 // The user may have answered meanwhile, and that counts more.
@@ -130,7 +130,7 @@ internal sealed partial class ProviderHub
             if (fix.Entry > 0)
             {
                 ListEntry? entry;
-                try { entry = await _api.Entry(p.Provider, await Token(owner, p, ct), fix.Entry, ct); }
+                try { entry = await Api.Entry(p.Provider, await Token(owner, p, ct), fix.Entry, ct); }
                 catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { entry = null; }
                 if (entry == null || (entry.Count > 0 && fix.Start > entry.Count)) throw new InvalidOperationException(NoEntry);
                 fix = fix with { Title = entry.Title };
