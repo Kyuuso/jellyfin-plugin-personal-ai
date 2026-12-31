@@ -15,9 +15,15 @@ internal sealed class SyncStore
     private object Gate(Guid owner) => _gates.GetOrAdd(owner, static _ => new object());
     private readonly ConcurrentDictionary<Guid, SyncAccount> _accounts = new();
     private readonly ConcurrentDictionary<Guid, byte> _unavailable = new();
+    // The accounts with something that is not on the disk yet. With 1, only what a player says while it plays, which can
+    // wait. See Flush.
     private readonly ConcurrentDictionary<Guid, byte> _dirty = new();
     private readonly ConcurrentDictionary<Guid, long> _saved = new();
     private readonly ConcurrentDictionary<Guid, byte> _cleanup = new();
+    // How many times each account has changed, saved or not. The date of a poll alone does not count. See PollGate.
+    private readonly ConcurrentDictionary<Guid, long> _changes = new();
+    internal long Changes(Guid owner) => _changes.GetValueOrDefault(owner);
+    private void Changed(Guid owner) => _changes.AddOrUpdate(owner, 1, static (_, n) => n + 1);
     internal bool Unavailable(Guid owner) => _unavailable.ContainsKey(owner);
     // A link may belong to an account file we could not read. Its absence does not prove a revocation.
     internal bool Damaged => !_unavailable.IsEmpty;
@@ -269,9 +275,12 @@ internal sealed class SyncStore
             account.LastSync = before?.LastSync;
             var bytes = JsonSerializer.SerializeToUtf8Bytes(account);
             account.LastSync = last;
-            if (original == null || !original.AsSpan().SequenceEqual(bytes) || _dirty.ContainsKey(owner))
+            var changed = original == null || !original.AsSpan().SequenceEqual(bytes);
+            // What only playback has left unsaved goes on waiting for its flush, unless this changes something else.
+            if (changed || (_dirty.TryGetValue(owner, out var later) && later == 0))
                 Persist(owner, last == before?.LastSync ? bytes : JsonSerializer.SerializeToUtf8Bytes(account));
             _accounts[owner] = account;
+            if (changed) Changed(owner);
             return result;
         }
     }
@@ -293,6 +302,7 @@ internal sealed class SyncStore
             if (!change(account)) return false;
             _accounts[owner] = account;
             _dirty[owner] = 0;
+            Changed(owner);
             try { Persist(owner, JsonSerializer.SerializeToUtf8Bytes(account)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             return true;
@@ -310,8 +320,17 @@ internal sealed class SyncStore
                 Covered = new(a.Covered), Files = new(a.Files), Replays = new(a.Replays) };
             if (!track(next)) return;
             _accounts[owner] = next;
-            _dirty[owner] = 0;
+            // Something that does not wait may be unsaved too, and goes on that way.
+            _dirty.TryAdd(owner, 1);
+            Changed(owner);
         }
+    }
+
+    // A poll that found nothing to do. Only its date changes, which is not saved. See Update.
+    internal void Checked(Guid owner, DateTimeOffset at)
+    {
+        lock (Gate(owner))
+            if (_accounts.TryGetValue(owner, out var a)) _accounts[owner] = a with { LastSync = at };
     }
 
     // Marking a whole series changes hundreds of titles in a row. Save the first at once and the rest with the next flush.
@@ -320,19 +339,25 @@ internal sealed class SyncStore
         lock (Gate(owner))
         {
             Progress(owner, change);
-            if (_dirty.ContainsKey(owner) && Stopwatch.GetElapsedTime(_saved.GetValueOrDefault(owner)) >= TimeSpan.FromSeconds(1))
+            if (!_dirty.ContainsKey(owner)) return;
+            // Unlike what a player says on the way, the start, the end or a mark do not wait for a later flush.
+            _dirty[owner] = 0;
+            if (Stopwatch.GetElapsedTime(_saved.GetValueOrDefault(owner)) >= TimeSpan.FromSeconds(1))
                 Persist(owner, JsonSerializer.SerializeToUtf8Bytes(_accounts[owner]));
         }
     }
 
-    internal void Flush(Action<Exception>? warn = null)
+    // A player says where it is every few seconds, and the whole account is written each time. With "wait", what only that
+    // has changed stays unsaved until the account has gone that long without being saved. Anything else is saved now.
+    internal void Flush(Action<Exception>? warn = null, TimeSpan wait = default)
     {
         foreach (var owner in _dirty.Keys)
         {
             try
             {
                 lock (Gate(owner))
-                    if (_dirty.ContainsKey(owner) && _accounts.TryGetValue(owner, out var a))
+                    if (_dirty.TryGetValue(owner, out var later) && (later == 0 || Stopwatch.GetElapsedTime(_saved.GetValueOrDefault(owner)) >= wait)
+                        && _accounts.TryGetValue(owner, out var a))
                         Persist(owner, JsonSerializer.SerializeToUtf8Bytes(a));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

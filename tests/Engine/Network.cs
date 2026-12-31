@@ -289,6 +289,14 @@ internal sealed class Site
         if (account.Covered.Keys.Any(id => !account.Applied.ContainsKey(id) && !account.Local.ContainsKey(id))) throw new Exception("nothing is covered without a known event");
     }
 
+    // What the timer does every half minute. It asks the other servers first, and says whether it had to go on.
+    internal async Task<bool> Tick()
+    {
+        if (Folders != null) Engine.Catalog.FollowLibraries();
+        Engine.Catalog.Remember();
+        return await Engine.Poll(User, default);
+    }
+
     // Minutes of a film of 100, or -1 to finish it.
     internal void Play(int film, int minutes)
     {

@@ -44,7 +44,10 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     private readonly FrameCache _frames = new();
     private readonly PreviewParts _parts = new();
     private readonly LinkPace _pace = new();
+    private readonly PollGate _gate = new();
     private const int MaxTold = 2 * SyncFrame.MaxNodes;
+    // With the five seconds of the timer, what a player says on the way is never unsaved for more than a minute.
+    private static readonly TimeSpan Unsaved = TimeSpan.FromSeconds(55);
 
     private void OnSave(object? sender, UserDataSaveEventArgs args)
     {
@@ -66,13 +69,18 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     private async Task Run(CancellationToken stoppingToken)
     {
+        // Nobody was looking at the library while it was off.
+        _gate.Clear();
         data.UserDataSaved += OnSave;
-        using var flusher = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        catalog.Watch(true);
+        using var flusher = new Timer(_ => Flush(Unsaved), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         using var polls = new AccountPolls(4, async owner =>
         {
             try
             {
-                if (catalog.Owner(owner) is { } user) await Refresh(user, stoppingToken).ConfigureAwait(false);
+                if (catalog.Owner(owner) is { } user) await Poll(user, stoppingToken).ConfigureAwait(false);
+                // What happens while the account cannot exchange is looked at in full when it can again.
+                else _gate.Forget(owner);
             }
             catch (Exception ex)
             {
@@ -96,14 +104,16 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         finally
         {
             await polls.Stop().ConfigureAwait(false);
+            catalog.Watch(false);
             data.UserDataSaved -= OnSave;
             Flush();
         }
     }
 
-    private void Flush()
+    // Without a wait, everything that is not saved.
+    private void Flush(TimeSpan wait = default)
     {
-        store.Flush(ex => logger.LogWarning("Personal Sync deferred a playback flush ({Kind})", ex.GetType().Name));
+        store.Flush(ex => logger.LogWarning("Personal Sync deferred a playback flush ({Kind})", ex.GetType().Name), wait);
     }
 
     public override void Dispose()
@@ -380,6 +390,40 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (c.Mode == "Merge" && rules.Send != 0) Adopt(user, rules, frame);
     }
 
+    // What the timer does with each account. The other servers are asked for their counters first, which reads neither the
+    // library nor the history, here or there. The complete poll only follows when something may have changed. Returns
+    // whether it did. See PollGate.
+    internal async Task<bool> Poll(User user, CancellationToken ct)
+    {
+        var last = _gate.Take(user.Id);
+        var now = _gate.Now(store.Changes(user.Id), catalog.Changes);
+        // An account that waits for a complete poll gets it as before, without a question first.
+        if (!PollGate.Quiet(store.Read(user.Id, a => a), last?.Since ?? now.Since, now.Since))
+        {
+            await Refresh(user, ct).ConfigureAwait(false);
+            return true;
+        }
+        // Before the complete poll, so that the next one notices what changes there meanwhile.
+        var started = new Dictionary<Guid, SyncClaim>();
+        string? remote = null;
+        try { remote = PollGate.Mark(await Gather(user, [], true, ct, claims: started).ConfigureAwait(false)); }
+        // The complete poll goes on as if nothing had been asked, and says what is wrong.
+        catch (Exception) when (!ct.IsCancellationRequested) { }
+        // A server that has started again may have other events under the same counters, until it has been told what the
+        // rest knew. Asking can change the account too, when another server says that a link is gone or that something was lost.
+        if (remote != null && started.Count == 0 && store.Changes(user.Id) == now.Account && PollGate.Idle(last, now, remote, store.Read(user.Id, a => a)))
+        {
+            store.Checked(user.Id, DateTimeOffset.UtcNow);
+            _gate.Keep(user.Id, last!);
+            return false;
+        }
+        await Refresh(user, ct).ConfigureAwait(false);
+        // Only when the account is as it was before asking, and every server has answered as it did then. Otherwise the
+        // next poll is complete too.
+        if (remote != null && _gate.Heard(user.Id, remote) && store.Changes(user.Id) == now.Account) _gate.Keep(user.Id, now with { Remote = remote });
+        return true;
+    }
+
     internal async Task<SyncPreview> Refresh(User user, CancellationToken ct, bool manual = false)
     {
         var pending = store.Read(user.Id, a => a.Drafts.Where(d => d.Prepared != null).ToArray());
@@ -400,6 +444,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (snapshot.Links.Count == 0 && snapshot.Jellyfin.Count == 0 && snapshot.Providers.Count == 0) throw new InvalidOperationException("NoLinks");
         _parts.Expire();
         var frame = await Gather(user, [], false, ct);
+        _gate.Hear(user.Id, frame);
         ct.ThrowIfCancellationRequested();
         frame = compat.Yield(user.Id, frame);
         var result = store.Reconcile(user.Id, snapshot, current => catalog.Apply(user, current, frame, ct));

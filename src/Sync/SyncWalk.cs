@@ -145,6 +145,60 @@ internal sealed class FrameCache(TimeProvider? clock = null)
     }
 }
 
+// Most polls find nothing new, here or on the other servers. This keeps how the last complete poll of each account left
+// things, so that the next ones only ask the other servers for their counters, without reading the library or the history
+// again. Nothing is kept after a start, nor of a poll that failed or during which the account changed, and any doubt means
+// a complete poll. What none of these signs tells, such as a rule that changed on another server, waits for "Longest" at most.
+internal sealed class PollGate(TimeProvider? clock = null)
+{
+    internal static readonly TimeSpan Longest = TimeSpan.FromMinutes(10);
+
+    // "Account" and "Library" count their changes, and "Remote" is what the other servers answered. "Since" and "At" are
+    // the moment in which the poll started.
+    internal sealed record State(long Account, long Library, string? Remote, DateTimeOffset Since, long At);
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, State> _rows = new();
+
+    internal State Now(long account, long library) => new(account, library, null, _clock.GetUtcNow(), _clock.GetTimestamp());
+
+    // It is taken away, so that a poll that does not end well leaves nothing.
+    internal State? Take(Guid owner) => _rows.TryRemove(owner, out var last) && _clock.GetElapsedTime(last.At) < Longest ? last : null;
+
+    internal void Keep(Guid owner, State state) => _rows[owner] = state;
+
+    internal void Forget(Guid owner) => _rows.TryRemove(owner, out _);
+    internal void Clear() => _rows.Clear();
+
+    // What the other servers have just answered to a complete poll. If one of them did not answer it as it had answered
+    // the question before it, for example because its history took too long, the poll has not seen everything.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> _heard = new();
+    internal void Hear(Guid owner, SyncFrame frame) => _heard[owner] = Mark(frame with { Points = [] });
+    internal bool Heard(Guid owner, string remote) => _heard.TryRemove(owner, out var mark) && mark == remote;
+
+    // What the other servers answer without their events: which accounts answer, the counter of each one and the sessions
+    // of a plain Jellyfin. The same whichever link answered first.
+    internal static string Mark(SyncFrame frame) =>
+        FrameCache.Digest(frame with { Revisions = frame.Revisions?.OrderBy(r => r.Key).ToDictionary() });
+
+    // Whether the poll that starts now can stop after asking the others: nothing has changed since the last complete one,
+    // here or there, and nothing in the account waits for one.
+    internal static bool Idle(State? last, State now, string remote, SyncAccount account) => last != null && last.Account == now.Account
+        && last.Library == now.Library && last.Remote == remote && Quiet(account, last.Since, now.Since);
+
+    // A link that is being activated, a server that has not been told yet what this one knew when it started, a question for
+    // the user, which may only be a title that was playing, a plain Jellyfin whose turn has come and a service that goes on
+    // sending by hand ask for a complete poll every time, as before. So does, once, a service that had to wait until a moment
+    // that has passed since the last one started. A poll that started after that moment has already looked at it.
+    internal static bool Quiet(SyncAccount a, DateTimeOffset since, DateTimeOffset now)
+    {
+        bool Passed(DateTimeOffset at) => at > since && at <= now;
+        return !a.Drafts.Any(d => d.Prepared != null) && a.Untold.Count == 0 && a.Conflicts.Count == 0
+            && !a.Jellyfin.Any(c => CompatHub.Due(c, false))
+            && !a.Providers.Any(p => (p.Minutes == 0 && p.Until != null) || Passed(p.Next) || Passed(p.RetryAfter) || Passed(p.RenewAfter));
+    }
+}
+
 internal sealed class ManualSyncLimit(TimeProvider? time = null, int capacity = 4, int refillSeconds = 3)
 {
     private readonly TimeProvider _clock = time ?? TimeProvider.System;

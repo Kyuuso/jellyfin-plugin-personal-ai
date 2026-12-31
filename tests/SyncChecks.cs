@@ -693,6 +693,7 @@ internal static class SyncChecks
         check(ProgressPoint.New(a, 1, movie, 0, true, t.AddYears(5), [], historical: true).Valid(),
             "a wrong stored date cannot invalidate the whole history");
         FrameChecks(check, movie, a);
+        GateChecks(check, movie, a);
         var localState = new LocalPlayback(true, 0, t);
         var conflict = new SyncConflict(Guid.NewGuid(), "Local", [later, rival], localState);
         check(conflict.Version != (conflict with { Local = localState with { Played = false, Position = 12 } }).Version &&
@@ -991,6 +992,43 @@ internal static class SyncChecks
                 "marking a whole series does not rewrite the account for each episode");
             store.Flush();
             check(new SyncStore(directory.FullName).Read(busy, acc => acc.Revision) == 502, "the next flush saves the rest");
+            // A player says where it is every few seconds. Only that waits for its turn to be saved.
+            var playing = Guid.NewGuid();
+            var hour = TimeSpan.FromHours(1);
+            long OnDisk() => new SyncStore(directory.FullName).Read(playing, acc => acc.Revision);
+            void Tick() => store.Progress(playing, acc => { acc.Revision++; return true; });
+            store.Update(playing, acc => acc.Revision = 1);
+            var changes = store.Changes(playing);
+            Tick();
+            store.Flush(null, hour);
+            store.Update(playing, _ => false);
+            check(OnDisk() == 1 && store.Read(playing, acc => acc.Revision) == 2,
+                "what a player says on the way waits for its flush, also when a poll that changes nothing saves the account");
+            check(store.Changes(playing) == changes + 1, "the account has changed once, saved or not");
+            Thread.Sleep(60);
+            store.Flush(null, TimeSpan.FromMilliseconds(50));
+            check(OnDisk() == 2 && store.Changes(playing) == changes + 1, "it is saved once the account has gone that long without being saved");
+            Tick();
+            store.Record(playing, acc => { acc.Revision++; return true; });
+            store.Flush(null, hour);
+            check(OnDisk() == 4, "the start, the end or a mark are saved by the next flush, with what was played before them");
+            Tick();
+            var full = Directory.CreateDirectory(Path.Combine(folder.FullName, playing.ToString("N") + ".json.tmp"));
+            store.Keep(playing, acc => { acc.Revision++; return true; });
+            full.Delete();
+            check(OnDisk() == 4, "the disk was full");
+            store.Flush(null, hour);
+            check(OnDisk() == 6, "what could not be saved does not wait either");
+            Tick();
+            store.Update(playing, acc => acc.PolicyRevision++);
+            check(OnDisk() == 7, "any other change saves the playback with it");
+            Tick();
+            store.Flush();
+            check(OnDisk() == 8 && store.Changes(playing) == changes + 8, "and the last flush saves everything");
+            var asked = DateTimeOffset.UtcNow.AddDays(1);
+            store.Checked(playing, asked);
+            check(store.Read(playing, acc => acc.LastSync) == asked && store.Changes(playing) == changes + 8
+                && new SyncStore(directory.FullName).Read(playing, acc => acc.LastSync) != asked, "a poll with nothing to do leaves its date, only in memory");
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -1775,6 +1813,77 @@ internal static class SyncChecks
         clock.Now += 601;
         cache.Restore(Guid.NewGuid(), path, null, Answer(frame, null));
         check(cache.Find(link, path) == null, "snapshots of an unused link expire");
+    }
+
+    // What decides whether the timer reads everything again or only asks the other servers.
+    private static void GateChecks(Action<bool, string> check, MediaKey movie, Guid node)
+    {
+        var clock = new TestClock();
+        var gate = new PollGate(clock);
+        var (owner, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var calm = new SyncAccount();
+        check(gate.Take(owner) == null && !PollGate.Idle(null, gate.Now(3, 7), "x", calm), "the first poll after a start is complete");
+        var done = gate.Now(3, 7) with { Remote = "x" };
+        gate.Keep(owner, done);
+        check(gate.Take(other) == null, "what is known of an account says nothing about another one");
+        var last = gate.Take(owner);
+        check(last == done && gate.Take(owner) == null, "a poll that does not end well leaves nothing, so the next one is complete");
+        check(PollGate.Idle(last, gate.Now(3, 7), "x", calm), "with nothing new here or there, asking the other servers is enough");
+        check(!PollGate.Idle(last, gate.Now(4, 7), "x", calm) && !PollGate.Idle(last, gate.Now(3, 8), "x", calm)
+            && !PollGate.Idle(last, gate.Now(3, 7), "y", calm), "a change in the account, in the library or on another server asks for a complete poll");
+        gate.Keep(owner, done);
+        clock.Now += 599;
+        check(gate.Take(owner) == done, "what the last complete poll left counts for a while");
+        gate.Keep(owner, done);
+        clock.Now += 1;
+        check(gate.Take(owner) == null, "ten minutes after a complete poll there is another one, whatever the signs say");
+        gate.Keep(owner, done);
+        gate.Forget(owner);
+        check(gate.Take(owner) == null, "an account that could not exchange starts again");
+
+        var now = DateTimeOffset.UtcNow;
+        var since = now.AddMinutes(-5);
+        bool Quiet(Action<SyncAccount> with)
+        {
+            var account = new SyncAccount();
+            with(account);
+            return PollGate.Quiet(account, since, now);
+        }
+        var link = new SyncLink(Guid.NewGuid(), "B", "", Guid.NewGuid(), now, []);
+        var point = ProgressPoint.New(node, 1, movie, 0, true, now, []);
+        SyncDraft Draft(SyncLink? prepared) => new(link.Id, "B", "", link.Other, "Merge", "", "", now.AddMinutes(5), Prepared: prepared);
+        check(Quiet(_ => { }) && Quiet(x => x.Links.Add(link)) && Quiet(x => x.Pending = [point]) && Quiet(x => x.Applied[Guid.NewGuid()] = point)
+            && Quiet(x => x.Drafts.Add(Draft(null))) && Quiet(x => x.Invites.Add(new("B", "code", "Merge", now.AddMinutes(5)))),
+            "links, titles that are not here and what waits for the user do not ask for a complete poll by themselves");
+        check(!Quiet(x => x.Drafts.Add(Draft(link))), "a link that is being activated does");
+        check(!Quiet(x => x.Untold[link.Id] = 1), "and a server that has not been told what this one knew when it started");
+        check(!Quiet(x => x.Conflicts.Add(new(Guid.NewGuid(), "Film", [point]))), "and a question, which may only be a title that was playing");
+        check(!Quiet(x => x.Jellyfin.Add(new() { Rules = new(15, 15) })) && Quiet(x => x.Jellyfin.Add(new() { Rules = new(15, 15), Next = now.AddMinutes(5) }))
+            && Quiet(x => x.Jellyfin.Add(new())) && Quiet(x => x.Jellyfin.Add(new() { Rules = new(15, 15), Elsewhere = true })),
+            "and a plain Jellyfin whose turn has come, unless it is paused or waits for another server");
+        check(!Quiet(x => x.Providers.Add(new() { Provider = 1, Minutes = 0, Until = now })) && Quiet(x => x.Providers.Add(new() { Provider = 1, Minutes = 0 }))
+            && Quiet(x => x.Providers.Add(new() { Provider = 1, Until = now })), "and a service that goes on sending what was asked by hand");
+        foreach (var at in new[] { since.AddSeconds(1), now })
+            check(!Quiet(x => x.Providers.Add(new() { Provider = 1, Next = at })) && !Quiet(x => x.Providers.Add(new() { Provider = 1, RetryAfter = at }))
+                && !Quiet(x => x.Providers.Add(new() { Provider = 1, RenewAfter = at })), "and a service that had to wait until a moment that has passed since the last one");
+        foreach (var at in new[] { default(DateTimeOffset), since, now.AddSeconds(1), DateTimeOffset.MaxValue })
+            check(Quiet(x => x.Providers.Add(new() { Provider = 1, Next = at, RetryAfter = at, RenewAfter = at })),
+                "but not one that the last poll already looked at, or whose moment has not come");
+
+        var (b, c) = (Guid.NewGuid(), Guid.NewGuid());
+        SyncFrame Answer(params (Guid Node, long Counter)[] counters) =>
+            new([.. counters.Select(n => n.Node).Order()], [], [], counters.ToDictionary(n => n.Node, n => n.Counter));
+        var answer = Answer((b, 4), (c, 9));
+        var mark = PollGate.Mark(answer);
+        check(mark == PollGate.Mark(Answer((c, 9), (b, 4))) && mark == PollGate.Mark(answer with { }), "the same answer, whichever link gave its part first");
+        foreach (var changed in new[] { Answer((b, 5), (c, 9)), Answer((b, 4)), answer with { Offline = ["C"] }, answer with { Partial = true },
+            answer with { Plain = new() { [b] = new string('0', 64) } }, answer with { Holders = new() { [b] = c } } })
+            check(mark != PollGate.Mark(changed), "a counter, a server that answers or not and a session of a plain Jellyfin change it");
+        gate.Hear(owner, answer with { Points = [point] });
+        check(!gate.Heard(other, mark) && gate.Heard(owner, mark) && !gate.Heard(owner, mark),
+            "a complete poll that is answered like the question before it has seen everything, and that counts once");
+        gate.Hear(owner, answer with { Offline = [SyncFrame.TooLarge("B")] });
+        check(!gate.Heard(owner, mark), "one in which a server did not give its history has not");
     }
 
     private static void StoreIsolation(SyncStore store, string folder, Guid healthy, Action<bool, string> check)

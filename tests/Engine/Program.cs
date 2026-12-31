@@ -14,7 +14,7 @@ void Shows(Network net, int film, string expected, string why) => Check(net.Row(
 // All of them, or only the ones named, to run several at the same time.
 (string Name, Func<Task> Run)[] parts =
 [
-    ("restored", Restored), ("unsaved", Unsaved), ("forged", Forged), ("broken", Broken), ("hidden", Hidden), ("long", Long), ("deleted", Deleted), ("watched", Watched),
+    ("restored", Restored), ("unsaved", Unsaved), ("forged", Forged), ("broken", Broken), ("hidden", Hidden), ("long", Long), ("deleted", Deleted), ("watched", Watched), ("idle", Idle),
     ("versions", () => { VersionChecks.Run(Check); return Task.CompletedTask; }), ("imports", () => { ImportChecks.Run(Check); return Task.CompletedTask; }),
     ("edges", () => EdgeChecks.Run(Check)), ("titles", () => TitleChecks.Run(Check)), ("years", () => YearChecks.Run(Check)), ("lists", () => ListChecks.Run(Check)), ("setup", Setup)
 ];
@@ -610,4 +610,161 @@ async Task Hidden()
         Check(a.Account.Offline.SequenceEqual(["B"]), "A says which server is off");
         Check(c.Account.Offline.SequenceEqual(rules is { Relay: true, Send: not 0 } ? ["B"] : []), "C only knows it if A relays what B shares");
     }
+}
+
+// The timer asks the other servers for their counters first, and only reads the library and the history again when
+// something may have changed.
+async Task Idle()
+{
+    using var net = new Network(3, "A", "B");
+    var (a, b) = (net.Sites["A"], net.Sites["B"]);
+    await net.Link(a, b);
+    // A complete poll that changes the account is followed by another one.
+    async Task Settle()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            await a.Tick();
+            await b.Tick();
+        }
+    }
+    Check(await a.Tick() && await b.Tick(), "the first poll of an account is complete");
+    await Settle();
+    var (asked, at) = (a.Asked.Count, a.Account.LastSync);
+    Check(!await a.Tick() && !await b.Tick() && a.Asked.Count == asked + 1, "with nothing new, a poll only asks the other server once");
+    Check(a.Account.LastSync > at, "and the profile still says when it was");
+
+    b.Play(1, 30);
+    Check(await a.Tick(), "what is played on the other server is noticed by the next poll");
+    Shows(net, 1, "A=30 B=30", "and it arrives with it");
+    Check(await a.Tick() && !await a.Tick(), "the poll after one that changed the account is complete too, and then they rest again");
+    a.Play(2, 10);
+    Check(await a.Tick() && await b.Tick(), "what is played here asks for a complete poll, here and there");
+    Shows(net, 2, "A=10 B=10", "played here");
+    await Settle();
+
+    // A film that B does not have yet.
+    b.Gone.Add(b.Films[2].Id);
+    a.Play(3, 20);
+    await Settle();
+    Shows(net, 3, "A=20 B=0", "a title that is not there waits");
+    Check(!await b.Tick() && b.Account.Pending.Length == 1, "and the polls rest meanwhile");
+    b.Gone.Remove(b.Films[2].Id);
+    b.Engine.Catalog.Changed(null, null);
+    Check(await b.Tick(), "a change in the library is looked at by the next poll");
+    Shows(net, 3, "A=20 B=20", "which brings what was waiting for the title");
+    await Settle();
+
+    b.Online = false;
+    Check(await a.Tick() && a.Account.Offline.SequenceEqual(["B"]), "a server that stops answering is noticed by the next poll");
+    await a.Tick();
+    Check(!await a.Tick(), "while it is off there is nothing new to read");
+    b.Online = true;
+    Check(await a.Tick() && a.Account.Offline.Length == 0, "and so is its return");
+    await Settle();
+
+    // Jellyfin stops after the other server has said that there is something new, while it gives its history.
+    b.Play(1, 50);
+    using var stop = new CancellationTokenSource();
+    b.Lies = (_, reply) =>
+    {
+        if (reply.Frame is { Points.Length: > 0 }) stop.Cancel();
+        return reply;
+    };
+    var cancelled = false;
+    try { await a.Engine.Poll(a.User, stop.Token); }
+    catch (OperationCanceledException) { cancelled = true; }
+    b.Lies = null;
+    Shows(net, 1, "A=30 B=50", "a poll that was cancelled");
+    Check(cancelled && await a.Tick(), "is not taken for done");
+    Shows(net, 1, "A=50 B=50", "and the next one brings what it left");
+    await Settle();
+    // Or the title cannot be written.
+    b.Play(1, 60);
+    a.Writing = () => throw new InvalidOperationException("Full");
+    var failed = false;
+    try { await a.Tick(); }
+    catch (InvalidOperationException) { failed = true; }
+    a.Writing = null;
+    Shows(net, 1, "A=50 B=60", "a poll that failed");
+    Check(failed && await a.Tick(), "is not taken for done either");
+    Shows(net, 1, "A=60 B=60", "and the next one tries again");
+    await Settle();
+
+    // The question itself fails, because the rules of the account change while B answers it.
+    b.Play(1, 65);
+    var once = true;
+    b.Lies = (_, reply) =>
+    {
+        if (once) a.Store.Update(a.User.Id, account => ++account.PolicyRevision);
+        once = false;
+        return reply;
+    };
+    Check(await a.Tick(), "a question that fails is followed by the complete poll, as before");
+    b.Lies = null;
+    Shows(net, 1, "A=65 B=65", "which brings what there was");
+    await Settle();
+
+    // B says that it has something new, and then its history does not arrive.
+    b.Lies = (_, reply) => reply.Frame is { Points.Length: > 0 } ? new(Error: "TooLarge") : reply;
+    b.Play(2, 40);
+    Check(await a.Tick() && await a.Tick() && await a.Tick(), "a poll that a server did not answer in full is repeated");
+    Shows(net, 2, "A=10 B=40", "without its history");
+    b.Lies = null;
+    Check(await a.Tick(), "until it answers");
+    Shows(net, 2, "A=40 B=40", "and what it had arrives");
+    await Settle();
+    Check(!await a.Tick(), "and the polls rest again");
+
+    // What a player says on the way waits longer to be saved, so more of it can be lost when the server stops badly.
+    a.Backup();
+    a.Play(1, 70);
+    Check(await b.Tick(), "B reads it before it is saved");
+    a.Restore();
+    Check(await a.Tick(), "the first poll after a start is complete");
+    await Settle();
+    Shows(net, 1, "A=70 B=70", "and what was not saved comes back");
+    Check(a.Account.Untold.Count == 0 && !await a.Tick() && !await b.Tick(), "once the other server has been told, the polls rest again");
+
+    // A starts again with everything saved. Until it asks, B cannot know whether its counters still stand for the same events.
+    a.Again(false);
+    Check(await b.Tick(), "a server that has started again is asked in full");
+    await Settle();
+    Check(a.Account.Untold.Count == 0 && !await a.Tick() && !await b.Tick(), "until it has been told what the other one knew");
+
+    // It starts while the other server is off, which has to be told when it returns.
+    b.Online = false;
+    a.Again(false);
+    await Settle();
+    Check(a.Account.Untold.Count == 1 && await a.Tick(), "a server that has not been told what this one knew is asked in full every time");
+    b.Online = true;
+    await Settle();
+    Check(a.Account.Untold.Count == 0 && !await a.Tick(), "until it answers");
+
+    a.Connect(linked: false);
+    Check(await a.Tick(), "a service that has just been connected is looked at by the next poll");
+    await Settle();
+    var sent = a.Trakt.Count;
+    Check(!await a.Tick() && a.Trakt.Count == sent, "and nothing is asked of it while there is nothing to send");
+    a.Play(2, -1);
+    Check(await a.Tick() && a.Trakt.Count > sent, "what is played then goes to it with the next poll");
+    var link = a.Account.Links.Single().Id;
+    await a.Engine.Disconnect(a.User.Id, link, default);
+    Check(b.Account.Links.Count == 0 && await a.Tick(), "a link that is withdrawn is noticed by the next poll");
+
+    // C is behind B. What it plays reaches A through the counters that B passes on.
+    using var far = new Network(2, "A", "B", "C");
+    var (x, y, z) = (far.Sites["A"], far.Sites["B"], far.Sites["C"]);
+    await far.Link(x, y);
+    await far.Link(y, z);
+    for (var i = 0; i < 3; i++)
+        foreach (var site in far.Sites.Values) await site.Tick();
+    Check(!await x.Tick() && !await y.Tick() && !await z.Tick(), "three servers in a row rest too");
+    z.Play(1, 20);
+    Check(await x.Tick(), "what is played two servers away is noticed by the next poll");
+    Shows(far, 1, "A=20 B=0 C=20", "and comes through the one in between");
+    Check(await y.Tick() && await z.Tick(), "also by the others");
+    Shows(far, 1, "A=20 B=20 C=20", "played far away");
+    z.Online = false;
+    Check(await x.Tick() && x.Account.Offline.Length > 0, "and a server that stops answering behind another one");
 }

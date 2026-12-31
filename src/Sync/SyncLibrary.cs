@@ -26,6 +26,18 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
             ? null : user;
     }
 
+    // How many times something in the library has changed. A poll that has seen none since the last one does not have to
+    // read it again. See PollGate.
+    private long _changes;
+    internal long Changes => Interlocked.Read(ref _changes);
+    internal void Changed(object? sender, ItemChangeEventArgs? args) => Interlocked.Increment(ref _changes);
+
+    internal void Watch(bool on)
+    {
+        if (on) { library.ItemAdded += Changed; library.ItemUpdated += Changed; library.ItemRemoved += Changed; }
+        else { library.ItemAdded -= Changed; library.ItemUpdated -= Changed; library.ItemRemoved -= Changed; }
+    }
+
     private static MediaKey? Describe(BaseItem item) => item.RunTimeTicks is > 0 ? Identify(item) : null;
 
     // Also for a title whose duration is unknown, such as a .strm file. It cannot be synchronized, but it can be excluded.
