@@ -125,6 +125,16 @@ async function run() {
     allows = 'Ready';
     await show();
     assert.match(view.querySelector('.ps-server').textContent, /Activado en los dos servidores/);
+    const had = info.Key, traktPill = () => [...view.querySelectorAll('summary')].find(x => /^Trakt/.test(x.textContent)).querySelector('.ps-pill').textContent;
+    info.Key = false;
+    await show();
+    assert.equal(traktPill(), 'Solo para vincular cuentas');
+    info.Peers[0].Match = false;
+    await show();
+    assert.equal(traktPill(), 'Falta la clave');
+    info.Peers[0].Match = true;
+    info.Key = had;
+    await show();
     await flip(false);
     assert.deepEqual(last('Match'), { Name: 'Amigo', On: false });
     info.Peers[0].Match = false;

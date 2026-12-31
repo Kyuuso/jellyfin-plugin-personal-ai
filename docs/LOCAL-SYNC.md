@@ -59,7 +59,7 @@ Desde la 2.6, si alguien usa la misma cuenta de Trakt en los dos servidores, sus
 
 Es la conexión de este plugin. El plugin de Trakt para Jellyfin es otro: no hace falta, y este no lo lee ni lo cambia.
 
-- **Identificarse** solo comprueba qué cuenta es. El acceso se revoca y no se guarda, y no se envía nada a Trakt. Para enviar lo que ves, conecta Trakt en un solo servidor y marca allí **Enviar también lo que vea en mis Jellyfin vinculados**.
+- **Identificarse** solo comprueba qué cuenta es. El acceso no se guarda y caduca solo, y no se envía nada a Trakt. No se revoca, para no desconectar por error el Trakt que tengas conectado en otro servidor. Para enviar lo que ves, conecta Trakt en un solo servidor y marca allí **Enviar también lo que vea en mis Jellyfin vinculados**.
 - Se combina todo el historial. Si un título está distinto en los dos, lo visto gana a lo que está a medias, y entre dos posiciones gana la reproducción más reciente. Solo se decide así la primera vez. Las diferencias posteriores se preguntan, y también lo que uno de los dos lados ya estuviera preguntando.
 - **Desvincular** no deshace lo que ya se ha combinado. Después no se vuelve a vincular sola hasta que pulses **Volver a vincular sola** en el servidor donde te desvinculaste.
 - Si dos usuarios de un servidor tienen el mismo Trakt, no se vincula ninguno. Pueden hacerlo con un código.

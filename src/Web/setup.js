@@ -420,8 +420,10 @@ export default function (view) {
             const title = make(box, 'summary');
             make(title, 'b', name);
             const works = t(now, 'Ready') && t(info, 'Key');
-            const pill = make(title, 'span', works ? 'Configurado' : t(now, 'Ready') ? 'Falta la clave' : 'Sin configurar', 'ps-pill');
-            if (t(now, 'Ready')) pill.dataset.kind = works ? 'good' : 'wait';
+            // Saying who one is on Trakt needs no key.
+            const only = name === 'Trakt' && !works && t(now, 'Ready') && (t(info, 'Peers') || []).some(p => t(p, 'Match'));
+            const pill = make(title, 'span', works ? 'Configurado' : only ? 'Solo para vincular cuentas' : t(now, 'Ready') ? 'Falta la clave' : 'Sin configurar', 'ps-pill');
+            if (t(now, 'Ready')) pill.dataset.kind = works || only ? 'good' : 'wait';
             if (!t(info, 'Key')) {
                 key(box);
                 if (name === 'Trakt') make(box, 'p', 'Para vincular cuentas por Trakt no hace falta esa clave, solo el Client ID. Pueden usar el mismo los dos servidores.', 'ps-soft');

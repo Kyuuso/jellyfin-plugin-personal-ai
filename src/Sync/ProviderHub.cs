@@ -110,17 +110,14 @@ internal sealed partial class ProviderHub : IDisposable
             if (!_pending.TryGetValue(owner, out var now) || item.Ticket != now.Ticket ||
                 !_pending.TryRemove(new(owner, now))) throw new InvalidOperationException();
             if (!identify) await Connect(owner, 1, token, CancellationToken.None);
-            else
-            {
-                await Identify(owner, token);
-                try { await Api.Revoke(token, CancellationToken.None); } catch (Exception) { }
-            }
+            // The token is forgotten and expires. Giving it back could disconnect the same Trakt application on another server.
+            else await Identify(owner, token);
             return true;
         }
         catch
         {
             // Nobody else knows this token.
-            try { await Api.Revoke(token, CancellationToken.None); } catch (Exception) { }
+            if (!identify) try { await Api.Revoke(token, CancellationToken.None); } catch (Exception) { }
             throw;
         }
     }

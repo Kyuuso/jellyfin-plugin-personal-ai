@@ -238,7 +238,7 @@ static class MatchChecks
             Shows(net, 2, "A=15 B=15 C=15", "and the new link is settled for all");
         }
 
-        // Saying who one is, through the real controller. The token is given back and nothing of it is stored.
+        // Saying who one is, through the real controller. Nothing of the token is stored.
         using (var net = Two(1, null, "abc-123"))
         {
             var (a, b) = (net.Sites["A"], net.Sites["B"]);
@@ -247,7 +247,7 @@ static class MatchChecks
             check((await a.Service("Identified", new(1))).Body.GetProperty("Connected").GetBoolean() == false, "too soon");
             a.Skip();
             check((await a.Service("Identified", new(1))).Body.GetProperty("Connected").GetBoolean(), "recognized");
-            check(a.Account is { Identity: { Id: "abc-123", Name: "Someone" }, Providers.Count: 0 } && a.Trakt.Any(t => t.Contains("revoke")), "without connecting the service");
+            check(a.Account is { Identity: { Id: "abc-123", Name: "Someone" }, Providers.Count: 0 } && !a.Trakt.Any(t => t.Contains("revoke")), "without connecting the service, or disconnecting it on another server");
             check(!a.Disk().Contains("person-token"), "the token is not on the disk");
             await a.Engine.Match(default);
             check(Linked(a, b), "and it is enough to be linked");
