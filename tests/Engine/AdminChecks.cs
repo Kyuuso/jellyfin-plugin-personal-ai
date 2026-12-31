@@ -244,6 +244,45 @@ static class AdminChecks
             check(Directory.GetFiles(Kept(net, "A")).Length == 0 && a.Store.Stored().Length == 0, "a deleted user leaves nothing");
         }
 
+        // Going back is not something that was watched, so Trakt hears nothing of it.
+        using (var net = new Network(4, "A", "B"))
+        {
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            a.Connect(true);
+            a.Play(1, 20);
+            await a.Poll();
+            a.Quiet(2, true, 0, DateTime.UtcNow.AddDays(-3));
+            b.Quiet(1, true, 0, DateTime.UtcNow.AddMinutes(1));
+            b.Quiet(3, true, 0, DateTime.UtcNow.AddDays(-2));
+            await Join(a, b);
+            await net.Poll();
+            check(a.Show(1) == "A=seen" && a.Show(3) == "A=seen", "together: " + net.Row(1) + " " + net.Row(3));
+            var sent = a.Trakt.Count;
+            check(sent > 0, "its Trakt is connected");
+            await Undo(a, "B");
+            for (var i = 0; i < 3; i++) await a.Poll();
+            check(a.Show(1) == "A=20" && a.Show(2) == "A=seen" && a.Show(3) == "A=0", "back: " + a.Show(1) + " " + a.Show(2) + " " + a.Show(3));
+            check(a.Trakt.Count == sent, "Trakt is told nothing: " + string.Join(" ", a.Trakt.Skip(sent)));
+            a.Play(4, -1);
+            for (var i = 0; i < 3; i++) await a.Poll();
+            check(a.Trakt.Count > sent && a.Trakt.Skip(sent).All(t => t.Contains("104")), "and only what is watched next reaches it: " + string.Join(" ", a.Trakt.Skip(sent)));
+        }
+
+        // What was kept is damaged or gone. The person can leave all the same.
+        foreach (var gone in new[] { false, true })
+        {
+            using var net = new Network(1, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            b.Quiet(1, true, 0, DateTime.UtcNow.AddDays(-1));
+            await Join(a, b);
+            await net.Poll();
+            if (gone) Directory.Delete(Kept(net, "A"), true);
+            else File.WriteAllText(Directory.GetFiles(Kept(net, "A")).Single(), "{");
+            await a.Engine.Disconnect(a.User.Id, a.Account.Links[0].Id, default);
+            check(a.Account.Links.Count == 0 && b.Account.Links.Count == 0 && a.Show(1) == "A=seen", "left: " + gone);
+            check(a.Engine.People("B").Single() is { Undo: null }, "and there is nothing to go back to");
+        }
+
         // The last answer is lost, and the polls finish it.
         using (var net = new Network(1, "A", "B"))
         {

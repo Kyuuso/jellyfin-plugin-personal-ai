@@ -173,14 +173,14 @@ internal sealed partial class SyncEngine
         if (store.Read(owner, a => a.Links.Any(l => l.Id != link) || a.Jellyfin.Count > 0)) throw new SetupException("Others");
         if (catalog.Watching(user)) throw new SetupException("Watching");
         await Disconnect(owner, link, ct).ConfigureAwait(false);
-        if (!store.Kept.Closed(owner, link)) throw new SetupException("Retry");
+        if (!store.Kept.Closed(owner, link)) throw new SetupException(store.Kept.Has(owner, link) ? "Retry" : "Lost");
         try
         {
             var result = catalog.Restore(user, store.Kept.Read(owner, link));
             store.Kept.Remove(owner, link);
             return result;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or FileNotFoundException) { throw new SetupException("Lost"); }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException) { throw new SetupException("Lost"); }
     }
 
     internal async Task Drop(Guid owner, Guid id, CancellationToken ct)

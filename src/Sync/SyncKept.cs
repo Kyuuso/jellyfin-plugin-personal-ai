@@ -51,7 +51,16 @@ internal sealed class KeptStore
     // The link is over, and its account may be about to forget everything.
     internal void Close(Guid owner, Guid link, Dictionary<Guid, KeptWrite>? written)
     {
-        if (Has(owner, link) && !Closed(owner, link)) Save(owner, Read(owner, link) with { Written = written ?? [] });
+        if (!Has(owner, link) || Closed(owner, link)) return;
+        KeptHistory kept;
+        try { kept = Read(owner, link); }
+        // It is damaged or gone. The person can leave all the same.
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            _known.TryRemove((owner, link), out _);
+            return;
+        }
+        Save(owner, kept with { Written = written ?? [] });
     }
 
     internal void Remove(Guid owner, Guid link)
