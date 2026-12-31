@@ -16,8 +16,26 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     internal CompatHub Compat => compat;
     internal ManualSyncLimit Manual { get; } = new();
     internal void WarnPeerFailure(string kind) => logger.LogWarning("Personal Sync peer operation failed ({Kind})", kind);
-    internal IReadOnlyDictionary<string, PeerChannel> Channels { get; } = (store.Config.Peers ?? [])
-        .ToDictionary(p => p.Name, p => new PeerChannel(store.Config.Name, p));
+    private sealed record Lines(SyncConfig Config, IReadOnlyDictionary<string, PeerChannel> Channels);
+    private volatile Lines? _lines;
+    private readonly object _wiring = new();
+    internal IReadOnlyDictionary<string, PeerChannel> Channels
+    {
+        get
+        {
+            var config = store.Config;
+            if (_lines is { } lines && ReferenceEquals(lines.Config, config)) return lines.Channels;
+            lock (_wiring)
+            {
+                if (_lines is { } now && ReferenceEquals(now.Config, config)) return now.Channels;
+                // A server that did not change keeps its session, with the messages it has already accepted.
+                var channels = (config.Peers ?? []).ToDictionary(p => p.Name, p =>
+                    _lines?.Channels.GetValueOrDefault(p.Name) is { } open && open.Serves(p.Local(config), p) ? open : new PeerChannel(p.Local(config), p));
+                _lines = new(config, channels);
+                return channels;
+            }
+        }
+    }
     private readonly HttpClient _client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = PeerChannel.MaxEnvelope
@@ -30,6 +48,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
 
     private void OnSave(object? sender, UserDataSaveEventArgs args)
     {
+        if (!store.Config.Enabled) return;
         try { catalog.Observe(args); }
         catch (Exception ex) { logger.LogWarning("Personal Sync could not record playback ({Kind})", ex.GetType().Name); }
     }
@@ -37,7 +56,16 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (store.Config.Broken) logger.LogError("Personal Sync is off because sync.json cannot be read or is not valid");
-        if (!store.Config.Enabled) return;
+        while (true)
+        {
+            // An administrator can turn it on and off from the dashboard.
+            await store.Enabled(stoppingToken).ConfigureAwait(false);
+            await Run(stoppingToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task Run(CancellationToken stoppingToken)
+    {
         data.UserDataSaved += OnSave;
         using var flusher = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         using var polls = new AccountPolls(4, async owner =>
@@ -55,7 +83,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false) && store.Config.Enabled)
             {
                 store.Expire(stoppingToken, ex =>
                     logger.LogWarning("Personal Sync deferred account cleanup ({Kind})", ex.GetType().Name));
@@ -94,7 +122,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, peer.Url.TrimEnd('/') + "/AI/Sync/Peer/" + action);
-                request.Headers.Add("X-Sync-Peer", store.Config.Name);
+                request.Headers.Add("X-Sync-Peer", peer.Local(store.Config));
                 request.Headers.Add("X-Sync-Session", session.ToString("N"));
                 if (session != Guid.Empty && PeerChannel.Large(action))
                     request.Headers.Add("X-Sync-Proof", channel.Proof(action, session));

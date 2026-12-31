@@ -20,13 +20,20 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.PersonalAI;
 
 public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
-    : BasePlugin<BasePluginConfiguration>(paths, serializer)
+    : BasePlugin<BasePluginConfiguration>(paths, serializer), IHasWebPages
 {
     internal static readonly Guid PluginId = Guid.Parse("a4198b25-662f-4296-871b-e40e1fb166a1");
     public override Guid Id => PluginId;
     // Jellyfin writes it over the catalog name once loaded, and removes the previous version by that name. Keep both the same.
     public override string Name => "Personal AI";
     public override string Description => "Sincronización entre cuentas, claves por agente e importaciones con revisión personal.";
+
+    // The first one is in the menu of the dashboard. The profile links to it too.
+    public IEnumerable<PluginPageInfo> GetPages() =>
+    [
+        new() { Name = "PersonalSync", DisplayName = "Personal Sync & AI", EnableInMainMenu = true, MenuIcon = "sync", EmbeddedResourcePath = "Jellyfin.Plugin.PersonalAI.Web.setup.html" },
+        new() { Name = "personalsync.js", EmbeddedResourcePath = "Jellyfin.Plugin.PersonalAI.Web.setup.js" }
+    ];
 }
 
 public sealed class Services : IPluginServiceRegistrator

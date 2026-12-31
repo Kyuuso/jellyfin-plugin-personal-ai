@@ -553,7 +553,14 @@ async function run() {
     assert.match(panel.querySelector('.sync-missing').textContent, /Sin configurar en este servidor: AniList, MyAnimeList\. Cuando el administrador lo configure/);
     syncOff = {Enabled:false,Administrator:true};
     await click('Actualizar conexiones');
-    assert.ok(panel.querySelector('.ai-sync').hidden && !find('Crear invitación'));
+    assert.ok(!panel.querySelector('.ai-sync').hidden && !find('Crear invitación'));
+    assert.equal(panel.querySelector('.sync-panel a').getAttribute('href'), '#/configurationpage?name=PersonalSync', 'an administrator finds where to add a server');
+    assert.equal(panel.querySelector('.sync-missing a').textContent, 'Configurar los servicios');
+    syncOff = {Enabled:false,Administrator:false};
+    panel.open = false; await tick(); panel.open = true; await tick(); await tick();
+    assert.ok(panel.querySelector('.ai-sync').hidden && !panel.querySelector('.sync-missing a'), 'and the others are not sent to a page that they cannot open');
+    syncOff = {Enabled:false,Administrator:true};
+    panel.open = false; await tick(); panel.open = true; await tick(); await tick();
     assert.match(panel.querySelector('.sync-missing').textContent, /Trakt, AniList, MyAnimeList\. Como administrador/);
     syncOff = undefined;
     keyed = {Mal:true,Trakt:true,AniList:'123'};

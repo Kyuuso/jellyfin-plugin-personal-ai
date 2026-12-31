@@ -14,6 +14,19 @@ internal static class SafeFile
         File.Move(temp, path, overwrite: true);
     }
 
+    // The same for a file with secrets. It keeps the permissions that the administrator gave it.
+    internal static void WritePrivate(string path, byte[] bytes)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var mode = File.Exists(path) ? File.GetUnixFileMode(path) : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            Erase(path + ".tmp");
+            // Before the first byte. FileMode.Create leaves the permissions of a file that exists.
+            using (new FileStream(path + ".tmp", new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = mode })) { }
+        }
+        Write(path, bytes);
+    }
+
     // The accounts that have a file or a folder with their ID here, also a damaged one or half of an interrupted write.
     internal static Guid[] Owners(string folder) => !Directory.Exists(folder) ? [] : Directory.GetFileSystemEntries(folder)
         .Select(p => Guid.TryParseExact(Path.GetFileName(p).Split('.')[0], "N", out var owner) ? owner : Guid.Empty)

@@ -16,12 +16,47 @@ void Shows(Network net, int film, string expected, string why) => Check(net.Row(
 [
     ("restored", Restored), ("unsaved", Unsaved), ("forged", Forged), ("broken", Broken), ("hidden", Hidden), ("long", Long), ("deleted", Deleted), ("watched", Watched),
     ("versions", () => { VersionChecks.Run(Check); return Task.CompletedTask; }), ("imports", () => { ImportChecks.Run(Check); return Task.CompletedTask; }),
-    ("edges", () => EdgeChecks.Run(Check)), ("titles", () => TitleChecks.Run(Check)), ("years", () => YearChecks.Run(Check)), ("lists", () => ListChecks.Run(Check))
+    ("edges", () => EdgeChecks.Run(Check)), ("titles", () => TitleChecks.Run(Check)), ("years", () => YearChecks.Run(Check)), ("lists", () => ListChecks.Run(Check)), ("setup", Setup)
 ];
 if (args.Except(parts.Select(p => p.Name)).Any()) throw new ArgumentException("Unknown part");
 foreach (var part in parts)
     if (args.Length == 0 || args.Contains(part.Name)) await part.Run();
 Console.WriteLine($"{count} checks passed");
+
+// An administrator changes the servers from the dashboard, without restarting anything.
+async Task Setup()
+{
+    using var net = new Network(2, "A", "B", "C");
+    var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+    await net.Link(a, b);
+    var (here, there) = (new SyncSetup(a.Store), new SyncSetup(b.Store));
+    var open = a.Engine.Channels["C"];
+    Check(await a.Engine.Check("B", default) == "Ready" && await a.Engine.Check("None", default) == "Gone", "a server that answers");
+    b.Online = false;
+    Check(await a.Engine.Check("B", default) == "Offline", "one that does not");
+    b.Online = true;
+    var code = here.Renew("", "B", "https://a.test");
+    Check(ReferenceEquals(a.Engine.Channels["C"], open), "the other connections go on with their session");
+    Check(await a.Engine.Check("B", default) == "Waiting", "the other administrator has not used the code");
+    a.Play(1, 20);
+    await net.Poll();
+    Shows(net, 1, "A=20 B=0 C=0", "and nothing goes through meanwhile");
+    // B knows A by the address where it is, which the code repeats.
+    there.Accept("", code);
+    Check(await a.Engine.Check("B", default) == "Ready" && await b.Engine.Check("A", default) == "Ready", "with the code");
+    await net.Poll();
+    Shows(net, 1, "A=20 B=20 C=0", "the accounts were still linked");
+    here.Turn(false);
+    a.Play(1, 40);
+    b.Play(2, 10);
+    b.Engine.Channels["A"].Remote = Guid.Empty;
+    Check(a.Engine.Channels.Count == 0 && await a.Engine.Check("B", default) == "Gone", "off");
+    here.Turn(true);
+    Check(await b.Engine.Check("A", default) == "Ready", "on again");
+    here.Remove("", "B");
+    Check(await b.Engine.Check("A", default) == "Waiting", "a server that was removed cannot get in");
+    Check(await a.Engine.Check("C", default) == "Ready", "and the others can");
+}
 
 // A returns to a state in which it does not know what it had already shared.
 async Task Restored()

@@ -10,6 +10,13 @@ void Check(bool ok, string why)
     count++;
 }
 
+if (args is ["setup"])
+{
+    SetupChecks.Run(Check);
+    Console.WriteLine($"{count} checks passed");
+    return;
+}
+
 // Only what decides and sends the entries of anime, to try it quickly.
 if (args is ["anime"])
 {
@@ -218,6 +225,7 @@ try
         "episodes with no accessible series must not change genre preferences");
     Check(Recommendations.Group([orphan]).Single().Rating == 2, "visible orphan retains its own rating");
     SyncChecks.Run(Check);
+    SetupChecks.Run(Check);
     CompatChecks.Run(Check);
     CompatChecks.Shared(Check);
     SyncChecks.Retired(Check);

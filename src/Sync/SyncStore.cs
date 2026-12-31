@@ -24,17 +24,26 @@ internal sealed class SyncStore
 
     internal SyncStore(string folder)
     {
+        _root = folder;
         _folder = Path.Combine(folder, "sync");
-        Config = SyncConfig.Load(folder);
+        _config = SyncConfig.Load(folder);
         Libraries = new(Path.Combine(folder, "libraries.json"));
         Excluded = new(Path.Combine(folder, "excluded.json"));
-        if (!(Config.Enabled || Config.Broken) || !Directory.Exists(_folder)) return;
+        if (Config.Enabled) _on.SetResult();
+        if (Config.Enabled || Config.Broken) ReadAccounts(Config.Enabled);
+    }
+
+    private void ReadAccounts(bool usable)
+    {
+        _read = usable;
+        _unavailable.Clear();
+        if (!Directory.Exists(_folder)) return;
         var run = RandomNumberGenerator.GetInt32(1, int.MaxValue);
         foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
             // Without the configuration, the links of these accounts are unknown.
-            if (Config.Broken) { _unavailable[id] = 0; continue; }
+            if (!usable) { _unavailable[id] = 0; continue; }
             try
             {
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
@@ -63,7 +72,45 @@ internal sealed class SyncStore
         }
     }
 
-    internal SyncConfig Config { get; }
+    private readonly string _root;
+    private readonly object _applying = new();
+    private volatile SyncConfig _config;
+    // Whether the accounts were read with a configuration that could be used.
+    private bool _read;
+    private volatile TaskCompletionSource _on = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal SyncConfig Config => _config;
+    internal Task Enabled(CancellationToken ct) => _on.Task.WaitAsync(ct);
+
+    // Changes the file and starts using it, without restarting Jellyfin. The change receives what the file says now,
+    // which somebody may have edited by hand.
+    internal T Configure<T>(Func<SyncConfig, (SyncConfig Next, T Result)> change)
+    {
+        lock (_applying)
+        {
+            var before = SyncConfig.Read(_root) ?? throw new SetupException("Broken");
+            if (before.Enabled && !before.Valid()) throw new SetupException("Broken");
+            var (next, result) = change(before);
+            if (!next.Empty && !next.Valid()) throw new SetupException("Invalid");
+            if (next.Empty) next = next with { Enabled = false };
+            Directory.CreateDirectory(_root);
+            SafeFile.WritePrivate(SyncConfig.File(_root), JsonSerializer.SerializeToUtf8Bytes(next, Readable));
+            // Before anybody can use them, since an account that is not known here would replace its file.
+            if (next.Enabled && !_read) ReadAccounts(true);
+            _config = next.Enabled ? next : new();
+            if (next.Enabled) _on.TrySetResult();
+            else if (_on.Task.IsCompleted) _on = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return result;
+        }
+    }
+
+    private static readonly JsonSerializerOptions Readable = new()
+    {
+        WriteIndented = true, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
+
+    internal SyncConfig? Written() => SyncConfig.Read(_root);
+    // How many accounts of this server use each of the others.
+    internal int Using(string server) => _accounts.Values.Count(a => a.Links.Any(l => l.Peer == server) || a.Jellyfin.Any(c => c.Server == server));
     internal LibraryMap Libraries { get; }
     internal ExcludedTitles Excluded { get; }
     internal static string Secret() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));

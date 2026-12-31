@@ -1,0 +1,92 @@
+using MediaBrowser.Common.Api;
+using MediaBrowser.Controller;
+using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.PersonalAI.Sync;
+
+public sealed record SetupRequest(string? Name = null, string? Url = null, string? Own = null, string? Code = null,
+    string? Service = null, string? Id = null, string? Secret = null, bool? On = null);
+
+// The page of the dashboard. Secrets go in, and only a new pairing code comes out.
+[ApiController, Route("AI/Setup"), Authorize(Policy = Policies.RequiresElevation)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class SetupController(IServiceProvider services, IServerApplicationHost host, IConfiguration settings, ITaskManager tasks,
+    ILogger<SetupController> logger) : ControllerBase
+{
+    private SyncEngine Engine => services.GetRequiredService<SyncEngine>();
+    private bool Refused => AccessStore.Owner(User) == null || Request.Query.Count > 0 || Request.Headers.ContainsKey("X-AI-Key");
+
+    [HttpGet]
+    public IActionResult Status()
+    {
+        if (Refused) return StatusCode(403);
+        var store = Engine.Store;
+        var file = store.Written();
+        if (file == null || (file.Enabled && !file.Valid())) return Ok(new { Broken = true });
+        var now = file.Providers ?? new();
+        string? own = null;
+        try { own = SyncSetup.Address(settings["PublishedServerUrl"]); }
+        catch (SetupException) { }
+        return Ok(new
+        {
+            Broken = false, store.Config.Enabled, file.Empty, Own = own, Key = ProviderHub.Vault() != null,
+            Name = SyncPeer.ValidName(file.Name) ? file.Name : SyncSetup.Suggest(host.FriendlyName),
+            Peers = (file.Peers ?? []).Where(p => p != null).Select(p => new { p.Name, p.Url, Accounts = store.Using(p.Name) }).ToArray(),
+            Plain = (file.Jellyfin ?? []).Where(s => s != null).Select(s => new { s.Name, s.Url, Accounts = store.Using(s.Name) }).ToArray(),
+            Services = new
+            {
+                Trakt = new { Id = now.TraktId, Secret = !string.IsNullOrEmpty(now.TraktSecret), Ready = now.Enabled(1), Callback = "urn:ietf:wg:oauth:2.0:oob" },
+                AniList = new { Id = now.AniListId, Secret = false, Ready = now.Enabled(2), Callback = "https://anilist.co/api/v2/oauth/pin" },
+                MyAnimeList = new { Id = now.MalId, Secret = !string.IsNullOrEmpty(now.MalSecret), Ready = now.Enabled(4), Callback = now.MalRedirectUri ?? SyncSetup.MalCallback }
+            }
+        });
+    }
+
+    [HttpPost("{operation}"), RequestSizeLimit(8192)]
+    public async Task<IActionResult> Change(string operation, [FromBody] SetupRequest request, CancellationToken ct)
+    {
+        if (Refused) return StatusCode(403);
+        var setup = new SyncSetup(Engine.Store);
+        var server = host.FriendlyName;
+        try
+        {
+            switch (operation)
+            {
+                case "Look":
+                    var file = Engine.Store.Written();
+                    var found = await Engine.Look(SyncSetup.Address(request.Url), ct);
+                    if (found.Id == host.SystemId) throw new SetupException("Self");
+                    var taken = (file?.Peers ?? []).Select(p => p.Name).Concat((file?.Jellyfin ?? []).Select(s => s.Name))
+                        .Append(SyncPeer.ValidName(file?.Name ?? "") ? file!.Name : SyncSetup.Suggest(server));
+                    return Ok(new { found.Url, found.State, found.Version, found.Plugin, Name = SyncSetup.Suggest(found.Name, taken) });
+                case "Check": return Ok(new { State = await Engine.Check(request.Name ?? "", ct) });
+                case "Add": return Ok(new { Code = setup.Add(server, request.Name, request.Url, request.Own) });
+                case "Renew": return Ok(new { Code = setup.Renew(server, request.Name, request.Own) });
+                case "Accept": return Ok(new { Name = setup.Accept(server, request.Code) });
+                case "AddPlain": setup.AddPlain(server, request.Name, request.Url); break;
+                case "Move": setup.Move(server, request.Name, request.Url); break;
+                case "Remove": setup.Remove(server, request.Name); break;
+                case "Rename": setup.Rename(server, request.Name); break;
+                case "Service":
+                    setup.Service(server, request.Service, request.Id, request.Secret);
+                    // The table of anime is only downloaded when one of its services is configured.
+                    if (request is { Service: not "Trakt", Id.Length: > 0 }) tasks.CancelIfRunningAndQueue<ListsTask>();
+                    break;
+                case "Turn" when request.On is { } on: setup.Turn(on); break;
+                default: return BadRequest();
+            }
+            return NoContent();
+        }
+        catch (SetupException ex) { return Conflict(new { Error = ex.Message }); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) 
+        {
+            logger.LogError("Personal Sync could not save sync.json ({Kind})", ex.GetType().Name);
+            return Conflict(new { Error = "Disk" });
+        }
+    }
+}

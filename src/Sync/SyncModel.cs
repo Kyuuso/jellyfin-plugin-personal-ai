@@ -5,8 +5,11 @@ using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed record SyncPeer(string Name, string Url, string Secret)
+// "As" is the name that this server has there, when it is not the one of the configuration.
+internal sealed record SyncPeer(string Name, string Url, string Secret, string? As = null)
 {
+    internal string Local(SyncConfig config) => As ?? config.Name;
+
     internal byte[] Key()
     {
         if (Secret is not { Length: >= 43 and <= 256 } || Secret.Any(char.IsWhiteSpace)) return [];
@@ -18,8 +21,8 @@ internal sealed record SyncPeer(string Name, string Url, string Secret)
     internal static bool ValidName(string name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 64
         && name.All(c => c >= ' ' && c <= '~' && c != ',') && name.Trim() == name;
 
-    internal bool Valid() => ValidName(Name) && Key().Length >= 32 && Uri.TryCreate(Url, UriKind.Absolute, out var uri)
-        && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
+    internal bool Valid() => ValidName(Name) && Key().Length >= 32 && As != Name && (As == null || ValidName(As))
+        && Uri.TryCreate(Url, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
 }
 
 internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null, ProviderOptions? Providers = null,
@@ -28,22 +31,30 @@ internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPe
     // The file exists but cannot be used. Links may be configured in it, which is not the same as having none.
     internal bool Broken { get; private init; }
 
-    internal static SyncConfig Load(string folder)
+    internal static string File(string folder) => Path.Combine(folder, "sync.json");
+
+    // What the file says, also when it is turned off. Null when it cannot be read.
+    internal static SyncConfig? Read(string folder)
     {
-        var path = Path.Combine(folder, "sync.json");
-        if (!File.Exists(path)) return new();
-        SyncConfig? config;
-        try { config = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(path)); }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return new() { Broken = true }; }
-        if (config is { Enabled: false }) return new();
-        if (config is not { Peers.Length: <= 16 } || (config.Peers.Length == 0 && config.Providers == null && config.Jellyfin is not { Length: > 0 })
-            || !SyncPeer.ValidName(config.Name)
-            || config.Peers.Any(p => p == null || !p.Valid() || p.Name == config.Name)
-            || !CompatServer.Valid(config)
-            || config.Peers.DistinctBy(p => p.Name).Count() != config.Peers.Length
-            || config.Peers.DistinctBy(p => Convert.ToBase64String(p.Key())).Count() != config.Peers.Length) return new() { Broken = true };
-        return config;
+        if (!System.IO.File.Exists(File(folder))) return new();
+        try { return JsonSerializer.Deserialize<SyncConfig>(System.IO.File.ReadAllBytes(File(folder))); }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return null; }
     }
+
+    internal static SyncConfig Load(string folder) => Read(folder) switch
+    {
+        null => new() { Broken = true },
+        { Enabled: false } => new(),
+        var config => config.Valid() ? config : new() { Broken = true }
+    };
+
+    internal bool Empty => Peers is not { Length: > 0 } && Providers == null && Jellyfin is not { Length: > 0 };
+
+    internal bool Valid() => Peers is { Length: <= 16 } && !Empty && SyncPeer.ValidName(Name)
+        && Peers.All(p => p != null && p.Valid() && p.Name != Name)
+        && CompatServer.Valid(this)
+        && Peers.DistinctBy(p => p.Name).Count() == Peers.Length
+        && Peers.DistinctBy(p => Convert.ToBase64String(p.Key())).Count() == Peers.Length;
 }
 
 internal sealed record MediaKey(string Kind, Dictionary<string, string> Ids, Dictionary<string, string>? Series,
