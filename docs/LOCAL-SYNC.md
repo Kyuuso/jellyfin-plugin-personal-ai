@@ -7,7 +7,7 @@ Disponible desde la versión 2.0 y desactivada por defecto. Los servidores vincu
 En **Panel de control → Personal Sync & AI**, un administrador puede añadir servidores y servicios externos. Los cambios se aplican al momento, sin reiniciar Jellyfin.
 
 1. En A, pulsa **Añadir un servidor**, pega la dirección de B y pulsa **Buscar**. El plugin comprueba que responde un Jellyfin con un certificado válido y si tiene el plugin.
-2. Pulsa **Crear código** y envíalo en privado al administrador de B. Contiene la dirección de A y la clave de la pareja, y solo se muestra una vez.
+2. Pulsa **Crear código** y envíalo en privado al administrador de B. Sirve una sola vez y caduca en 24 horas. No lleva la clave de la pareja: [la crean los dos servidores](#la-clave-de-la-pareja) al conectarse.
 3. En B, el administrador pulsa **Tengo un código**, lo pega y pulsa **Conectar**. A pasa a **Conectado** en unos segundos.
 4. Cada persona [vincula su cuenta](#vinculación) desde su perfil, o se vincula sola [por Trakt](#vincular-solas-las-cuentas-por-trakt) si los dos administradores lo activan.
 
@@ -17,11 +17,17 @@ Desde la 2.7, un administrador puede aceptar un servidor que solo tiene `http://
 
 - Solo vale para servidores con el plugin. Lo que se envían va [cifrado con la clave de la pareja](#cifrado-por-tramo), así que nadie en medio puede leerlo, cambiarlo ni repetirlo. Sí puede ver los nombres de los servidores, los tamaños y cuándo se conectan, o cortar la conexión.
 - Un Jellyfin sin plugin sigue necesitando HTTPS, porque con Conexión rápida viajaría la sesión de la persona.
-- **El código lleva la clave.** El administrador del servidor sin HTTPS tiene que crearlo o pegarlo desde su red local, no desde Internet. Si no, alguien podría copiar la clave. La página avisa si se abre así.
-- Solo necesita la 2.7 el servidor que llama a una dirección `http://`. El otro puede seguir con la 2.5 o la 2.6 si es él quien recibe el código.
 - Entrar en ese Jellyfin desde Internet sigue enviando la contraseña sin cifrar, con o sin este plugin. Es mejor que active HTTPS. Después, usa **Cambiar dirección** y el permiso desaparece.
 
 En `sync.json` es `"AllowHttp": true` en la entrada del otro servidor. Una versión anterior a la 2.7 da por no válido un archivo con una dirección `http://`: antes de volver a ella, quita ese servidor.
+
+### La clave de la pareja
+
+Desde la 2.7, el código lleva la dirección y el nombre de A, un pase de un solo uso y la mitad pública de A. Al pegarlo, B crea su propia mitad y se la envía a A, junto con una prueba de que tiene el pase. Cada servidor calcula la misma clave (ECDH P-256 y HKDF-SHA256) y A demuestra que la tiene antes de que B guarde nada. La clave no aparece en el código ni viaja entre los servidores, así que quien vea el código o la conexión no puede calcularla.
+
+Quien use el código primero se conecta en lugar de B, así que envíalo en privado. Si a B le dice que ya se ha usado y no fue él, crea otro. Al hacerlo, el anterior y la conexión que tuviera dejan de servir.
+
+Los dos servidores necesitan la 2.7 para conectarse así. Los códigos de la 2.5 y la 2.6 (`PSYNC1-`) sí llevaban la clave y ya no se aceptan. Las conexiones hechas con ellos siguen funcionando. Para cambiarles la clave, usa **Crear otro código** cuando los dos tengan la 2.7.
 
 ### Otras acciones
 

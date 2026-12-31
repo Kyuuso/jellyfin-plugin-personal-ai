@@ -10,8 +10,11 @@ const errors = {
     NameTaken: 'Ya hay un servidor con ese nombre. Elige otro. Si es el mismo servidor con otra dirección, usa «Cambiar dirección».',
     AddressTaken: 'Ese servidor ya está en la lista.',
     Full: 'Has llegado al máximo de 16 servidores.',
-    Code: 'El código no está completo o no es de Personal Sync & AI. Cópialo entero, desde PSYNC1- hasta el final.',
-    CodeUsed: 'Ese código ya se ha usado aquí. El servidor está en la lista.',
+    Code: 'El código no está completo o no es de Personal Sync & AI. Cópialo entero, desde PSYNC2- hasta el final.',
+    CodeOld: 'Ese código es de una versión anterior. Los dos servidores necesitan la 2.7. Actualizadlos y pide otro código.',
+    Spent: 'Ese código ya se ha usado, ha caducado o hay otro más nuevo. Pide otro.',
+    NoAnswer: 'El servidor que creó el código no responde. Comprueba que está encendido y que se puede abrir desde aquí, e inténtalo de nuevo.',
+    Old: 'Ese servidor tiene una versión anterior a la 2.7 y no puede usar los códigos nuevos. Su administrador tiene que actualizar el plugin antes. La conexión actual sigue funcionando.',
     CodeOwn: 'Ese código lo has creado en este servidor. Tiene que pegarlo el administrador del otro.',
     Service: 'Comprueba el identificador. No puede llevar espacios, y el de AniList son solo números.',
     Gone: 'Ese servidor ya no está en la lista. Actualiza la página.',
@@ -31,7 +34,8 @@ const matches = {
 // What to say, how it looks and what to do about it.
 const states = {
     Ready: ['good', 'Conectado'],
-    Waiting: ['wait', 'Falta el otro servidor', 'Su administrador tiene que pegar allí el código, en Panel de control → Personal Sync & AI → Tengo un código. Si se ha perdido, crea otro.'],
+    Waiting: ['wait', 'Falta el otro servidor', 'Su administrador tiene que pegar allí el código, en Panel de control → Personal Sync & AI → Tengo un código. Sirve una vez y caduca en 24 horas. Si hace falta, crea otro.'],
+    Old: ['wait', 'Hay que actualizarlo', 'Ese servidor tiene una versión del plugin anterior a la 2.7. Cuando su administrador lo actualice, crea otro código.'],
     Offline: ['bad', 'No responde', 'Comprueba que está encendido y que se puede abrir desde Internet.'],
     Unknown: ['bad', 'Dirección no encontrada', 'Ese dominio no existe o no se puede consultar ahora. Revisa que esté bien escrito.'],
     Certificate: ['bad', 'Certificado no válido', 'El certificado HTTPS de ese servidor ha caducado o no es de confianza. Su administrador tiene que renovarlo.'],
@@ -56,9 +60,6 @@ const guides = {
 
 const insecure = url => /^\s*http:\/\//i.test(url || '');
 const accepting = 'Lo que se envían los dos plugins va cifrado con su propia clave, así que nadie puede leer ni cambiar el historial. Quien esté en medio sí puede ver los nombres de los servidores y cuándo se conectan.\nSi se puede, es mejor que su administrador active https.';
-
-// The code carries the key of the two servers. A page without HTTPS that is open from outside sends it in the clear.
-export const exposed = place => place.protocol === 'http:' && !/^(localhost|\[.*\]|127\..*|10\..*|192\.168\..*|172\.(1[6-9]|2\d|3[01])\..*|[^.]+|.*\.(local|lan|home|internal))$/i.test(place.hostname);
 
 export default function (view) {
     const body = view.querySelector('.ps-body');
@@ -173,10 +174,6 @@ export default function (view) {
         return confirm('¿Usar ' + which + ' sin https?\n' + accepting) || undefined;
     }
 
-    function warn(box) {
-        if (exposed(window.location)) note(box, 'bad', 'Has abierto esta página por http desde fuera de tu red. El código lleva la clave de los dos servidores y alguien podría verla. Abre Jellyfin desde tu red local, con su dirección 192.168…, y hazlo allí.');
-    }
-
     async function refresh(message) {
         const turn = ++showing;
         const fresh = await call();
@@ -288,7 +285,7 @@ export default function (view) {
         };
         if (t(info, 'Enabled')) button(row, 'Comprobar', () => check(), 'ps-small');
         if (plugin) {
-            button(row, 'Crear otro código', () => show((box, close) => renew(box, close, name, t(item, 'Url'))), 'ps-small');
+            button(row, 'Crear otro código', () => show((box, close) => renew(box, close, name)), 'ps-small');
             button(row, 'Cambiar dirección', () => show((box, close) => move(box, close, item)), 'ps-small');
         }
         button(row, 'Quitar', async () => {
@@ -352,17 +349,21 @@ export default function (view) {
                 button(result, 'Cancelar', close);
                 return;
             }
+            if (plugin && !t(found, 'Pairs')) {
+                note(result, 'wait', 'Encontrado, pero su plugin es anterior a la 2.7. Su administrador tiene que actualizarlo. Después, vuelve a buscarlo.');
+                button(result, 'Cancelar', close);
+                return;
+            }
             note(result, 'good', 'Encontrado: Jellyfin ' + t(found, 'Version') + (plugin ? ', con el plugin.' : ', sin el plugin.'));
             if (!plugin) make(result, 'p', 'También sirve así: cada persona entra con su cuenta de ese servidor mediante Conexión rápida. Si su administrador puede instalar el plugin, es mejor hacerlo antes, porque se sincroniza más rápido y pide elegir si hay cambios en los dos lados.', 'ps-soft');
             const name = field(result, 'Nombre para reconocerlo', t(found, 'Name'), 'Lo verán las personas de este servidor. Sin tildes ni comas.');
             const mine = plugin && field(result, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí. Tiene que abrirse desde Internet, mejor con https.');
-            if (plugin) warn(result);
             if (plugin) button(result, 'Crear código', async () => {
                 const bare = agree('este servidor', mine.value);
                 if (bare === undefined) return;
                 const made = await call('Add', { Name: name.value, Url: url.value, Own: mine.value, Http: http || bare || undefined });
                 await refresh();
-                code(t(made, 'Code'), name.value.trim(), http);
+                code(t(made, 'Code'), name.value.trim());
             }, 'ps-main');
             else button(result, 'Añadir', async () => {
                 await call('AddPlain', { Name: name.value, Url: url.value });
@@ -376,16 +377,15 @@ export default function (view) {
     }
 
     // It is shown only once, since the server does not give it again.
-    function code(text, name, http) {
+    function code(text, name) {
         const box = document.createElement('div');
         box.className = 'ps-panel';
         make(box, 'h3', 'Envía este código al administrador de ' + name);
-        const area = field(box, 'Código', text, 'Envíalo en privado. Quien lo tenga puede conectarse en nombre de ese servidor.', 'area');
+        const area = field(box, 'Código', text, 'Envíalo en privado. Sirve una sola vez y caduca en 24 horas. No lleva ninguna clave: la crean los dos servidores al conectarse.', 'area');
         area.readOnly = true;
         area.addEventListener('focus', () => area.select());
         const steps = make(box, 'ol');
-        make(steps, 'li', http ? 'Desde su red local, no por Internet, abre en su Jellyfin Panel de control → Personal Sync & AI. El código lleva la clave de los dos servidores y sin https alguien podría verla.'
-            : 'En su Jellyfin, abre Panel de control → Personal Sync & AI.');
+        make(steps, 'li', 'En su Jellyfin, abre Panel de control → Personal Sync & AI.');
         make(steps, 'li', 'Pulsa «Tengo un código», lo pega y pulsa «Conectar».');
         make(steps, 'li', 'En unos segundos, aquí pondrá «Conectado».');
         const send = button(box, 'Copiar código', () => copy(text, send), 'ps-main');
@@ -398,8 +398,7 @@ export default function (view) {
     function accept(box, close) {
         make(box, 'h3', 'Tengo un código');
         const text = field(box, 'Pega el código que te han enviado', '', 'Acéptalo solo si conoces a quien te lo ha dado: su servidor verá lo que compartan las cuentas que se vinculen.', 'area');
-        text.placeholder = 'PSYNC1-…';
-        warn(box);
+        text.placeholder = 'PSYNC2-…';
         button(box, 'Conectar', async () => {
             let added;
             try { added = await call('Accept', { Code: text.value }); }
@@ -413,17 +412,16 @@ export default function (view) {
         button(box, 'Cancelar', close);
     }
 
-    function renew(box, close, name, url) {
+    function renew(box, close, name) {
         make(box, 'h3', 'Crear otro código para ' + name);
         make(box, 'p', 'El anterior deja de servir. Hasta que su administrador pegue el nuevo, los dos servidores no se sincronizan. Las cuentas vinculadas se conservan.', 'ps-soft');
         const mine = field(box, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí.');
-        warn(box);
         button(box, 'Crear código', async () => {
             const http = agree('este servidor', mine.value);
             if (http === undefined) return;
             const made = await call('Renew', { Name: name, Own: mine.value, Http: http || undefined });
             await refresh();
-            code(t(made, 'Code'), name, insecure(url));
+            code(t(made, 'Code'), name);
         }, 'ps-main');
         button(box, 'Cancelar', close);
     }

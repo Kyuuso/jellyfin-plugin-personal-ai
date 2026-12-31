@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.PersonalAI.Sync;
 public sealed record SetupRequest(string? Name = null, string? Url = null, string? Own = null, string? Code = null,
     string? Service = null, string? Id = null, string? Secret = null, bool? On = null, bool Http = false);
 
-// The page of the dashboard. Secrets go in, and only a new pairing code comes out.
+// The page of the dashboard. Secrets go in and none comes out. A pairing code carries none either.
 [ApiController, Route("AI/Setup"), Authorize(Policy = Policies.RequiresElevation)]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class SetupController(IServiceProvider services, IServerApplicationHost host, IConfiguration settings, ITaskManager tasks,
@@ -63,7 +63,7 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
                     if (found.Id == host.SystemId) throw new SetupException("Self");
                     var taken = (file?.Peers ?? []).Select(p => p.Name).Concat((file?.Jellyfin ?? []).Select(s => s.Name))
                         .Append(SyncPeer.ValidName(file?.Name ?? "") ? file!.Name : SyncSetup.Suggest(server));
-                    return Ok(new { found.Url, found.State, found.Version, found.Plugin, Name = SyncSetup.Suggest(found.Name, taken) });
+                    return Ok(new { found.Url, found.State, found.Version, found.Plugin, found.Pairs, Name = SyncSetup.Suggest(found.Name, taken) });
                 case "Check":
                     var state = await Engine.Check(request.Name ?? "", ct);
                     return Ok(new { State = state, Match = state == "Ready" && Engine.Store.Peer(request.Name!) is { Match: true } ? await Engine.Allows(request.Name!, ct) : null });
@@ -72,8 +72,12 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
                     Engine.Rematch();
                     break;
                 case "Add": return Ok(new { Code = setup.Add(server, request.Name, request.Url, request.Own, request.Http) });
-                case "Renew": return Ok(new { Code = setup.Renew(server, request.Name, request.Own, request.Http) });
-                case "Accept": return Ok(new { Name = setup.Accept(server, request.Code, request.Http) });
+                case "Renew":
+                    // The connection stops until the new code is used, and an earlier version cannot use it.
+                    if (Engine.Store.Written()?.Peers?.FirstOrDefault(p => p.Name == request.Name) is { } known
+                        && await Engine.Look(known.Url.TrimEnd('/'), ct) is { Plugin: true, Pairs: false }) throw new SetupException("Old");
+                    return Ok(new { Code = setup.Renew(server, request.Name, request.Own, request.Http) });
+                case "Accept": return Ok(new { Name = await setup.Accept(server, request.Code, request.Http, (url, answer) => Engine.Join(url, answer, ct)) });
                 case "AddPlain": setup.AddPlain(server, request.Name, request.Url); break;
                 case "Move": setup.Move(server, request.Name, request.Url, request.Http); break;
                 case "Remove": setup.Remove(server, request.Name); break;

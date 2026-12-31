@@ -25,7 +25,7 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
     private readonly SemaphoreSlim _reading = new(2, 2);
     private readonly ManualSyncLimit _large = new(clock);
 
-    internal bool Serves(string name, SyncPeer other) => name == local && other with { Url = peer.Url, Match = peer.Match, AllowHttp = peer.AllowHttp } == peer;
+    internal bool Serves(string name, SyncPeer other) => name == local && other with { Url = peer.Url, Match = peer.Match, AllowHttp = peer.AllowHttp, Join = peer.Join } == peer;
 
     internal Guid Remote { get { lock (_gate) return _remote; } set { lock (_gate) _remote = value; } }
 
