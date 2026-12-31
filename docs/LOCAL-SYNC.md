@@ -75,10 +75,13 @@ Desde la 2.8, los dos administradores pueden vincular a quien no vaya a hacerlo 
 
 1. En A, en la ficha de B, pulsa **Vincular cuentas**, marca a las personas y pulsa **Guardar propuesta**. Dura 30 días. Desmarcarlas la retira.
 2. En B, su administrador ve la propuesta en la ficha de A. Pulsa **Revisar propuesta** y elige quién es cada persona en su servidor. Si hay un nombre igual lo sugiere, pero nunca vincula solo por el nombre.
-3. Pulsa **Ver cambios** para saber cuántos títulos cambiarían en cada servidor. Después, **Vincular**. Hay diez minutos para confirmarlo, y si algo cambia mientras tanto hay que volver a mirarlo.
+3. Pulsa **Ver cambios** para saber cuántos títulos cambiarían en cada servidor, con hasta cinco de ejemplo. Si no cuadran, puede ser otra persona. Después, **Vincular**. Hay diez minutos para confirmarlo, y si algo cambia mientras tanto hay que volver a mirarlo.
 
-- **Se combina todo el historial**, sin preguntas: gana lo visto y, si no, lo último que se reprodujo. Desvincular no lo deshace, así que elegir a otra persona mezcla dos historiales. Avisa a cada persona antes, porque su historial pasará también al otro servidor.
-- El administrador de B solo ve los nombres propuestos, y el de A solo el que se ha elegido para cada uno. Ver los cambios ya compara los dos historiales entre los servidores.
+- **Se combina todo el historial**, sin preguntas: gana lo visto y, si no, lo último que se reprodujo. Avisa a cada persona antes, porque su historial pasará también al otro servidor.
+- **Se puede volver atrás durante 90 días.** Cada servidor guarda lo que tenía su persona justo antes de vincularla, y si no puede guardarlo no la vincula. En **Vincular cuentas**, **Deshacer el vínculo** desvincula las dos cuentas y devuelve a la de ese servidor su estado y sus fechas. El otro administrador tiene que hacer lo mismo con la suya. También sirve si la persona ya se ha desvinculado.
+- Al volver atrás solo cambian los títulos que siguen como los dejó el vínculo. Lo que la persona haya visto o marcado después se conserva. Lo que ya se envió a Trakt o a otros servicios no se retira. Si la cuenta está vinculada con más servidores, hay que desvincularlos antes, porque le devolverían los mismos títulos.
+- La copia está en `personal-ai/kept`, no sale del servidor y se borra al volver atrás, a los 90 días o al borrar al usuario.
+- El administrador de B solo ve los nombres propuestos y los títulos de ejemplo, y el de A solo el que se ha elegido para cada uno. Ver los cambios ya compara los dos historiales entre los servidores.
 - La persona lo ve en su perfil, con el nombre de la otra cuenta, y puede cambiar los permisos o desvincularse. Nada de esto se envía a Trakt ni a otros servicios si ella no lo permite.
 - Quien se desvincula, también de un vínculo hecho con código, no puede volver a ser vinculado por los administradores ni por Trakt hasta que lo permita desde su perfil o use un código. Si se quita el servidor y se vuelve a añadir, se empieza de cero.
 

@@ -369,6 +369,8 @@ internal sealed record SyncAccount
     // The servers with which the user does not want a link made by itself.
     public List<string> Declined { get; set; } = [];
     public List<SyncProposal> Proposed { get; set; } = [];
+    // What each link that the administrators made has written here. See KeptHistory.
+    public Dictionary<Guid, Dictionary<Guid, KeptWrite>> Taken { get; set; } = [];
     internal TraktIdentity? Identity => Providers.Find(p => p.Provider == 1) is { } p ? new(p.Account, p.Name) : Trakt;
     internal void KeepLocal(SyncConflict conflict, MediaKey media, Guid file)
     {
@@ -1035,13 +1037,15 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
 }
 
 internal sealed record SyncPreview(string Server, int Changes, int Missing, int Conflicts, int Ambiguous, string Digest = "",
-    Guid Node = default)
+    Guid Node = default, string[]? Titles = null)
 {
+    // A few names, to notice that it is another person. Each series once.
+    internal static string[] Some(IEnumerable<string?> names) => [.. names.OfType<string>().Select(n => new string([.. n.Where(c => !char.IsControl(c)).Take(100)]).Trim()).Where(n => n.Length > 0).Distinct().Take(5)];
     // An account gives one row for each route that reaches it. The last one counts what all of them bring.
     internal static SyncPreview[] Merge(IEnumerable<SyncPreview> rows) => rows.GroupBy(r => (r.Server, r.Node))
         .Select(g => g.Last()).ToArray();
     internal static string Stamp(IEnumerable<SyncPreview> counts) => Convert.ToHexString(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(counts.OrderBy(c => c.Server).ThenBy(c => c.Digest).ThenBy(c => c.Node).ToArray())));
+        JsonSerializer.SerializeToUtf8Bytes(counts.Select(c => c with { Titles = null }).OrderBy(c => c.Server).ThenBy(c => c.Digest).ThenBy(c => c.Node).ToArray())));
 }
 internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTimeOffset Expires, int Wanted = 15);
 internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
@@ -1049,7 +1053,7 @@ internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visi
     int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false,
     AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null,
     Guid[]? Sessions = null, Guid? Walk = null,
-    Dictionary<Guid, SyncClaim>? Claims = null, string? Match = null);
+    Dictionary<Guid, SyncClaim>? Claims = null, string? Match = null, bool Names = false);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
     bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null,

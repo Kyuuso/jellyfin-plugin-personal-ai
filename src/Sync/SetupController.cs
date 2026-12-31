@@ -87,7 +87,10 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
                     Engine.Withdraw(request.Name!);
                     break;
                 case "People" when request.Name != null:
-                    return Ok(Engine.People(request.Name).Select(p => new { p.Id, p.Name, p.State, p.Who }).ToArray());
+                    return Ok(Engine.People(request.Name).ToArray());
+                case "Undo" when request is { User: not null, Link: not null }:
+                    var (restored, left) = await Engine.Undo(request.User.Value, request.Link.Value, ct);
+                    return Ok(new { Restored = restored, Left = left });
                 case "Propose" when request is { Name: not null, Users: not null }: Engine.Propose(request.Name, request.Users); break;
                 case "Weigh" when request is { Name: not null, User: not null }: return Ok(await Engine.Weigh(request.Name, request.Proposal, request.User.Value, ct));
                 case "Bind" when request is { User: not null, Link: not null }: await Engine.Bind(request.User.Value, request.Link.Value, ct); break;

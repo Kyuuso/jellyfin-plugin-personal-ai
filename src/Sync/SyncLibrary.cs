@@ -514,11 +514,12 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
     internal sealed record Inspection(SyncPreview Preview, List<SyncConflict> Conflicts, List<ProgressPoint> Pending,
         List<(BaseItem Item, ProgressPoint Point, LocalPlayback Before, ProgressPoint[] Covered)> Writes, List<(Guid Item, ProgressPoint[] Points)> Covered);
 
-    private bool Write(User user, BaseItem item, ProgressPoint point, UserItemData state)
+    private bool Write(User user, SyncAccount account, BaseItem item, ProgressPoint point, UserItemData state)
     {
         if (Playing(user.Id, item.Id) || !item.IsVisibleStandalone(user) ||
             point.Position >= item.RunTimeTicks.GetValueOrDefault()) return false;
         if (state.Played && !point.Played && !point.ValidClear()) return false;
+        var (link, before) = (Remembered(user, account, point), Kept(state));
         // The clock of the other server can be ahead, and what is played here next would seem to be older.
         var now = DateTime.UtcNow;
         var updated = new UserItemData
@@ -536,20 +537,26 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
         // A title that already holds this state keeps its own date, unless it is another version that shows it.
         if (!Same(point, state) || (last != null && last.VersionId != item.Id))
             data.SaveUserData(user, item, updated, UserDataSaveReason.Import, CancellationToken.None);
+        if (link is { } first) Note(user, account, first, item, before);
         // Like Jellyfin, finishing or clearing a title applies to all its versions. Otherwise an old one would still ask to resume.
         // Another cut keeps its progress, but its mark would still show the whole title as watched.
         if ((point.Played || point.ValidClear()) && item is Video video && (video.PrimaryVersionId != null || data.GetResumeUserData(user, item) != null))
             foreach (var version in video.GetAllVersions())
                 if (version.Id != item.Id && data.GetUserData(user, version) is { } old && !Same(point, old) && SameCut(item, version) is var same
                     && (same || (point.ValidClear() && old.Played)))
+                {
+                    var had = Kept(old);
                     data.SaveUserData(user, version, new UpdateUserItemDataDto { Played = point.Played, PlaybackPositionTicks = same ? 0 : old.PlaybackPositionTicks },
                         UserDataSaveReason.Import);
+                    if (link is { } also) Note(user, account, also, version, had);
+                }
         return true;
     }
 
     // Resolve candidates and read the library against an immutable snapshot, before taking the owner's commit lock.
-    internal Inspection Inspect(User user, SyncAccount account, SyncFrame frame, bool preview = true)
+    internal Inspection Inspect(User user, SyncAccount account, SyncFrame frame, bool preview = true, bool names = false)
     {
+        var changed = new List<(BaseItem Item, DateTimeOffset At)>();
         var incoming = frame.Points.Where(p => p.Origin != account.Node).ToArray();
         var items = Candidates(user, incoming);
         var whole = Whole(user, items.Values);
@@ -607,9 +614,14 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                     (current == null || !Same(current, state) || !heads.Any(h => h.Id == current.Id) ||
                         (current.Historical && current.DecisionOrigin == account.Node)) ? Playback(state) : null;
                 conflicts.Add(new(id, items[id].Name, heads, local, state.Played));
+                changed.Add((items[id], heads.Max(h => h.PlayedAt)));
                 continue;
             }
-            if (!Same(head, state)) changes++;
+            if (!Same(head, state))
+            {
+                changes++;
+                changed.Add((items[id], head.PlayedAt));
+            }
             if (!preview)
             {
                 // Save against Jellyfin's canonical item so its user-data cache also sees the change.
@@ -625,7 +637,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 id, states[id].UserData.PlaybackPositionTicks, states[id].UserData.Played, items[id].RunTimeTicks,
                 Changes = groups[id].Select(p => p.Id).Distinct().Order().ToArray()
             }).ToArray())));
-        return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest, account.Node), conflicts, pending, writes, known);
+        return new(new(store.Config.Name, changes, missing, conflicts.Count, ambiguous, digest, account.Node, names ? SyncPreview.Some(changed.OrderByDescending(c => c.At).Select(c => c.Item is Episode e ? e.SeriesName : c.Item.Name)) : null), conflicts, pending, writes, known);
     }
 
     internal SyncPreview Apply(User user, SyncAccount snapshot, SyncFrame frame, CancellationToken ct = default)
@@ -675,7 +687,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 }
                 // The user can rate or play a title while the previous ones are written. Read each one just before its turn.
                 if (!data.GetUserDataBatch([item], user).TryGetValue(item.Id, out var state) || Playback(state) != before ||
-                    !Write(user, item, point, state))
+                    !Write(user, account, item, point, state))
                 {
                     plan.Pending.Add(point);
                     continue;
@@ -715,7 +727,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                     var state = shown[title.Id].UserData;
                     if (known == null ? state.Played || state.PlaybackPositionTicks > 0 : !Same(known, state) || conflict.Options.All(o => o.Id != known.Id)) continue;
                     var chosen = conflict.Choices().OrderByDescending(p => p.Played).ThenByDescending(p => p.PlayedAt).ThenBy(p => p.Id).FirstOrDefault();
-                    if (chosen != null && media.Compatible(chosen.Media) && Write(user, title, chosen, own[title.Id])) account.Choose(conflict, chosen);
+                    if (chosen != null && media.Compatible(chosen.Media) && Write(user, account, title, chosen, own[title.Id])) account.Choose(conflict, chosen);
                 }
                 return true;
             });
@@ -752,7 +764,7 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
                 return true;
             }
             var chosen = conflict.Options.FirstOrDefault(p => p.Id == choice);
-            if (chosen == null || !media.Compatible(chosen.Media) || !Write(user, title, chosen, own[item])) return false;
+            if (chosen == null || !media.Compatible(chosen.Media) || !Write(user, account, title, chosen, own[item])) return false;
             account.Choose(conflict, chosen);
             return true;
         }, snapshot);

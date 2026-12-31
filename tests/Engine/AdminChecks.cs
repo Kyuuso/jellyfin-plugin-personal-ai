@@ -137,6 +137,113 @@ static class AdminChecks
             await Fails("Gone", () => Task.Run(() => a.Engine.Propose("B", [a.User.Id])), "a server that is not there");
         }
 
+        // It was another person, and each administrator goes back.
+        static Task<(int Restored, int Left)> Undo(Site site, string peer) => site.Engine.Undo(site.User.Id, site.Engine.People(peer).Single().Undo ?? Guid.Empty, default);
+        static async Task Join(Site a, Site b)
+        {
+            Offer(a, b.Name);
+            await b.Engine.Bind(b.User.Id, await Weigh(b, a.Name), default);
+        }
+        static string Kept(Network net, string name) => Path.Combine(net.Folder, name, "kept");
+        foreach (var restart in new[] { false, true })
+        {
+            using var net = new Network(8, "A", "B");
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            var now = DateTime.UtcNow;
+            a.Quiet(1, true, 0, now.AddDays(-9));
+            b.Quiet(1, false, 30, now.AddDays(-1));
+            a.Quiet(2, false, 20, now.AddDays(-5));
+            b.Quiet(2, false, 60, now.AddDays(-8));
+            a.Quiet(3, true, 0, now.AddDays(-4));
+            b.Quiet(4, false, 45, now.AddDays(-3));
+            b.Quiet(5, true, 0, now.AddDays(-2));
+            a.Quiet(6, true, 0, now.AddDays(-7));
+            b.Quiet(6, true, 0, now.AddDays(-6));
+            string Rows() => string.Join(" ", Enumerable.Range(1, 6).Select(net.Row));
+            var (before, dates) = (Rows(), Enumerable.Range(1, 6).SelectMany(f => new[] { a.Date(f), b.Date(f) }).ToArray());
+
+            Offer(a, "B");
+            var counts = Json(await b.Engine.Weigh("A", (await Seen(b, "A")).Id, b.User.Id, default)).GetProperty("Counts").EnumerateArray().ToDictionary(c => c.GetProperty("Server").GetString()!, c => c.GetProperty("Titles").EnumerateArray().Select(t => t.GetString()!).ToArray());
+            check(counts["A"].SequenceEqual(["Film 5", "Film 4", "Film 1", "Film 2"]) || counts["A"].Order().SequenceEqual(["Film 1", "Film 2", "Film 4", "Film 5"]), "some titles by their name: " + string.Join(", ", counts["A"]));
+            check(counts["B"].Contains("Film 3") && !counts["B"].Contains("Film 6"), "and only those that change: " + string.Join(", ", counts["B"]));
+            check(!Directory.Exists(Kept(net, "A")) && !Directory.Exists(Kept(net, "B")), "nothing is kept just for looking");
+            await b.Engine.Bind(b.User.Id, await Weigh(b, "A"), default);
+            await net.Poll();
+            check(Rows() != before && a.Show(5) == "A=seen" && b.Show(3) == "B=seen", "together: " + Rows());
+            // Each of them goes on.
+            a.Play(5, 10);
+            b.Play(7, 35);
+            a.Play(8, 15);
+            await net.Poll();
+            check(a.Show(7) == "A=35" && b.Show(8) == "B=15", "and they share what comes next");
+            if (restart) { a.Again(false); b.Again(false); }
+            check(a.Engine.People("B").Single() is { State: "Linked", With: "test", Undo: not null }, "it can be undone");
+            var (restored, left) = await Undo(a, "B");
+            check(a.Account.Links.Count == 0 && b.Account.Links.Count == 0 && a.Engine.People("B").Single() is { State: null, Undo: null }, "the link is over on both, and can be made again with the right one");
+            check(b.Engine.People("A").Single() is { State: null, Undo: not null }, "the other one keeps its own");
+            check(a.Show(7) == "A=0" && a.Show(8) == "A=15" && a.Show(5) != "A=0", $"what came from the other goes, what was watched here stays: {a.Show(7)} {a.Show(8)} {a.Show(5)}, {restored} {left}");
+            await Undo(b, "A");
+            check(b.Show(8) == "B=0" && b.Show(7) == "B=35", "the same there: " + b.Show(8) + " " + b.Show(7));
+            var after = Enumerable.Range(1, 6).SelectMany(f => new[] { a.Date(f), b.Date(f) }).ToArray();
+            check(Rows() == before.Replace("A=0 B=seen", "A=seen B=seen") && left == 1, "as it was: " + Rows() + " / " + before);
+            check(Enumerable.Range(0, 12).Where(i => i != 8).All(i => after[i] == dates[i]), "with its dates");
+            check(Directory.GetFiles(Kept(net, "A")).Length == 0 && Directory.GetFiles(Kept(net, "B")).Length == 0, "and nothing is kept any more");
+            await Fails("Lost", () => Undo(a, "B"), "only once");
+            await Join(a, b);
+            await net.Poll();
+            check(a.Account.Links.Count == 1 && a.Show(3) == "A=seen" && b.Show(3) == "B=seen", "and it can be linked again: " + net.Row(3));
+        }
+
+        // The person leaves first. The files of a title get their own state back.
+        using (var net = new Network(3, "A", "B"))
+        {
+            var (a, b) = (net.Sites["A"], net.Sites["B"]);
+            var other = a.Version(1);
+            a.Quiet(other, false, 25, DateTime.UtcNow.AddDays(-6));
+            b.Quiet(1, true, 0, DateTime.UtcNow.AddDays(-1));
+            await Join(a, b);
+            await net.Poll();
+            check(a.Show(1) == "A=seen", "watched there: " + a.Show(1) + " " + a.Show(other));
+            a.Engine.Decline(a.User.Id, a.Account.Links[0].Id);
+            await a.Engine.Disconnect(a.User.Id, a.Account.Links[0].Id, default);
+            check(a.Show(1) == "A=seen" && a.Engine.People("B").Single() is { State: "Refused", Undo: not null }, "leaving takes nothing away");
+            a.Watching = a.Films[1].Id;
+            await Fails("Watching", () => Undo(a, "B"), "while something is on");
+            a.Watching = null;
+            await Undo(a, "B");
+            check(a.Show(1) == "A=25" && a.Show(other) == "A=25" && a.Account.Declined.SequenceEqual(["B"]), "its version too, and they still do not want to: " + a.Show(1) + " " + a.Show(other));
+        }
+
+        // When it cannot be kept, there is no link. What was kept for one that was not made goes away, and so does that of a deleted user.
+        using (var net = new Network(1, "A", "B", "C"))
+        {
+            var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
+            a.Quiet(1, true, 0, DateTime.UtcNow.AddDays(-1));
+            File.WriteAllText(Kept(net, "B"), "");
+            Offer(a, "B");
+            var id = await Weigh(b, "A");
+            try { await b.Engine.Bind(b.User.Id, id, default); check(false, "linked without a way back"); }
+            catch (IOException) { check(a.Account.Links.Count == 0 && b.Account.Links.Count == 0 && b.Show(1) == "B=0", "no way back, no link"); }
+            File.Delete(Kept(net, "B"));
+            b.Store.Kept.Save(b.User.Id, new(Guid.NewGuid(), "A", "test", DateTimeOffset.UtcNow, []));
+            b.Store.Expire();
+            check(Directory.GetFiles(Kept(net, "B")).Length == 0, "one that was not made");
+            await b.Engine.Bind(b.User.Id, await Weigh(b, "A"), default);
+            await net.Poll();
+            b.Store.Expire();
+            check(Directory.GetFiles(Kept(net, "B")).Length == 1, "one in use stays");
+            await net.Link(b, c);
+            await Fails("Others", () => Undo(b, "A"), "another server would bring it back");
+            check(b.Account.Links.Count == 2, "and nothing has changed");
+            var kept = b.Store.Kept.Read(b.User.Id, b.Account.Links[0].Id);
+            b.Store.Kept.Save(b.User.Id, kept with { At = DateTimeOffset.UtcNow - KeptStore.Life - TimeSpan.FromDays(1) });
+            b.Store.Expire();
+            check(b.Account is { Taken.Count: 0, Links.Count: 2 } && b.Engine.People("A").Single() is { State: "Linked", Undo: null }, "after 90 days it is forgotten, and the link goes on");
+            check(a.Store.Stored().Contains(a.User.Id) && Directory.GetFiles(Kept(net, "A")).Length == 1, "kept there");
+            await a.Engine.Forget(a.User.Id);
+            check(Directory.GetFiles(Kept(net, "A")).Length == 0 && a.Store.Stored().Length == 0, "a deleted user leaves nothing");
+        }
+
         // The last answer is lost, and the polls finish it.
         using (var net = new Network(1, "A", "B"))
         {

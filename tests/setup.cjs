@@ -27,7 +27,7 @@ async function run() {
         const data = JSON.parse(options.body);
         asked.push([operation, data]);
         if (fails) { const code = fails; fails = undefined; return { ok: false, status: 409, json: async () => ({ Error: code }) }; }
-        const body = { Look: found, Check: { State: state, Match: allows, Links: links, Proposed: offers }, People: people, Weigh: plan, Add: { Code: 'PSYNC2-secret' }, Renew: { Code: 'PSYNC2-again' }, Accept: { Name: '<img src=x>' } }[operation];
+        const body = { Look: found, Check: { State: state, Match: allows, Links: links, Proposed: offers }, People: people, Weigh: plan, Undo: { Restored: 12, Left: 1 }, Add: { Code: 'PSYNC2-secret' }, Renew: { Code: 'PSYNC2-again' }, Accept: { Name: '<img src=x>' } }[operation];
         return { ok: true, status: body ? 200 : 204, json: async () => body };
     };
     const tick = () => new Promise(resolve => setTimeout(resolve, 15));
@@ -211,7 +211,7 @@ async function run() {
     people[0].State = null;
     links = 'Ready';
     offers = [{ Id: 'offer-1', Name: 'MARIA' }, { Id: 'offer-2', Name: '<img src=x>' }];
-    plan = { Id: 'link-1', Who: 'MARIA', Counts: [{ Server: 'Casa', Changes: 3, Conflicts: 2 }, { Server: 'Otro', Changes: 0, Conflicts: 0 }, { Server: 'Tres', Changes: 1, Conflicts: 0 }] };
+    plan = { Id: 'link-1', Who: 'MARIA', Counts: [{ Server: 'Casa', Changes: 3, Conflicts: 2, Titles: ['Dune', '<b>Show'] }, { Server: 'Otro', Changes: 0, Conflicts: 0 }, { Server: 'Tres', Changes: 1, Conflicts: 0, Titles: ['Solo'] }] };
     await show();
     assert.match(view.querySelector('.ps-server').textContent, /Amigo propone vincular a MARIA, <img src=x>/);
     await click('Revisar propuesta');
@@ -226,18 +226,30 @@ async function run() {
     assert.match(row(0).textContent, /Algo ha cambiado/);
     await press(0, 'Ver cambios');
     assert.deepEqual(last('Weigh'), { Name: 'Amigo', Proposal: 'offer-1', User: '1' });
-    assert.match(row(0).textContent, /«María» de aquí y «MARIA» de Amigo.*En este servidor cambiarán hasta 5 títulos\..*Otro no cambia nada.*Tres cambiará 1 título/);
+    assert.match(row(0).textContent, /«María» de aquí y «MARIA» de Amigo.*En este servidor cambiarán hasta 5 títulos, entre ellos: Dune, <b>Show\..*Otro no cambia nada\..*Tres cambiará 1 título: Solo\..*Te cuadran los títulos/);
     await press(0, 'No vincular');
     assert.ok(last('Drop').Link === 'link-1' && !/hasta 5/.test(row(0).textContent));
     await press(0, 'Ver cambios');
     answer = false;
     await press(0, 'Vincular');
-    assert.ok(!last('Bind') && /misma persona\?\n.*no se puede deshacer/.test(question));
+    assert.ok(!last('Bind') && /misma persona\?\n.*deshacerlo durante 90 días/.test(question));
     answer = true;
     await press(0, 'Vincular');
     assert.deepEqual(last('Bind'), { User: '1', Link: 'link-1' });
     assert.ok(/ya está vinculada con «MARIA»/.test(view.textContent) && !view.querySelector('img,.ps-server b'));
     offers = [];
+    Object.assign(people[0], { State: 'Linked', Who: 'MARIA', Undo: 'link-1', With: 'MARIA', Since: '2026-12-31T10:00:00Z' });
+    await click('Vincular cuentas');
+    answer = false;
+    await click('Deshacer el vínculo de María con «MARIA»');
+    assert.ok(!last('Undo') && /recupera lo que tenía visto.*se conserva\.\n.*tiene que hacer lo mismo en Amigo/.test(question));
+    answer = true;
+    fails = 'Others';
+    await click('Deshacer el vínculo de María con «MARIA»');
+    assert.match(box().querySelector('.ps-error').textContent, /también está vinculada con otros servidores/);
+    await click('Deshacer el vínculo de María con «MARIA»');
+    assert.deepEqual(last('Undo'), { User: '1', Link: 'link-1' });
+    assert.match(view.textContent, /12 títulos vuelven a como estaba antes\. 1 se ha dejado/);
     await show();
 
     // The other side. What comes from a server is never HTML.

@@ -33,6 +33,9 @@ const errors = {
     TooLarge: 'El historial de esa persona no cabe en un solo intercambio, así que no se puede combinar.',
     NoLink: 'No se ha podido comparar el historial porque algún servidor no responde. No se ha vinculado nada. Inténtalo de nuevo.',
     Retry: 'Algo ha cambiado mientras tanto, por ejemplo porque esa persona está viendo algo. No se ha vinculado. Vuelve a pulsar «Ver cambios».',
+    Watching: 'Esa persona está viendo algo ahora. Espera a que termine e inténtalo de nuevo. No ha cambiado nada.',
+    Others: 'Esa cuenta también está vinculada con otros servidores, que le devolverían lo mismo. Tiene que desvincularlos antes desde su perfil.',
+    Lost: 'Ya no se guarda lo que había antes de ese vínculo, o su archivo está dañado.',
     Linking: 'El otro servidor no ha confirmado todavía. Se terminará solo en unos minutos.',
     Disk: 'Jellyfin no ha podido guardar el cambio. Comprueba el espacio y los permisos de su carpeta de datos.'
 };
@@ -326,7 +329,7 @@ export default function (view) {
         const plain = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
         show((box, close) => {
             make(box, 'h3', 'Vincular cuentas con ' + name);
-            make(box, 'p', 'Para quien no vaya a hacerlo desde su perfil. Se combina todo lo que ha visto en los dos servidores, y desvincular después no lo deshace. Avisa antes a cada persona.', 'ps-soft');
+            make(box, 'p', 'Para quien no vaya a hacerlo desde su perfil. Se combina todo lo que ha visto en los dos servidores. Avisa antes a cada persona. Si te equivocas, puedes volver atrás durante 90 días.', 'ps-soft');
             if (links === 'Old') note(box, 'wait', name + ' necesita la versión 2.8 del plugin. Puedes dejar preparada tu propuesta, y su administrador la verá cuando actualice.');
             const waiting = offers();
             if (waiting.length) {
@@ -334,7 +337,7 @@ export default function (view) {
                 for (const offer of waiting) receive(box, name, offer, users, plain);
             }
             make(box, 'h3', waiting.length ? 'O propón tú a los tuyos' : 'Propón a los tuyos');
-            make(box, 'p', 'Marca a quién quieres vincular. El administrador de ' + name + ' verá solo esos nombres y dirá quién es cada persona allí.', 'ps-soft');
+            make(box, 'p', 'Marca a quién quieres vincular. El administrador de ' + name + ' verá solo esos nombres y dirá quién es cada persona allí. Antes de aceptar verá también algunos títulos de ejemplo.', 'ps-soft');
             const list = make(box, 'div', '', 'ps-people'), picks = [];
             for (const user of users) {
                 const state = t(user, 'State'), who = t(user, 'Who');
@@ -346,17 +349,28 @@ export default function (view) {
                 make(label, 'span', t(user, 'Name') + ({ Linked: who ? ' · vinculada con «' + who + '»' : ' · ya vinculada', Refused: ' · se desvinculó, solo ella puede volver',
                     Unable: ' · no puede sincronizarse ahora', Proposed: ' · propuesta, falta que la acepten' }[state] || ''));
                 if (!input.disabled) picks.push([input, user]);
+                if (t(user, 'Undo')) button(list, 'Deshacer el vínculo de ' + t(user, 'Name') + ' con «' + t(user, 'With') + '»', () => undo(name, user), 'ps-small');
             }
             const had = picks.filter(([input]) => input.checked).length;
             if (picks.length) button(box, 'Guardar propuesta', async () => {
                 const chosen = picks.filter(([input]) => input.checked).map(([, user]) => user);
                 if (!chosen.length && !had) throw Error('Marca al menos a una persona.');
-                if (chosen.length && !confirm('¿Proponer a ' + name + ' que vincule a ' + chosen.map(u => t(u, 'Name')).join(', ') + '?\nSi su administrador acepta, lo que haya visto cada una pasará también a ese servidor. Avísales antes.')) return;
+                if (chosen.length && !confirm('¿Proponer a ' + name + ' que vincule a ' + chosen.map(u => t(u, 'Name')).join(', ') + '?\nSu administrador verá algunos títulos para comprobar quién es. Si acepta, lo que haya visto cada una pasará también a ese servidor. Avísales antes.')) return;
                 await call('Propose', { Name: name, Users: chosen.map(u => t(u, 'Id')) });
                 await refresh(chosen.length ? 'Propuesta guardada durante 30 días. El administrador de ' + name + ' la verá en su panel, en Personal Sync & AI, y elegirá quién es cada persona.' : 'Has retirado la propuesta.');
             }, 'ps-main');
             button(box, 'Cerrar', close);
         });
+    }
+
+    async function undo(name, user) {
+        const who = t(user, 'Name'), other = t(user, 'With');
+        if (!confirm('¿Deshacer el vínculo de «' + who + '» con «' + other + '» de ' + name + '?\nSe desvinculan, y «' + who + '» recupera lo que tenía visto aquí antes del ' + new Date(t(user, 'Since')).toLocaleString()
+            + '. Lo que haya visto después por su cuenta se conserva.\nPara «' + other + '», su administrador tiene que hacer lo mismo en ' + name + '.')) return;
+        const done = await call('Undo', { User: t(user, 'Id'), Link: t(user, 'Undo') });
+        const back = t(done, 'Restored'), left = t(done, 'Left');
+        await refresh('«' + who + '» ya no está vinculada con «' + other + '». ' + (back === 1 ? '1 título vuelve' : back + ' títulos vuelven') + ' a como estaba antes.'
+            + (left ? ' ' + (left === 1 ? '1 se ha dejado' : left + ' se han dejado') + ' como está porque ha cambiado después.' : '') + ' Avisa al administrador de ' + name + ' para que haga lo mismo con «' + other + '».');
     }
 
     // A name that is the same is only a suggestion: it can be another person.
@@ -383,11 +397,13 @@ export default function (view) {
                 const plan = await call('Weigh', { Name: name, Proposal: t(offer, 'Id'), User: user });
                 note(result, '', 'Se unirán «' + mine + '» de aquí y «' + t(plan, 'Who') + '» de ' + name + '.');
                 for (const count of t(plan, 'Counts')) {
-                    const titles = t(count, 'Changes') + t(count, 'Conflicts');
-                    make(result, 'div', 'En ' + (t(count, 'Server') === t(info, 'Name') ? 'este servidor' : t(count, 'Server')) + (!titles ? ' no cambia nada.' : titles === 1 ? ' cambiará 1 título.' : ' cambiarán hasta ' + titles + ' títulos.'), 'ps-soft');
+                    const titles = t(count, 'Changes') + t(count, 'Conflicts'), some = t(count, 'Titles') || [];
+                    make(result, 'div', 'En ' + (t(count, 'Server') === t(info, 'Name') ? 'este servidor' : t(count, 'Server')) + (!titles ? ' no cambia nada.' : titles === 1 ? ' cambiará 1 título' : ' cambiarán hasta ' + titles + ' títulos')
+                        + (!titles ? '' : some.length ? (some.length < titles ? ', entre ellos: ' : ': ') + some.join(', ') + '.' : '.'), 'ps-soft');
                 }
+                make(result, 'div', '¿Te cuadran los títulos? Si no, puede ser otra persona.', 'ps-soft');
                 button(result, 'Vincular', async () => {
-                    if (!confirm('¿Seguro que «' + mine + '» y «' + t(plan, 'Who') + '» son la misma persona?\nSe combinará todo lo que han visto y no se puede deshacer.')) return;
+                    if (!confirm('¿Seguro que «' + mine + '» y «' + t(plan, 'Who') + '» son la misma persona?\nSe combinará todo lo que han visto. Si te equivocas, puedes deshacerlo durante 90 días en «Vincular cuentas».')) return;
                     await call('Bind', { User: user, Link: t(plan, 'Id') });
                     await refresh('«' + mine + '» ya está vinculada con «' + t(plan, 'Who') + '» de ' + name + '.');
                 }, 'ps-main');

@@ -836,7 +836,10 @@ def versions_lab():
     print("PASS - titles emptied while Trakt was paused reach it when watched again", flush=True)
     sync("a", "Services/Disconnect", Provider=1, Session=session)
     def stored():
-        return [f.name for f in Path("/accounts/sync").glob("*.json")]
+        # That somebody removed a link is remembered, so that nobody else makes it again. Nothing of what they watched is.
+        def history(a):
+            return [k for k, v in a.items() if v and k not in ("Node", "Revision", "PolicyRevision", "Run", "Runs", "Trakt", "Declined", "Proposed", "LastSync")]
+        return [(f.name, history(json.loads(f.read_text()))) for f in Path("/accounts/sync").glob("*.json") if history(json.loads(f.read_text()))]
     assert not stored(), stored()
     sync("a", "Services/Settings", (409,), Provider=1, Session=session, Mask=1, IncludeLinked=False, Minutes=0)
     assert not stored(), "saving a connection removed from another page leaves the history on disk"

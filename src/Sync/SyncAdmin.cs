@@ -14,9 +14,10 @@ internal sealed partial class SyncEngine
     private static bool Named(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 128 && !name.Any(char.IsControl);
 
     // The users of this server, for its administrator.
-    internal (Guid Id, string Name, string? State, string? Who)[] People(string peer) => [.. catalog.People().Select(u => store.Read(u.Id, a =>
-        (u.Id, u.Username, a.Links.Any(l => l.Peer == peer) ? "Linked" : a.Declined.Contains(peer) ? "Refused" : store.Unavailable(u.Id) || catalog.Owner(u.Id) == null ? "Unable"
-            : a.Proposed.Any(p => Open(p, peer)) ? "Proposed" : null, a.Links.Find(l => l.Peer == peer)?.Admin)))];
+    internal sealed record Person(Guid Id, string Name, string? State, string? Who, Guid? Undo, string? With, DateTimeOffset? Since);
+    internal Person[] People(string peer) => [.. catalog.People().Select(u => store.Read(u.Id, a =>
+        store.Kept.Last(u.Id, peer) is var kept ? new Person(u.Id, u.Username, a.Links.Any(l => l.Peer == peer) ? "Linked" : a.Declined.Contains(peer) ? "Refused" : store.Unavailable(u.Id) || catalog.Owner(u.Id) == null ? "Unable"
+            : a.Proposed.Any(p => Open(p, peer)) ? "Proposed" : null, a.Links.Find(l => l.Peer == peer)?.Admin, kept?.Link, kept?.Who, kept?.At) : null!))];
 
     // Exactly these users are proposed from now on. Those who are linked, or do not want to be, are left alone.
     internal void Propose(string peer, Guid[] users)
@@ -24,8 +25,9 @@ internal sealed partial class SyncEngine
         if (store.Peer(peer) == null) throw new SetupException("Gone");
         var people = People(peer);
         if (people.Count(p => users.Contains(p.Id) && p.State is null or "Proposed") > MaxProposed) throw new SetupException("Many");
-        foreach (var (id, _, state, _) in people)
+        foreach (var person in people)
         {
+            var (id, state) = (person.Id, person.State);
             if (users.Contains(id) && state == null)
                 store.Update(id, a =>
                 {
@@ -160,6 +162,25 @@ internal sealed partial class SyncEngine
             if (account.Links.Any(l => l.Id == id)) return;
             throw new SetupException(account.Drafts.Any(d => d.Id == id && d.Prepared != null) ? "Linking" : "Retry");
         }
+    }
+
+    // It was another person. The link ends on both servers, and each administrator gives their own user back what they had.
+    internal async Task<(int Restored, int Left)> Undo(Guid owner, Guid link, CancellationToken ct)
+    {
+        if (store.Unavailable(owner) || catalog.LocalOwner(owner) is not { } user) throw new SetupException("Unable");
+        if (!store.Kept.Has(owner, link)) throw new SetupException("Lost");
+        // These would bring the same titles again.
+        if (store.Read(owner, a => a.Links.Any(l => l.Id != link) || a.Jellyfin.Count > 0)) throw new SetupException("Others");
+        if (catalog.Watching(user)) throw new SetupException("Watching");
+        await Disconnect(owner, link, ct).ConfigureAwait(false);
+        if (!store.Kept.Closed(owner, link)) throw new SetupException("Retry");
+        try
+        {
+            var result = catalog.Restore(user, store.Kept.Read(owner, link));
+            store.Kept.Remove(owner, link);
+            return result;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or FileNotFoundException) { throw new SetupException("Lost"); }
     }
 
     internal async Task Drop(Guid owner, Guid id, CancellationToken ct)

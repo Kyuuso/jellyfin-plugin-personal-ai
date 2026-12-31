@@ -1127,7 +1127,7 @@
                 for (const link of links) {
                     const row = line(syncPanel, 'article', t(link, 'Peer') + ' ');
                     const chosen = t(link, 'Admin');
-                    if (chosen) line(row, 'p', 'Vinculada por los administradores con la cuenta «' + chosen + '» de ' + t(link, 'Peer') + '. Si no es tuya, desvincúlala y avísales.').className = 'sync-auto';
+                    if (chosen) line(row, 'p', 'Vinculada por los administradores con la cuenta «' + chosen + '» de ' + t(link, 'Peer') + '. Si no es tuya, desvincúlala y avísales: pueden devolverte lo que tenías visto.').className = 'sync-auto';
                     else if (t(link, 'Auto')) line(row, 'p', 'Vinculada sola porque usas el mismo Trakt en los dos servidores.').className = 'sync-auto';
                     const editor = fold(row, 'Permisos del vínculo', 'sync-link');
                     const current = linkPicker(editor, t(link, 'Rules') || {}, folders);
