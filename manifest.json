@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.5.0.0",
+        "changelog": "Nueva página en el panel de control para añadir otros servidores sin editar archivos: pega la dirección del otro Jellyfin, envía un código a su administrador y listo. Muestra si cada servidor está conectado y qué hacer si no. Desde ahí también se configuran Trakt, AniList y MyAnimeList, y los cambios se aplican sin reiniciar. Además, la sincronización trabaja mucho menos cuando no hay novedades. Para usar los códigos, los dos servidores necesitan esta versión. Se conservan las claves, los vínculos y las conexiones.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.5.0.0/personal-ai_2.5.0.0.zip",
+        "checksum": "b58a9f2dc7cc7e15ea8a541bd86454b2",
+        "timestamp": "2026-12-31T12:21:08Z"
+      },
+      {
         "version": "2.4.0.0",
         "changelog": "Dos permisos nuevos para las claves de IA. Con uno, el agente aplica al momento las notas, los favoritos o los vistos que le permitas, sin que tengas que confirmarlos; solo tú puedes deshacerlos, y el historial guarda los últimos 30 lotes. Con el otro, consulta en qué estado están las peticiones a Seerr hechas desde el plugin. Vienen apagados y las claves anteriores no los reciben: crea una nueva para usarlos.",
         "targetAbi": "12.4.0.0",
