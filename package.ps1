@@ -34,6 +34,8 @@ try {
     if ($LASTEXITCODE) { throw 'Engine tests failed' }
     node --check src/Web/profile.js
     if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
+    node --check src/Web/setup.js
+    if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
     node --check src/Web/wrapped.js
     if ($LASTEXITCODE) { throw 'Invalid JavaScript' }
     node --check src/Web/shared.js
