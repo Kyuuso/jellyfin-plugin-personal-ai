@@ -30,17 +30,47 @@ static class SetupChecks
             // The folder of the first one does not exist yet.
             var (a, b) = (new SyncStore(Path.Combine(root.FullName, "a")), new SyncStore(Folder("b")));
             var (here, there) = (new SyncSetup(a), new SyncSetup(b));
+            // Where each address leads, and what somebody on the way does.
+            var routes = new Dictionary<string, SyncSetup> { ["https://a.test"] = here, ["https://b.test"] = there };
+            Func<PairRequest, PairRequest>? tamper = null;
+            var asked = 0;
+            string Accept(SyncSetup to, string server, string? code, bool http = false) => to.Accept(server, code, http, (url, answer) =>
+            {
+                asked++;
+                return Task.FromResult<string?>(routes[url].Join(tamper?.Invoke(answer) ?? answer));
+            }).GetAwaiter().GetResult();
             var waiting = b.Enabled(default);
             check(!a.Config.Enabled && !waiting.IsCompleted, "off until something is configured");
             var code = here.Add("Jellyfin", "Jellyfin 2", "https://b.test/web/", "https://a.test");
             check(a.Config is { Enabled: true, Name: "Jellyfin" } && a.Peer("Jellyfin 2") is { Url: "https://b.test" }, "used at once");
             check(SyncConfig.Load(Path.Combine(root.FullName, "a")) is { Enabled: true, Peers.Length: 1 }, "and after a restart");
-            Fails("CodeOwn", () => here.Accept("Jellyfin", code), "the code pasted in its own server");
-            check(there.Accept("Jellyfin", code[..20] + "\n " + code[20..]) == "Jellyfin", "a code split by a chat");
+            Fails("CodeOwn", () => Accept(here, "Jellyfin", code), "the code pasted in its own server");
+            check(asked == 0 && !File.Exists(SyncConfig.File(Path.Combine(root.FullName, "b"))), "and nothing has moved yet");
+            // The code carries no key, and somebody on the way cannot put its own.
+            var before = a.Peer("Jellyfin 2")!;
+            var inside = System.Text.Encoding.UTF8.GetString(Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlDecode(code[7..]));
+            check(!inside.Contains(before.Secret) && !inside.Contains(before.Join!.Pair) && !inside.Contains(before.Join.Pair[86..]) && !inside.Contains("Secret"), "no key in the code");
+            foreach (var (why, change) in new (string, Func<PairRequest, PairRequest>)[]
+            {
+                ("another half", x => x with { Half = PairKeys.Create().Half }), ("another name", x => x with { Name = "None" }),
+                ("no proof", x => x with { Proof = null }), ("half a point", x => x with { Half = x.Half![..40] })
+            })
+            {
+                tamper = change;
+                Fails("Spent", () => Accept(there, "Jellyfin", code), why);
+            }
+            tamper = null;
+            Fails("Spent", () => there.Accept("Jellyfin", code, false, (_, _) => Task.FromResult<string?>("forged")).GetAwaiter().GetResult(), "a server that does not prove the key");
+            var off = PairKeys.Prove(before.Join.Token, "join", "Jellyfin 2", new string('A', 86));
+            Fails("Spent", () => here.Join(new("Jellyfin 2", new string('A', 86), off)), "a half that is not a point of the curve");
+            check(!b.Config.Enabled && a.Peer("Jellyfin 2") == before, "nothing changes on either side");
+            check(Accept(there, "Jellyfin", code[..20] + "\n " + code[20..]) == "Jellyfin", "a code split by a chat");
             check(b.Config.Name == "Jellyfin 2" && waiting.IsCompleted, "the second server takes the name that it was given");
-            Fails("CodeUsed", () => there.Accept("Jellyfin", code), "the same code twice");
-            foreach (var bad in new[] { null, "", "hello", "PSYNC1-", "PSYNC1-e30", code[..^9] })
-                Fails("Code", () => there.Accept("Jellyfin", bad), "not a code: " + bad);
+            Fails("Spent", () => Accept(there, "Jellyfin", code), "the same code twice");
+            check(a.Peer("Jellyfin 2") is { Join: null } used && used.Secret != before.Secret && used.Secret == b.Peer("Jellyfin")!.Secret && !inside.Contains(used.Secret), "both have worked out the same key, which was not in the code");
+            Fails("CodeOld", () => Accept(there, "Jellyfin", "PSYNC1-e30"), "one of an earlier version, with the key in it");
+            foreach (var bad in new[] { null, "", "hello", "PSYNC2-", "PSYNC2-e30", code[..^9] })
+                Fails("Code", () => Accept(there, "Jellyfin", bad), "not a code: " + bad);
 
             static bool Talks(SyncStore from, SyncStore to)
             {
@@ -65,15 +95,17 @@ static class SetupChecks
 
             var again = here.Renew("Jellyfin", "Jellyfin 2", "https://a.test");
             check(!Talks(a, b), "a new code replaces the old one");
-            there.Accept("", again);
+            var newest = here.Renew("Jellyfin", "Jellyfin 2", "https://a.test");
+            Fails("Spent", () => Accept(there, "", again), "one that another replaces");
+            Accept(there, "", newest);
             check(Talks(a, b) && Talks(b, a) && b.Config.Peers!.Length == 1 && b.Config.Name == "Salon", "and the other server only updates it");
 
             // A third one that calls itself as the first.
             var c = new SyncStore(Folder("c"));
             var third = new SyncSetup(c);
-            third.Accept("Jellyfin", new SyncSetup(b).Add("", "Jellyfin 3", "https://c.test", "https://b.test"));
+            Accept(third, "Jellyfin", new SyncSetup(b).Add("", "Jellyfin 3", "https://c.test", "https://b.test"));
             check(c.Config.Name == "Jellyfin" && c.Peer("Salon")!.As == "Jellyfin 3" && Talks(b, c) && Talks(c, b) && Talks(a, b), "three in a row");
-            third.Accept("", here.Add("", "Tercero", "https://c.test", "https://a.test"));
+            Accept(third, "", here.Add("", "Tercero", "https://c.test", "https://a.test"));
             check(c.Config.Name == "Tercero" && Talks(a, c) && Talks(c, a) && Talks(b, c) && Talks(c, b), "the clash of names is solved without touching the rest");
 
             Fails("NameTaken", () => here.Add("", "tercero", "https://d.test", "https://a.test"), "a name twice");
@@ -104,6 +136,46 @@ static class SetupChecks
             here.Match("", "Tercero", false);
             check(a.Config.Peers!.All(p => !p.Match) && a.Peer("Tercero")!.Url == "https://newer.test", "and no longer");
             Fails("Gone", () => here.Match("", "None", true), "a server that is not there");
+
+            // A server without HTTPS, only when the administrator accepts it on each side.
+            var (e, f) = (new SyncStore(Folder("e")), new SyncStore(Folder("f")));
+            var (safe, bare) = (new SyncSetup(e), new SyncSetup(f));
+            (routes["https://e.test"], routes["http://f.test:5946"]) = (safe, bare);
+            Fails("Http", () => safe.Add("E", "F", "http://f.test:5946", "https://e.test"), "not by default");
+            Fails("Address", () => safe.Add("E", "F", "ftp://f.test", "https://e.test", true), "nor anything else");
+            var inviting = safe.Add("E", "F", "http://f.test:5946/web/#/home", "https://e.test", true);
+            check(e.Peer("F") is { Url: "http://f.test:5946", AllowHttp: true } && SyncConfig.Load(Path.Combine(root.FullName, "e")).Peers!.Single().AllowHttp, "accepted");
+            Accept(bare, "F", inviting);
+            check(f.Peer("E") is { AllowHttp: false } && Talks(e, f) && Talks(f, e), "the one without HTTPS needs no permission to call the other");
+            var back = bare.Renew("", "E", "http://f.test:5946", true);
+            Fails("CodeHttp", () => Accept(safe, "", back), "a code says where it leads");
+            check(!Talks(e, f), "and nothing changes until it is accepted");
+            Accept(safe, "", back, true);
+            check(Talks(e, f) && e.Config.Peers!.Length == 1 && e.Peer("F")!.AllowHttp, "then it does");
+            Fails("Http", () => safe.AddPlain("", "G", "http://g.test"), "never without the plugin, since a session would travel in the clear");
+            safe.Move("", "F", "https://f.test");
+            check(e.Peer("F") is { Url: "https://f.test", AllowHttp: false } && Talks(e, f), "with HTTPS the permission goes away");
+            Fails("Http", () => safe.Move("", "F", "http://f.test"), "and it is asked for again");
+            check(!new SyncPeer("F", "http://f.test", SyncStore.Secret()).Valid(), "by hand it needs the permission too");
+
+            // A code that waited too long, also after a restart.
+            var tardy = safe.Add("", "Tardy", "https://t.test", "https://e.test");
+            var pending = SyncConfig.File(Path.Combine(root.FullName, "e"));
+            var expires = e.Peer("Tardy")!.Join!.Expires;
+            check(expires > DateTimeOffset.UtcNow.AddHours(23) && new SyncStore(Path.Combine(root.FullName, "e")).Peer("Tardy")!.Join == e.Peer("Tardy")!.Join, "a day, and it survives a restart");
+            var file0 = JsonSerializer.Deserialize<SyncConfig>(File.ReadAllBytes(pending))!;
+            File.WriteAllText(pending, JsonSerializer.Serialize(file0 with { Peers = [.. file0.Peers!.Select(p => p.Join == null ? p : p with { Join = p.Join with { Expires = DateTimeOffset.UtcNow.AddMinutes(-1) } })] }));
+            routes["https://e.test"] = new SyncSetup(new SyncStore(Path.Combine(root.FullName, "e")));
+            Fails("Spent", () => Accept(new SyncSetup(new SyncStore(Folder("t"))), "T", tardy), "one that has expired");
+            // What is wrong here is found before the code is spent.
+            var full = here.Add("", "Fourth", "https://z.test", "https://a.test");
+            var busy = new SyncSetup(new SyncStore(Folder("z")));
+            busy.AddPlain("Z", "Plain", "https://a.test");
+            Fails("AddressTaken", () => Accept(busy, "Z", full), "an address that is already there");
+            check(a.Peer("Fourth")!.Join != null, "the code is still good");
+            busy.Remove("Z", "Plain");
+            Accept(busy, "Z", full);
+            check(a.Peer("Fourth")!.Join == null, "and it can be used after correcting that");
 
             // What was already in the file, written by hand, does not change.
             var folder = Folder("hand");

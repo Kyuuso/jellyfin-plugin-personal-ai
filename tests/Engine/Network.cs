@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Net;
 using System.Reflection;
 using System.Security.Claims;
@@ -131,6 +132,7 @@ internal sealed class Site
         var (ticket, _) = ((DeviceTicket, DateTimeOffset))pending[User.Id]!;
         pending[User.Id] = (ticket, DateTimeOffset.UnixEpoch);
     }
+    internal Task<string> Accept(string code) => new SyncSetup(Store).Accept("", code, false, (url, answer) => Engine.Join(url, answer, default));
     internal string Disk() => string.Join("\n", Directory.GetFiles(_folder, "*", SearchOption.AllDirectories).Select(File.ReadAllText));
 
     internal sealed class Movie(Site site) : MediaBrowser.Controller.Entities.Movies.Movie { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
@@ -267,8 +269,16 @@ internal sealed class Site
         if (!Online || !to.Online) throw new HttpRequestException("Off");
         // What anybody can see of a server.
         if (request.Method == HttpMethod.Get)
-            return request.RequestUri!.AbsolutePath == "/AI/profile.js" ? new(HttpStatusCode.OK) { Content = new StringContent("", null, "text/javascript") }
+            return request.RequestUri!.AbsolutePath == "/AI/Pair" ? new(to.Old ? HttpStatusCode.NotFound : HttpStatusCode.NoContent)
+                : request.RequestUri!.AbsolutePath == "/AI/profile.js" ? new(HttpStatusCode.OK) { Content = new StringContent("", null, "text/javascript") }
                 : new(HttpStatusCode.OK) { Content = new StringContent($$"""{"ServerName":"{{to.Name}}","Version":"12.4.0","Id":"{{to.Name}}"}""", null, "application/json") };
+        if (request.RequestUri!.AbsolutePath == "/AI/Pair")
+        {
+            var said = await request.Content!.ReadAsStringAsync();
+            Sent.Add(said);
+            try { return new(HttpStatusCode.OK) { Content = JsonContent.Create(new PairRequest(Proof: new SyncSetup(to.Store).Join(JsonSerializer.Deserialize<PairRequest>(said)!))) }; }
+            catch (SetupException) { return new(HttpStatusCode.Unauthorized); }
+        }
         if (!to.Engine.Channels.TryGetValue(request.Headers.GetValues("X-Sync-Peer").Single(), out var channel)) return new(HttpStatusCode.Unauthorized);
         var action = request.RequestUri!.Segments[^1];
         var session = Guid.ParseExact(request.Headers.GetValues("X-Sync-Session").Single(), "N");

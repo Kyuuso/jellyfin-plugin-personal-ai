@@ -3,14 +3,18 @@ const t = (obj, key) => obj?.[key] ?? obj?.[key[0].toLowerCase() + key.slice(1)]
 
 const errors = {
     Address: 'Esa dirección no es válida. Cópiala de la barra del navegador, por ejemplo https://jellyfin.ejemplo.com.',
-    Http: 'La dirección tiene que empezar por https:// y tener un certificado válido. Por http el historial viajaría sin protección.',
+    Http: 'La dirección tiene que empezar por https:// y tener un certificado válido.',
+    CodeHttp: 'El servidor de ese código no tiene https.',
     Self: 'Esa es la dirección de este mismo servidor. Escribe la del otro.',
     Name: 'Usa un nombre de hasta 64 letras o números, sin tildes, eñes ni comas.',
     NameTaken: 'Ya hay un servidor con ese nombre. Elige otro. Si es el mismo servidor con otra dirección, usa «Cambiar dirección».',
     AddressTaken: 'Ese servidor ya está en la lista.',
     Full: 'Has llegado al máximo de 16 servidores.',
-    Code: 'El código no está completo o no es de Personal Sync & AI. Cópialo entero, desde PSYNC1- hasta el final.',
-    CodeUsed: 'Ese código ya se ha usado aquí. El servidor está en la lista.',
+    Code: 'El código no está completo o no es de Personal Sync & AI. Cópialo entero, desde PSYNC2- hasta el final.',
+    CodeOld: 'Ese código es de una versión anterior. Los dos servidores necesitan la 2.7. Actualizadlos y pide otro código.',
+    Spent: 'Ese código ya se ha usado, ha caducado o hay otro más nuevo. Pide otro.',
+    NoAnswer: 'El servidor que creó el código no responde. Comprueba que está encendido y que se puede abrir desde aquí, e inténtalo de nuevo.',
+    Old: 'Ese servidor tiene una versión anterior a la 2.7 y no puede usar los códigos nuevos. Su administrador tiene que actualizar el plugin antes. La conexión actual sigue funcionando.',
     CodeOwn: 'Ese código lo has creado en este servidor. Tiene que pegarlo el administrador del otro.',
     Service: 'Comprueba el identificador. No puede llevar espacios, y el de AniList son solo números.',
     Gone: 'Ese servidor ya no está en la lista. Actualiza la página.',
@@ -30,7 +34,8 @@ const matches = {
 // What to say, how it looks and what to do about it.
 const states = {
     Ready: ['good', 'Conectado'],
-    Waiting: ['wait', 'Falta el otro servidor', 'Su administrador tiene que pegar allí el código, en Panel de control → Personal Sync & AI → Tengo un código. Si se ha perdido, crea otro.'],
+    Waiting: ['wait', 'Falta el otro servidor', 'Su administrador tiene que pegar allí el código, en Panel de control → Personal Sync & AI → Tengo un código. Sirve una vez y caduca en 24 horas. Si hace falta, crea otro.'],
+    Old: ['wait', 'Hay que actualizarlo', 'Ese servidor tiene una versión del plugin anterior a la 2.7. Cuando su administrador lo actualice, crea otro código.'],
     Offline: ['bad', 'No responde', 'Comprueba que está encendido y que se puede abrir desde Internet.'],
     Unknown: ['bad', 'Dirección no encontrada', 'Ese dominio no existe o no se puede consultar ahora. Revisa que esté bien escrito.'],
     Certificate: ['bad', 'Certificado no válido', 'El certificado HTTPS de ese servidor ha caducado o no es de confianza. Su administrador tiene que renovarlo.'],
@@ -53,6 +58,9 @@ const guides = {
     }
 };
 
+const insecure = url => /^\s*http:\/\//i.test(url || '');
+const accepting = 'Lo que se envían los dos plugins va cifrado con su propia clave, así que nadie puede leer ni cambiar el historial. Quien esté en medio sí puede ver los nombres de los servidores y cuándo se conectan.\nSi se puede, es mejor que su administrador active https.';
+
 export default function (view) {
     const body = view.querySelector('.ps-body');
     let info, showing = 0, open = new Set(), secret;
@@ -64,7 +72,10 @@ export default function (view) {
             headers: { Authorization: 'MediaBrowser Token="' + client.accessToken() + '"', 'Content-Type': 'application/json' },
             body: operation && JSON.stringify(data || {})
         });
-        if (response.status === 409) throw Error(errors[t(await response.json(), 'Error')] || 'No se ha podido guardar el cambio.');
+        if (response.status === 409) {
+            const code = t(await response.json(), 'Error');
+            throw Object.assign(Error(errors[code] || 'No se ha podido guardar el cambio.'), { code });
+        }
         if (response.status === 401 || response.status === 403) throw Error('Entra con una cuenta de administrador.');
         if (!response.ok) throw Error('Jellyfin no ha respondido como se esperaba. Actualiza la página e inténtalo de nuevo.');
         return response.status === 204 ? undefined : response.json();
@@ -157,6 +168,12 @@ export default function (view) {
         return t(info, 'Own') || (/^https:/.test(here) ? here : '');
     }
 
+    // Undefined when the administrator does not want an address without HTTPS.
+    function agree(which, ...urls) {
+        if (!urls.some(insecure)) return false;
+        return confirm('¿Usar ' + which + ' sin https?\n' + accepting) || undefined;
+    }
+
     async function refresh(message) {
         const turn = ++showing;
         const fresh = await call();
@@ -239,6 +256,7 @@ export default function (view) {
         pill.setAttribute('role', 'status');
         make(row, 'div', t(item, 'Url') + ' · ' + (plugin ? 'con el plugin' : 'sin el plugin') + ' · '
             + (accounts === 0 ? 'ninguna cuenta vinculada' : accounts === 1 ? '1 cuenta vinculada' : accounts + ' cuentas vinculadas'), 'ps-soft');
+        if (insecure(t(item, 'Url'))) make(row, 'div', 'Sin https. El historial va cifrado entre los dos plugins, pero se ve cuándo se conectan.', 'ps-soft');
         const help = make(row, 'p', '', 'ps-soft');
         help.hidden = true;
         const allowed = plugin && match(row, item) || make(null, 'div');
@@ -316,7 +334,9 @@ export default function (view) {
         const result = make(box, 'div');
         const search = button(box, 'Buscar', async () => {
             result.replaceChildren();
-            const found = await call('Look', { Url: url.value });
+            const http = agree('ese servidor', url.value);
+            if (http === undefined) return;
+            const found = await call('Look', { Url: url.value, Http: http || undefined });
             const state = t(found, 'State');
             if (state !== 'Found') { const [, title, advice] = states[state]; note(result, 'bad', title + '. ' + advice); return; }
             url.value = t(found, 'Url');
@@ -324,12 +344,24 @@ export default function (view) {
             url.addEventListener('input', () => { result.replaceChildren(); search.hidden = false; cancel.hidden = false; }, { once: true });
             search.hidden = cancel.hidden = true;
             const plugin = t(found, 'Plugin');
+            if (!plugin && insecure(url.value)) {
+                note(result, 'bad', 'Ese Jellyfin no tiene el plugin ni https. Sin el plugin, la sesión de cada persona viajaría sin cifrar, así que su administrador tiene que instalar el plugin o activar https.');
+                button(result, 'Cancelar', close);
+                return;
+            }
+            if (plugin && !t(found, 'Pairs')) {
+                note(result, 'wait', 'Encontrado, pero su plugin es anterior a la 2.7. Su administrador tiene que actualizarlo. Después, vuelve a buscarlo.');
+                button(result, 'Cancelar', close);
+                return;
+            }
             note(result, 'good', 'Encontrado: Jellyfin ' + t(found, 'Version') + (plugin ? ', con el plugin.' : ', sin el plugin.'));
             if (!plugin) make(result, 'p', 'También sirve así: cada persona entra con su cuenta de ese servidor mediante Conexión rápida. Si su administrador puede instalar el plugin, es mejor hacerlo antes, porque se sincroniza más rápido y pide elegir si hay cambios en los dos lados.', 'ps-soft');
             const name = field(result, 'Nombre para reconocerlo', t(found, 'Name'), 'Lo verán las personas de este servidor. Sin tildes ni comas.');
-            const mine = plugin && field(result, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí. Tiene que abrirse desde Internet con https.');
+            const mine = plugin && field(result, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí. Tiene que abrirse desde Internet, mejor con https.');
             if (plugin) button(result, 'Crear código', async () => {
-                const made = await call('Add', { Name: name.value, Url: url.value, Own: mine.value });
+                const bare = agree('este servidor', mine.value);
+                if (bare === undefined) return;
+                const made = await call('Add', { Name: name.value, Url: url.value, Own: mine.value, Http: http || bare || undefined });
                 await refresh();
                 code(t(made, 'Code'), name.value.trim());
             }, 'ps-main');
@@ -349,7 +381,7 @@ export default function (view) {
         const box = document.createElement('div');
         box.className = 'ps-panel';
         make(box, 'h3', 'Envía este código al administrador de ' + name);
-        const area = field(box, 'Código', text, 'Envíalo en privado. Quien lo tenga puede conectarse en nombre de ese servidor.', 'area');
+        const area = field(box, 'Código', text, 'Envíalo en privado. Sirve una sola vez y caduca en 24 horas. No lleva ninguna clave: la crean los dos servidores al conectarse.', 'area');
         area.readOnly = true;
         area.addEventListener('focus', () => area.select());
         const steps = make(box, 'ol');
@@ -366,9 +398,15 @@ export default function (view) {
     function accept(box, close) {
         make(box, 'h3', 'Tengo un código');
         const text = field(box, 'Pega el código que te han enviado', '', 'Acéptalo solo si conoces a quien te lo ha dado: su servidor verá lo que compartan las cuentas que se vinculen.', 'area');
-        text.placeholder = 'PSYNC1-…';
+        text.placeholder = 'PSYNC2-…';
         button(box, 'Conectar', async () => {
-            const added = await call('Accept', { Code: text.value });
+            let added;
+            try { added = await call('Accept', { Code: text.value }); }
+            catch (error) {
+                if (error.code !== 'CodeHttp') throw error;
+                if (!agree('ese servidor', 'http://')) return;
+                added = await call('Accept', { Code: text.value, Http: true });
+            }
             await refresh('Has añadido ' + t(added, 'Name') + '.');
         }, 'ps-main');
         button(box, 'Cancelar', close);
@@ -379,7 +417,9 @@ export default function (view) {
         make(box, 'p', 'El anterior deja de servir. Hasta que su administrador pegue el nuevo, los dos servidores no se sincronizan. Las cuentas vinculadas se conservan.', 'ps-soft');
         const mine = field(box, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí.');
         button(box, 'Crear código', async () => {
-            const made = await call('Renew', { Name: name, Own: mine.value });
+            const http = agree('este servidor', mine.value);
+            if (http === undefined) return;
+            const made = await call('Renew', { Name: name, Own: mine.value, Http: http || undefined });
             await refresh();
             code(t(made, 'Code'), name);
         }, 'ps-main');
@@ -391,7 +431,9 @@ export default function (view) {
         make(box, 'h3', 'Cambiar la dirección de ' + name);
         const url = field(box, 'Nueva dirección', t(item, 'Url'), 'Las cuentas vinculadas se conservan.');
         button(box, 'Guardar', async () => {
-            await call('Move', { Name: name, Url: url.value });
+            const http = agree('ese servidor', url.value);
+            if (http === undefined) return;
+            await call('Move', { Name: name, Url: url.value, Http: http || undefined });
             await refresh('Dirección guardada.');
         }, 'ps-main');
         button(box, 'Cancelar', close);

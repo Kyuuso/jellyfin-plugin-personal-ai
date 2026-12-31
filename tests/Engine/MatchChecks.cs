@@ -168,11 +168,11 @@ static class MatchChecks
             // An administrator removes the server, and both add it again.
             a.Engine.Decline(a.User.Id, a.Account.Links[0].Id);
             await a.Engine.Disconnect(a.User.Id, a.Account.Links[0].Id, default);
-            var (here, there) = (new SyncSetup(a.Store), new SyncSetup(b.Store));
+            var here = new SyncSetup(a.Store);
             here.Remove("", "B");
             here.Service("", "Trakt", "id", null);
             await a.Engine.Match(default);
-            there.Accept("", here.Add("", "B", "https://b.test", "https://a.test"));
+            await b.Accept(here.Add("", "B", "https://b.test", "https://a.test"));
             check(b.Store.Peer("A")!.Match && !a.Store.Peer("B")!.Match, "a new code keeps what the other administrator chose");
             here.Match("", "B", true);
             a.Engine.Rematch();

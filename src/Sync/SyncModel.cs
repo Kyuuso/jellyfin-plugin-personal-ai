@@ -6,8 +6,10 @@ using System.Text.RegularExpressions;
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 // "As" is the name that this server has there, when it is not the one of the configuration.
+// With "AllowHttp", an administrator accepts an address without HTTPS. The messages are encrypted anyway, see PeerChannel.
+// With "Join", the other administrator has not used the code yet, and until then nobody else has the secret.
 // With "Match", the accounts of the same person on both servers are linked by themselves. See SyncMatch.
-internal sealed record SyncPeer(string Name, string Url, string Secret, string? As = null, bool Match = false)
+internal sealed record SyncPeer(string Name, string Url, string Secret, string? As = null, bool Match = false, bool AllowHttp = false, PeerJoin? Join = null)
 {
     internal string Local(SyncConfig config) => As ?? config.Name;
 
@@ -23,8 +25,11 @@ internal sealed record SyncPeer(string Name, string Url, string Secret, string? 
         && name.All(c => c >= ' ' && c <= '~' && c != ',') && name.Trim() == name;
 
     internal bool Valid() => ValidName(Name) && Key().Length >= 32 && As != Name && (As == null || ValidName(As))
-        && Uri.TryCreate(Url, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
+        && Uri.TryCreate(Url, UriKind.Absolute, out var uri) && (uri.Scheme == "https" || (AllowHttp && uri.Scheme == "http")) && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
 }
+
+// What this server keeps of a code until it is used, once.
+internal sealed record PeerJoin(string Token, string Pair, DateTimeOffset Expires);
 
 internal sealed record SyncConfig(bool Enabled = false, string Name = "", SyncPeer[]? Peers = null, ProviderOptions? Providers = null,
     CompatServer[]? Jellyfin = null)

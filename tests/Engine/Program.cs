@@ -29,7 +29,7 @@ async Task Setup()
     using var net = new Network(2, "A", "B", "C");
     var (a, b, c) = (net.Sites["A"], net.Sites["B"], net.Sites["C"]);
     await net.Link(a, b);
-    var (here, there) = (new SyncSetup(a.Store), new SyncSetup(b.Store));
+    var here = new SyncSetup(a.Store);
     var open = a.Engine.Channels["C"];
     Check(await a.Engine.Check("B", default) == "Ready" && await a.Engine.Check("None", default) == "Gone", "a server that answers");
     b.Online = false;
@@ -42,7 +42,13 @@ async Task Setup()
     await net.Poll();
     Shows(net, 1, "A=20 B=0 C=0", "and nothing goes through meanwhile");
     // B knows A by the address where it is, which the code repeats.
-    there.Accept("", code);
+    b.Sent.Clear();
+    a.Online = false;
+    try { await b.Accept(code); Check(false, "the server of the code is off"); } catch (SetupException ex) { Check(ex.Message == "NoAnswer" && a.Store.Peer("B")!.Join != null, "off: " + ex.Message); }
+    a.Online = true;
+    await b.Accept(code);
+    Check(b.Sent.Count == 1 && !b.Sent[0].Contains(b.Store.Peer("A")!.Secret) && b.Store.Peer("A")!.Secret == a.Store.Peer("B")!.Secret, "the key does not travel");
+    try { await c.Accept(code); Check(false, "used twice"); } catch (SetupException ex) { Check(ex.Message is "Spent" or "AddressTaken", "used twice: " + ex.Message); }
     Check(await a.Engine.Check("B", default) == "Ready" && await b.Engine.Check("A", default) == "Ready", "with the code");
     await net.Poll();
     Shows(net, 1, "A=20 B=20 C=0", "the accounts were still linked");
@@ -55,6 +61,9 @@ async Task Setup()
     Check(await b.Engine.Check("A", default) == "Ready", "on again");
     here.Remove("", "B");
     Check(await b.Engine.Check("A", default) == "Waiting", "a server that was removed cannot get in");
+    a.Old = true;
+    Check(await b.Engine.Check("A", default) == "Old" && (await b.Engine.Look("https://a.test", default)) is { Plugin: true, Pairs: false }, "one that cannot use the new codes");
+    a.Old = false;
     Check(await a.Engine.Check("C", default) == "Ready", "and the others can");
 }
 

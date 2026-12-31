@@ -27,7 +27,7 @@ async function run() {
         const data = JSON.parse(options.body);
         asked.push([operation, data]);
         if (fails) { const code = fails; fails = undefined; return { ok: false, status: 409, json: async () => ({ Error: code }) }; }
-        const body = { Look: found, Check: { State: state, Match: allows }, Add: { Code: 'PSYNC1-secret' }, Renew: { Code: 'PSYNC1-again' }, Accept: { Name: '<img src=x>' } }[operation];
+        const body = { Look: found, Check: { State: state, Match: allows }, Add: { Code: 'PSYNC2-secret' }, Renew: { Code: 'PSYNC2-again' }, Accept: { Name: '<img src=x>' } }[operation];
         return { ok: true, status: body ? 200 : 204, json: async () => body };
     };
     const tick = () => new Promise(resolve => setTimeout(resolve, 15));
@@ -53,7 +53,13 @@ async function run() {
     fails = 'Http';
     await click('Buscar');
     assert.match(view.querySelector('.ps-panel .ps-error').textContent, /https:\/\//);
-    found = { Url: 'https://b.test', State: 'Found', Version: '12.4.0', Plugin: true, Name: 'Amigo' };
+    found = { Url: 'https://b.test', State: 'Found', Version: '12.4.0', Plugin: true, Pairs: false, Name: 'Amigo' };
+    await click('Buscar');
+    assert.ok(/anterior a la 2\.7/.test(view.querySelector('.ps-panel').textContent) && !find('Crear código'), 'an earlier version cannot use the code');
+    await click('Cancelar');
+    await click('Añadir un servidor');
+    input('Dirección del otro Jellyfin').value = 'b.test/web';
+    found.Pairs = true;
     await click('Buscar');
     assert.ok(!view.querySelector('.ps-error') && !find('Buscar'), 'one step at a time');
     assert.equal(input('Dirección del otro Jellyfin').value, 'https://b.test');
@@ -67,13 +73,13 @@ async function run() {
     info = { ...info, Enabled: true, Empty: false, Peers: [{ Name: 'Amigo', Url: 'https://b.test', Accounts: 0 }] };
     await click('Crear código');
     assert.deepEqual(last('Add'), { Name: 'Amigo', Url: 'https://b.test', Own: 'https://a.test' });
-    assert.equal(input('Código').value, 'PSYNC1-secret');
+    assert.equal(input('Código').value, 'PSYNC2-secret');
     await click('Copiar código');
-    assert.equal(copied, 'PSYNC1-secret');
+    assert.equal(copied, 'PSYNC2-secret');
     assert.match(view.querySelector('.ps-server').textContent, /Falta el otro servidor.*ninguna cuenta vinculada.*Tengo un código/);
     assert.ok(view.querySelector('.ps-card>.ps-note').hidden, 'nobody can link an account yet');
     await click('Hecho');
-    assert.doesNotMatch(view.innerHTML, /PSYNC1-secret/, 'the code goes away');
+    assert.doesNotMatch(view.innerHTML, /PSYNC2-secret/, 'the code goes away');
 
     state = 'Ready';
     info.Peers[0].Accounts = 2;
@@ -102,6 +108,43 @@ async function run() {
     answer = true;
     await click('Quitar');
     assert.deepEqual(last('Remove'), { Name: 'Amigo' });
+
+    // Without HTTPS, only after a warning.
+    await click('Añadir un servidor');
+    input('Dirección del otro Jellyfin').value = 'http://b.test:5946/web/';
+    asked = [];
+    answer = false;
+    await click('Buscar');
+    assert.ok(!asked.length && /sin https/.test(question) && /va cifrado/.test(question), 'nothing is asked without a yes');
+    answer = true;
+    found = { Url: 'http://b.test:5946', State: 'Found', Version: '12.4.0', Plugin: false, Name: 'Amigo' };
+    await click('Buscar');
+    assert.deepEqual(last('Look'), { Url: 'http://b.test:5946/web/', Http: true });
+    assert.ok(/no tiene el plugin ni https/.test(view.querySelector('.ps-panel').textContent) && !find('Añadir'), 'a session would travel in the clear');
+    await click('Cancelar');
+    await click('Añadir un servidor');
+    input('Dirección del otro Jellyfin').value = 'http://b.test:5946';
+    found.Plugin = found.Pairs = true;
+    await click('Buscar');
+    input('Dirección de este servidor').value = 'https://a.test';
+    info.Peers[0].Url = 'http://b.test:5946';
+    await click('Crear código');
+    assert.deepEqual(last('Add'), { Name: 'Amigo', Url: 'http://b.test:5946', Own: 'https://a.test', Http: true });
+    assert.match(view.textContent, /una sola vez.*No lleva ninguna clave/);
+    assert.match(view.querySelector('.ps-server').textContent, /Sin https/);
+    await click('Hecho');
+    await click('Tengo un código');
+    input('Pega el código que te han enviado').value = 'PSYNC2-x';
+    answer = false;
+    fails = 'CodeHttp';
+    await click('Conectar');
+    assert.ok(!last('Accept').Http && find('Conectar'));
+    answer = true;
+    fails = 'CodeHttp';
+    await click('Conectar');
+    assert.deepEqual(last('Accept'), { Code: 'PSYNC2-x', Http: true });
+    info.Peers[0].Url = 'https://b.test';
+    await show();
 
     // The accounts with the same Trakt, when both administrators want it.
     const own = () => view.querySelector('.ps-server .ps-switch input');
@@ -143,12 +186,12 @@ async function run() {
 
     // The other side. What comes from a server is never HTML.
     await click('Tengo un código');
-    input('Pega el código que te han enviado').value = 'PSYNC1-x';
+    input('Pega el código que te han enviado').value = 'PSYNC2-x';
     fails = 'Code';
     await click('Conectar');
     assert.match(view.querySelector('.ps-error').textContent, /El código no está completo/);
     await click('Conectar');
-    assert.deepEqual(last('Accept'), { Code: 'PSYNC1-x' });
+    assert.deepEqual(last('Accept'), { Code: 'PSYNC2-x' });
     assert.ok(view.textContent.includes('<img src=x>') && !view.querySelector('img'));
 
     // One without the plugin, and without the key that it needs.

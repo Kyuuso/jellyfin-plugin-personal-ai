@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
-internal sealed record ServerFound(string Url, string State, string? Name = null, string? Version = null, string? Id = null, bool Plugin = false);
+internal sealed record ServerFound(string Url, string State, string? Name = null, string? Version = null, string? Id = null, bool Plugin = false, bool Pairs = false);
 
 internal sealed partial class SyncEngine
 {
@@ -25,8 +25,9 @@ internal sealed partial class SyncEngine
                 { ValueKind: JsonValueKind.String } value && value.GetString() is { Length: > 0 and <= 128 } text ? text : null;
             if (Text("Version") == null || Text("Id") == null) return new(url, "NotJellyfin");
             using var script = await _client.GetAsync(url + "/AI/profile.js", HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
-            return new(url, "Found", Text("ServerName"), Text("Version"), Text("Id"),
-                script.IsSuccessStatusCode && script.Content.Headers.ContentType?.MediaType == "text/javascript");
+            var plugin = script.IsSuccessStatusCode && script.Content.Headers.ContentType?.MediaType == "text/javascript";
+            using var pairs = plugin ? await _client.GetAsync(url + "/AI/Pair", limit.Token).ConfigureAwait(false) : null;
+            return new(url, "Found", Text("ServerName"), Text("Version"), Text("Id"), plugin, pairs?.StatusCode == System.Net.HttpStatusCode.NoContent);
         }
         catch (HttpRequestException ex)
         {
@@ -66,6 +67,22 @@ internal sealed partial class SyncEngine
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return "Offline"; }
         var found = await Look(peer.Url.TrimEnd('/'), ct).ConfigureAwait(false);
-        return found.State != "Found" ? found.State : found.Plugin ? "Waiting" : "NoPlugin";
+        return found.State != "Found" ? found.State : !found.Plugin ? "NoPlugin" : found.Pairs ? "Waiting" : "Old";
+    }
+
+    // Takes the answer to a code to the server that made it.
+    internal async Task<string?> Join(string url, PairRequest request, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(Patience);
+        try
+        {
+            using var answer = await _client.PostAsJsonAsync(url + "/AI/Pair", request, JsonSerializerOptions.Default, limit.Token).ConfigureAwait(false);
+            if (answer.StatusCode == System.Net.HttpStatusCode.Unauthorized) throw new SetupException("Spent");
+            if (!answer.IsSuccessStatusCode) throw new SetupException("NoAnswer");
+            return (await answer.Content.ReadFromJsonAsync<PairRequest>(JsonSerializerOptions.Web, limit.Token).ConfigureAwait(false))?.Proof;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or NotSupportedException
+            || (ex is OperationCanceledException && !ct.IsCancellationRequested)) { throw new SetupException("NoAnswer"); }
     }
 }
