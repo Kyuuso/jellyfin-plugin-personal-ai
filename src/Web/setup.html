@@ -29,11 +29,16 @@
     #personalSyncSetup label{display:block;margin:.8em 0;font-weight:500}
     #personalSyncSetup label small{display:block;font-weight:400;opacity:.8;font-size:.9em}
     #personalSyncSetup :is(input[type=text],input[type=password],textarea){display:block;box-sizing:border-box;width:100%;margin:.3em 0 .2em;padding:.7em;border:1px solid #888;border-radius:.35em;color:inherit;background:rgba(127,127,127,.12);font:inherit}
+    #personalSyncSetup select{display:block;box-sizing:border-box;width:100%;margin:.3em 0 .2em;padding:.7em;border:1px solid #888;border-radius:.35em;color:inherit;background:#2a2a2a;font:inherit}
+    #personalSyncSetup .ps-people{max-height:18em;overflow:auto;margin:.6em 0}
+    #personalSyncSetup .ps-people label{display:flex;margin:.5em .2em}
+    #personalSyncSetup .ps-people input{flex:none}
+    #personalSyncSetup .ps-people input:disabled+span{opacity:.65}
     #personalSyncSetup textarea{font:.92em/1.5 monospace;resize:vertical;min-height:6.5em}
     #personalSyncSetup button{font:inherit;color:inherit;border:0;border-radius:.35em;background:rgba(127,127,127,.25);padding:.6em 1.1em;cursor:pointer;margin:.6em .5em 0 0}
     #personalSyncSetup button.ps-main{background:#006c98;color:#fff}
     #personalSyncSetup button.ps-small{font-size:.9em;padding:.4em .85em}
-    #personalSyncSetup :is(button,input,textarea,summary,a):focus-visible,#personalSyncSetup button:hover{outline:2px solid #00a4dc}
+    #personalSyncSetup :is(button,input,select,textarea,summary,a):focus-visible,#personalSyncSetup button:hover{outline:2px solid #00a4dc}
     #personalSyncSetup button:disabled{opacity:.55;cursor:default}
     #personalSyncSetup details{border-top:1px solid rgba(127,127,127,.3)}
     #personalSyncSetup details[open]{padding-bottom:1em}

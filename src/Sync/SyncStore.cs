@@ -55,7 +55,7 @@ internal sealed class SyncStore
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
                     Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
-                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Files: not null, Titles: not null, Replays: not null, Fixes: not null, Plain: not null, Pending: not null, Offline: not null, Declined: not null }
+                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Files: not null, Titles: not null, Replays: not null, Fixes: not null, Plain: not null, Pending: not null, Offline: not null, Declined: not null, Proposed: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
@@ -175,10 +175,10 @@ internal sealed class SyncStore
                 || a.Invites.Any(i => i.Expires > DateTimeOffset.UtcNow)
                 || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
             // Who the user is, and what they refused, is not history. Nothing else of the account is needed any more.
-            if (a.Trakt != null || a.Declined.Count > 0)
+            if (a.Trakt != null || a.Declined.Count > 0 || a.Proposed.Count > 0)
             {
                 if (a.Revision == 0 && a.Local.Count == 0 && a.Applied.Count == 0 && a.Baseline.Count == 0 && a.PastDeliveries.Count == 0) return;
-                var rest = new SyncAccount { Trakt = a.Trakt, Declined = a.Declined };
+                var rest = new SyncAccount { Trakt = a.Trakt, Declined = a.Declined, Proposed = a.Proposed };
                 try { Persist(owner, JsonSerializer.SerializeToUtf8Bytes(rest)); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -229,7 +229,7 @@ internal sealed class SyncStore
         {
             ct.ThrowIfCancellationRequested();
             var now = DateTimeOffset.UtcNow;
-            var expired = a.Invites.Any(i => i.Expires <= now) || a.Drafts.Any(d => d.Expires <= now);
+            var expired = a.Invites.Any(i => i.Expires <= now) || a.Drafts.Any(d => d.Expires <= now) || a.Proposed.Any(p => p.Expires <= now);
             if (!expired && !_cleanup.ContainsKey(owner)) continue;
             try
             {
@@ -284,6 +284,7 @@ internal sealed class SyncStore
             var account = original == null ? new SyncAccount() : JsonSerializer.Deserialize<SyncAccount>(original)!;
             account.Invites.RemoveAll(i => i.Expires <= DateTimeOffset.UtcNow);
             account.Drafts.RemoveAll(d => d.Expires <= DateTimeOffset.UtcNow);
+            account.Proposed.RemoveAll(p => p.Expires <= DateTimeOffset.UtcNow);
             var result = action(account);
             // A successful poll updates the live status, but is not itself a durable change.
             var last = account.LastSync;

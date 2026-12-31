@@ -18,6 +18,8 @@ namespace Jellyfin.Plugin.PersonalAI.Sync;
 internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager library, IUserDataManager data,
     ISessionManager sessions, IDbContextFactory<JellyfinDbContext> database, SyncStore store)
 {
+    internal User[] People() => [.. users.GetUsers().OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase)];
+
     internal User? Owner(Guid id)
     {
         var user = users.GetUserById(id);

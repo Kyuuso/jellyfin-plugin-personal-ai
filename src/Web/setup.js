@@ -21,6 +21,19 @@ const errors = {
     Broken: 'El archivo sync.json tiene un error. Corrígelo y actualiza la página.',
     Invalid: 'El archivo sync.json contiene datos que no son válidos. Corrígelo a mano y actualiza la página.',
     Empty: 'Añade antes un servidor o un servicio.',
+    Unable: 'Esa cuenta no puede sincronizarse ahora: está desactivada, fuera de su horario o sin acceso remoto o a todos los dispositivos.',
+    Many: 'Puedes proponer hasta 100 personas a la vez.',
+    LinkedHere: 'Esa cuenta tuya ya está vinculada con ese servidor.',
+    LinkedThere: 'Esa persona ya está vinculada con otra cuenta de aquí.',
+    RefusedHere: 'Esa persona se desvinculó. Solo ella puede permitirlo otra vez, desde su perfil.',
+    RefusedThere: 'Esa persona se desvinculó en el otro servidor. Solo ella puede permitirlo otra vez, desde su perfil.',
+    Busy: 'Esa cuenta tiene otra vinculación a medias. Inténtalo dentro de 10 minutos.',
+    Withdrawn: 'El otro administrador ha retirado esa propuesta o ha caducado. Pulsa «Comprobar» para ver las que quedan.',
+    OldLink: 'El otro servidor necesita la versión 2.8 para vincular cuentas desde aquí.',
+    TooLarge: 'El historial de esa persona no cabe en un solo intercambio, así que no se puede combinar.',
+    NoLink: 'No se ha podido comparar el historial porque algún servidor no responde. No se ha vinculado nada. Inténtalo de nuevo.',
+    Retry: 'Algo ha cambiado mientras tanto, por ejemplo porque esa persona está viendo algo. No se ha vinculado. Vuelve a pulsar «Ver cambios».',
+    Linking: 'El otro servidor no ha confirmado todavía. Se terminará solo en unos minutos.',
     Disk: 'Jellyfin no ha podido guardar el cambio. Comprueba el espacio y los permisos de su carpeta de datos.'
 };
 
@@ -236,7 +249,7 @@ export default function (view) {
         };
         if (!peers.length && !plain.length) make(list, 'p', 'Todavía no hay ninguno. Añade el Jellyfin de un amigo o tu otro servidor. Se comparte lo visto y por dónde va cada título, nunca los archivos ni las contraseñas.', 'ps-soft');
         // Once a server answers, what is missing is on the side of each person.
-        const next = note(card, '', 'Siguiente paso: cada persona vincula su propia cuenta desde su perfil, en Personal Sync & AI → Sincronización entre cuentas. ');
+        const next = note(card, '', 'Siguiente paso: cada persona vincula su propia cuenta desde su perfil, en Personal Sync & AI → Sincronización entre cuentas. Si no lo van a hacer, usa «Vincular cuentas» y hazlo tú con el otro administrador. ');
         link(next, 'Abrir mi perfil', '#/userprofile?userId=' + window.ApiClient.getCurrentUserId(), false);
         next.hidden = true;
         list.after(next);
@@ -260,6 +273,8 @@ export default function (view) {
         const help = make(row, 'p', '', 'ps-soft');
         help.hidden = true;
         const allowed = plugin && match(row, item) || make(null, 'div');
+        const offer = make(row, 'div');
+        let offers = [], links;
         let later;
         const check = async again => {
             clearTimeout(later);
@@ -280,9 +295,17 @@ export default function (view) {
             allowed.dataset.kind = look || '';
             allowed.hidden = !told;
             if (state === 'Ready') ready(item);
+            [offers, links] = [t(answer, 'Proposed') || [], t(answer, 'Links')];
+            offer.replaceChildren();
+            if (offers.length) {
+                note(offer, 'wait', name + ' propone vincular a ' + (offers.length > 3 ? offers.length + ' personas' : offers.map(o => t(o, 'Name')).join(', ')) + '. Tú dices quién es cada una aquí.');
+                button(offer, 'Revisar propuesta', review, 'ps-small ps-main');
+            }
             // The other administrator may be using the code now.
             if (state === 'Waiting') later = setTimeout(() => { if (row.isConnected && !view.classList.contains('hide')) check(true); }, 10000);
         };
+        const review = () => people(name, () => offers, links, show);
+        if (plugin && t(info, 'Enabled')) button(row, 'Vincular cuentas', review, 'ps-small');
         if (t(info, 'Enabled')) button(row, 'Comprobar', () => check(), 'ps-small');
         if (plugin) {
             button(row, 'Crear otro código', () => show((box, close) => renew(box, close, name)), 'ps-small');
@@ -295,6 +318,86 @@ export default function (view) {
             await refresh('Has quitado ' + name + '.' + (plugin ? ' Su administrador también puede quitar este servidor del suyo.' : ''));
         }, 'ps-small');
         return check;
+    }
+
+    // For the people who will not link their accounts. Each administrator says who is who on their own server.
+    async function people(name, offers, links, show) {
+        const users = await call('People', { Name: name });
+        const plain = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+        show((box, close) => {
+            make(box, 'h3', 'Vincular cuentas con ' + name);
+            make(box, 'p', 'Para quien no vaya a hacerlo desde su perfil. Se combina todo lo que ha visto en los dos servidores, y desvincular después no lo deshace. Avisa antes a cada persona.', 'ps-soft');
+            if (links === 'Old') note(box, 'wait', name + ' necesita la versión 2.8 del plugin. Puedes dejar preparada tu propuesta, y su administrador la verá cuando actualice.');
+            const waiting = offers();
+            if (waiting.length) {
+                make(box, 'h3', 'Lo que propone ' + name);
+                for (const offer of waiting) receive(box, name, offer, users, plain);
+            }
+            make(box, 'h3', waiting.length ? 'O propón tú a los tuyos' : 'Propón a los tuyos');
+            make(box, 'p', 'Marca a quién quieres vincular. El administrador de ' + name + ' verá solo esos nombres y dirá quién es cada persona allí.', 'ps-soft');
+            const list = make(box, 'div', '', 'ps-people'), picks = [];
+            for (const user of users) {
+                const state = t(user, 'State'), who = t(user, 'Who');
+                const label = make(list, 'label', '', 'ps-switch');
+                const input = make(label, 'input');
+                input.type = 'checkbox';
+                input.checked = state === 'Proposed';
+                input.disabled = !!state && state !== 'Proposed';
+                make(label, 'span', t(user, 'Name') + ({ Linked: who ? ' · vinculada con «' + who + '»' : ' · ya vinculada', Refused: ' · se desvinculó, solo ella puede volver',
+                    Unable: ' · no puede sincronizarse ahora', Proposed: ' · propuesta, falta que la acepten' }[state] || ''));
+                if (!input.disabled) picks.push([input, user]);
+            }
+            const had = picks.filter(([input]) => input.checked).length;
+            if (picks.length) button(box, 'Guardar propuesta', async () => {
+                const chosen = picks.filter(([input]) => input.checked).map(([, user]) => user);
+                if (!chosen.length && !had) throw Error('Marca al menos a una persona.');
+                if (chosen.length && !confirm('¿Proponer a ' + name + ' que vincule a ' + chosen.map(u => t(u, 'Name')).join(', ') + '?\nSi su administrador acepta, lo que haya visto cada una pasará también a ese servidor. Avísales antes.')) return;
+                await call('Propose', { Name: name, Users: chosen.map(u => t(u, 'Id')) });
+                await refresh(chosen.length ? 'Propuesta guardada durante 30 días. El administrador de ' + name + ' la verá en su panel, en Personal Sync & AI, y elegirá quién es cada persona.' : 'Has retirado la propuesta.');
+            }, 'ps-main');
+            button(box, 'Cerrar', close);
+        });
+    }
+
+    // A name that is the same is only a suggestion: it can be another person.
+    function receive(box, name, offer, users, plain) {
+        const who = t(offer, 'Name'), free = users.filter(u => !t(u, 'State') || t(u, 'State') === 'Proposed');
+        const row = make(box, 'div', '', 'ps-panel');
+        const label = make(row, 'label', '«' + who + '» de ' + name + ' es aquí:');
+        const select = make(label, 'select');
+        make(select, 'option', 'Elige a la persona…').value = '';
+        for (const user of free) make(select, 'option', t(user, 'Name')).value = t(user, 'Id');
+        const same = free.find(u => plain(t(u, 'Name')) === plain(who));
+        if (same) {
+            select.value = t(same, 'Id');
+            make(label, 'small', 'Sugerida porque se llama igual. Comprueba que es la misma persona.');
+        }
+        const result = document.createElement('div');
+        select.addEventListener('change', () => result.replaceChildren());
+        button(row, 'Ver cambios', async () => {
+            result.replaceChildren();
+            if (!select.value) throw Error('Elige quién es «' + who + '» en este servidor.');
+            const user = select.value, mine = select.selectedOptions[0].textContent;
+            select.disabled = true;
+            try {
+                const plan = await call('Weigh', { Name: name, Proposal: t(offer, 'Id'), User: user });
+                note(result, '', 'Se unirán «' + mine + '» de aquí y «' + t(plan, 'Who') + '» de ' + name + '.');
+                for (const count of t(plan, 'Counts')) {
+                    const titles = t(count, 'Changes') + t(count, 'Conflicts');
+                    make(result, 'div', 'En ' + (t(count, 'Server') === t(info, 'Name') ? 'este servidor' : t(count, 'Server')) + (!titles ? ' no cambia nada.' : titles === 1 ? ' cambiará 1 título.' : ' cambiarán hasta ' + titles + ' títulos.'), 'ps-soft');
+                }
+                button(result, 'Vincular', async () => {
+                    if (!confirm('¿Seguro que «' + mine + '» y «' + t(plan, 'Who') + '» son la misma persona?\nSe combinará todo lo que han visto y no se puede deshacer.')) return;
+                    await call('Bind', { User: user, Link: t(plan, 'Id') });
+                    await refresh('«' + mine + '» ya está vinculada con «' + t(plan, 'Who') + '» de ' + name + '.');
+                }, 'ps-main');
+                button(result, 'No vincular', async () => {
+                    await call('Drop', { User: user, Link: t(plan, 'Id') });
+                    result.replaceChildren();
+                });
+            } finally { select.disabled = false; }
+        });
+        row.append(result);
     }
 
     // The accounts that have the same Trakt on both servers. Returns where to say what the other one answers.

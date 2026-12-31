@@ -1141,9 +1141,9 @@ async function run() {
     assert.ok(part('incoming').querySelector('.ai-batches>article') && part('incoming').querySelectorAll('.ai-history article').length === 1);
     assert.equal(panel.querySelector('[role=alert]').parentElement, panel.querySelector('.ai-card'), 'an error is seen whatever is folded');
     // The same Trakt on both servers.
-    let known = { Trakt: null, Only: false, Ready: false, Peers: [{ Name: 'B <img src=x>', State: null }] }, joined = [];
+    let known = { Trakt: null, Only: false, Ready: false, Peers: [{ Name: 'B <img src=x>', State: null }] }, joined = [], left = [];
     const calls = [];
-    sections['GET Sync'] = () => ({ Enabled: true, Name: 'A', Administrator: false, Peers: ['B <img src=x>'], Links: joined, Conflicts: [], Offline: [], Folders: [], Pending: 0, Match: known,
+    sections['GET Sync'] = () => ({ Enabled: true, Name: 'A', Administrator: false, Peers: ['B <img src=x>'], Links: joined, Conflicts: [], Offline: [], Folders: [], Pending: 0, Match: known, Refused: left,
         Jellyfin: { Servers: [], Links: [] }, Services: { Trakt: false, AniList: null, Mal: false, Connections: [] } });
     for (const action of ['Services/Identify', 'Services/Identified', 'Services/Forget', 'Rematch', 'Unlink'])
         sections['POST Sync/' + action] = body => { calls.push([action, body]); return { Url: 'https://trakt.tv/activate', UserCode: 'CODE-1', Connected: true }; };
@@ -1172,6 +1172,16 @@ async function run() {
     assert.ok(!/Refused|Te desvinculaste/.test(card().textContent) && /Vinculada sola porque usas el mismo Trakt/.test(part('sync').querySelector('.sync-auto').textContent));
     await click('Desvincular');
     assert.ok(/No volverá a vincularse sola/.test(prompt) && calls.at(-1)[0] === 'Unlink');
+    joined = [{ Peer: 'B <img src=x>', Id: '9', Auto: true, Admin: 'maria <b>', Rules: {} }];
+    await click('Actualizar conexiones');
+    assert.match(part('sync').querySelector('.sync-auto').textContent, /Vinculada por los administradores con la cuenta «maria <b>» de B <img src=x>/);
+    await click('Desvincular');
+    assert.ok(/no podrán volver a vincularla sin tu permiso/.test(prompt) && calls.at(-1)[0] === 'Unlink');
+    [joined, left] = [[], ['B <img src=x>']];
+    await click('Actualizar conexiones');
+    await click('Permitir que me vinculen con B <img src=x>');
+    assert.deepEqual(calls.at(-1), ['Rematch', { Peer: 'B <img src=x>' }]);
+    left = [];
     await click('Olvidar mi Trakt');
     assert.equal(calls.at(-1)[0], 'Services/Forget');
     assert.ok(!part('sync').querySelector('img,b'), 'what a server says is text');

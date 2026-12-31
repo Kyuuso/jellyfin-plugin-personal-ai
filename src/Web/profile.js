@@ -1110,6 +1110,14 @@
             servicesPanel.append(notices);
             renderJellyfin(info, control, errors, folders);
             renderMatch(info, control, errors, links);
+            for (const name of t(info, 'Refused') || []) {
+                const row = line(syncPanel, 'p', 'Te desvinculaste de ' + name + ', así que los administradores no pueden vincularte. ');
+                control(row, 'Permitir que me vinculen con ' + name, async () => {
+                    if (!confirm('¿Permitir que los administradores vuelvan a vincular tu cuenta con ' + name + '? Se combinará todo lo que hayas visto en los dos.')) return;
+                    await syncPost('Rematch', { Peer: name });
+                    await refreshSync();
+                });
+            }
             const offline = t(info, 'Offline');
             if (offline.length) line(syncPanel, 'p', 'Sin sincronizar · ' + offline.join(', '));
             if (links.length) {
@@ -1118,7 +1126,9 @@
                     + ' · Sin coincidencia local: ' + t(info, 'Pending'));
                 for (const link of links) {
                     const row = line(syncPanel, 'article', t(link, 'Peer') + ' ');
-                    if (t(link, 'Auto')) line(row, 'p', 'Vinculada sola porque usas el mismo Trakt en los dos servidores.').className = 'sync-auto';
+                    const chosen = t(link, 'Admin');
+                    if (chosen) line(row, 'p', 'Vinculada por los administradores con la cuenta «' + chosen + '» de ' + t(link, 'Peer') + '. Si no es tuya, desvincúlala y avísales.').className = 'sync-auto';
+                    else if (t(link, 'Auto')) line(row, 'p', 'Vinculada sola porque usas el mismo Trakt en los dos servidores.').className = 'sync-auto';
                     const editor = fold(row, 'Permisos del vínculo', 'sync-link');
                     const current = linkPicker(editor, t(link, 'Rules') || {}, folders);
                     control(editor, 'Guardar vínculo', async () => {
@@ -1127,7 +1137,7 @@
                         await refreshSync();
                     });
                     control(row, 'Desvincular', async () => {
-                        if (!confirm('¿Interrumpir el intercambio por este enlace? Se conservará lo ya aplicado.' + (t(link, 'Auto') ? ' No volverá a vincularse sola.' : ''))) return;
+                        if (!confirm('¿Interrumpir el intercambio por este enlace? Se conservará lo ya aplicado.' + (chosen ? ' Los administradores no podrán volver a vincularla sin tu permiso.' : t(link, 'Auto') ? ' No volverá a vincularse sola.' : ''))) return;
                         await syncPost('Unlink', { Id: t(link, 'Id') });
                         await refreshSync();
                     });

@@ -9,7 +9,7 @@ En **Panel de control → Personal Sync & AI**, un administrador puede añadir s
 1. En A, pulsa **Añadir un servidor**, pega la dirección de B y pulsa **Buscar**. El plugin comprueba que responde un Jellyfin con un certificado válido y si tiene el plugin.
 2. Pulsa **Crear código** y envíalo en privado al administrador de B. Sirve una sola vez y caduca en 24 horas. No lleva la clave de la pareja: [la crean los dos servidores](#la-clave-de-la-pareja) al conectarse.
 3. En B, el administrador pulsa **Tengo un código**, lo pega y pulsa **Conectar**. A pasa a **Conectado** en unos segundos.
-4. Cada persona [vincula su cuenta](#vinculación) desde su perfil, o se vincula sola [por Trakt](#vincular-solas-las-cuentas-por-trakt) si los dos administradores lo activan.
+4. Cada persona [vincula su cuenta](#vinculación) desde su perfil, o se vincula sola [por Trakt](#vincular-solas-las-cuentas-por-trakt) si los dos administradores lo activan. Para quien no vaya a hacerlo, están los [vínculos entre administradores](#vincular-las-cuentas-entre-administradores).
 
 ### Un servidor sin HTTPS
 
@@ -68,6 +68,19 @@ Si una clave no alcanza 32 bytes al decodificarla o se reutiliza para dos vecino
 3. En A, pulsa **Actualizar conexiones**, comprueba el nombre y el servidor y pulsa **Reconozco esta cuenta**. Si no es la tuya, pulsa **Rechazar cuenta**. Esto requiere que confíes en cómo el administrador de B identifica a sus usuarios.
 4. Vuelve a B y pulsa **Vista previa**. La comparación comparte identificadores y posiciones con las cuentas autorizadas. Revisa los cambios previstos en cada destino y pulsa **Confirmar y vincular** o **Cancelar**. No aparecen las cuentas que ya tienen un vínculo directo con el otro extremo, porque para ellas no cambia nada. Si el vínculo nuevo cierra un círculo entre cuatro o más cuentas, la vista previa puede contar cambios que los permisos de otro vínculo retendrán, pero nunca menos de los que habrá. Una vista parcial informa de las sedes ausentes y permite volver a intentarlo. Si cierras el perfil, vuelve a **Vista previa** para recuperar el borrador antes de que caduque. Puedes cancelarlo. Si ha cambiado el plan, cancela y crea otra invitación. Para activar el vínculo hace falta revisar el conjunto completo. Repite desde B hacia C para enlazar tu tercera cuenta.
 5. **Sincronizar ahora** anticipa la consulta periódica de 30 segundos. Cada usuario dispone de una ráfaga de cuatro consultas y recupera una cada tres segundos. Si se alcanza el límite, el servidor devuelve HTTP 429. **Desvincular** corta la ruta sin borrar lo ya aplicado.
+
+### Vincular las cuentas entre administradores
+
+Desde la 2.8, los dos administradores pueden vincular a quien no vaya a hacerlo desde su perfil. Hacen falta los dos, y los dos servidores necesitan la 2.8.
+
+1. En A, en la ficha de B, pulsa **Vincular cuentas**, marca a las personas y pulsa **Guardar propuesta**. Dura 30 días. Desmarcarlas la retira.
+2. En B, su administrador ve la propuesta en la ficha de A. Pulsa **Revisar propuesta** y elige quién es cada persona en su servidor. Si hay un nombre igual lo sugiere, pero nunca vincula solo por el nombre.
+3. Pulsa **Ver cambios** para saber cuántos títulos cambiarían en cada servidor. Después, **Vincular**. Hay diez minutos para confirmarlo, y si algo cambia mientras tanto hay que volver a mirarlo.
+
+- **Se combina todo el historial**, sin preguntas: gana lo visto y, si no, lo último que se reprodujo. Desvincular no lo deshace, así que elegir a otra persona mezcla dos historiales. Avisa a cada persona antes, porque su historial pasará también al otro servidor.
+- El administrador de B solo ve los nombres propuestos, y el de A solo el que se ha elegido para cada uno. Ver los cambios ya compara los dos historiales entre los servidores.
+- La persona lo ve en su perfil, con el nombre de la otra cuenta, y puede cambiar los permisos o desvincularse. Nada de esto se envía a Trakt ni a otros servicios si ella no lo permite.
+- Quien se desvincula, también de un vínculo hecho con código, no puede volver a ser vinculado por los administradores ni por Trakt hasta que lo permita desde su perfil o use un código. Si se quita el servidor y se vuelve a añadir, se empieza de cero.
 
 ### Vincular solas las cuentas por Trakt
 
