@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.7.0.0",
+        "changelog": "El código para conectar dos servidores ya no lleva la clave: la crean entre los dos al conectarse, y el código sirve una sola vez y caduca en 24 horas. Además, un administrador puede aceptar un servidor con el plugin que no tenga https, con un aviso y desactivado de serie. Para conectar servidores nuevos, los dos necesitan esta versión, y los códigos de la 2.5 y la 2.6 ya no sirven. Las conexiones que ya tienes siguen funcionando. Se conservan las claves, los vínculos y las conexiones.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.7.0.0/personal-ai_2.7.0.0.zip",
+        "checksum": "a4ed7bc80cd7604195fa8062825ceb19",
+        "timestamp": "2026-12-31T16:35:09Z"
+      },
+      {
         "version": "2.6.0.0",
         "changelog": "Tus cuentas pueden vincularse solas: si usas el mismo Trakt en dos servidores, se conectan sin códigos y se combina todo lo que has visto. Los administradores lo activan en Panel de control → Personal Sync & AI, en los dos servidores, y cada persona se identifica con Trakt una vez en cada uno desde su perfil. Viene desactivado y no usa el plugin de Trakt para Jellyfin. Si te desvinculas, no se vuelve a vincular sola. Se conservan las claves, los vínculos y las conexiones.",
         "targetAbi": "12.4.0.0",
