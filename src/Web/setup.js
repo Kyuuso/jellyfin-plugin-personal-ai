@@ -20,6 +20,13 @@ const errors = {
     Disk: 'Jellyfin no ha podido guardar el cambio. Comprueba el espacio y los permisos de su carpeta de datos.'
 };
 
+// What the other server says about linking accounts by themselves.
+const matches = {
+    Ready: name => ['good', 'Activado en los dos servidores. Cada persona se identifica con su Trakt una vez en cada uno, desde su perfil, en Personal Sync & AI → Sincronización entre cuentas.'],
+    Off: name => ['wait', 'Falta que el administrador de ' + name + ' lo active también en su servidor.'],
+    Old: name => ['wait', name + ' necesita actualizar el plugin a la versión 2.6 o posterior.'],
+};
+
 // What to say, how it looks and what to do about it.
 const states = {
     Ready: ['good', 'Conectado'],
@@ -234,6 +241,7 @@ export default function (view) {
             + (accounts === 0 ? 'ninguna cuenta vinculada' : accounts === 1 ? '1 cuenta vinculada' : accounts + ' cuentas vinculadas'), 'ps-soft');
         const help = make(row, 'p', '', 'ps-soft');
         help.hidden = true;
+        const allowed = plugin && match(row, item) || make(null, 'div');
         let later;
         const check = async again => {
             clearTimeout(later);
@@ -241,13 +249,18 @@ export default function (view) {
                 pill.textContent = 'Comprobando…';
                 delete pill.dataset.kind;
             }
-            let state;
-            try { state = t(await call('Check', { Name: name }), 'State'); } catch { state = 'Failed'; }
+            let answer;
+            try { answer = await call('Check', { Name: name }); } catch { answer = { State: 'Failed' }; }
+            const state = t(answer, 'State');
             const [kind, text, advice] = states[state] || states.Failed;
             pill.dataset.kind = kind;
             pill.textContent = text;
             help.textContent = advice || '';
             help.hidden = !advice;
+            const [look, told] = matches[t(answer, 'Match')]?.(name) || [];
+            allowed.textContent = told || '';
+            allowed.dataset.kind = look || '';
+            allowed.hidden = !told;
             if (state === 'Ready') ready(item);
             // The other administrator may be using the code now.
             if (state === 'Waiting') later = setTimeout(() => { if (row.isConnected && !view.classList.contains('hide')) check(true); }, 10000);
@@ -264,6 +277,35 @@ export default function (view) {
             await refresh('Has quitado ' + name + '.' + (plugin ? ' Su administrador también puede quitar este servidor del suyo.' : ''));
         }, 'ps-small');
         return check;
+    }
+
+    // The accounts that have the same Trakt on both servers. Returns where to say what the other one answers.
+    function match(row, item) {
+        const name = t(item, 'Name'), on = t(item, 'Match');
+        const label = make(make(row, 'div'), 'label', '', 'ps-switch');
+        const input = make(label, 'input');
+        input.type = 'checkbox';
+        input.checked = on;
+        make(label, 'span', 'Vincular solas las cuentas con el mismo Trakt');
+        const told = make(row, 'div', '', 'ps-note');
+        told.hidden = true;
+        input.addEventListener('change', async () => {
+            input.disabled = true;
+            row.querySelector(':scope > .ps-error')?.remove();
+            try {
+                if (input.checked && !confirm('¿Vincular solas las cuentas con el mismo Trakt en ' + name + '?\nSe combinará todo lo que haya visto cada persona, sin preguntarle. Si después se desvincula, lo que ya se ha combinado no se deshace.\nActívalo solo si te fías de su administrador.')) {
+                    input.checked = false;
+                    return;
+                }
+                await call('Match', { Name: name, On: input.checked });
+                await refresh();
+            } catch (error) {
+                input.checked = on;
+                note(row, 'bad', error.message).classList.add('ps-error');
+            } finally { input.disabled = false; }
+        });
+        if (on && !t(t(t(info, 'Services'), 'Trakt'), 'Ready')) note(row, 'wait', 'Falta configurar Trakt en este servidor, más abajo, en Servicios externos.');
+        return told;
     }
 
     function find(box, close) {
@@ -380,7 +422,10 @@ export default function (view) {
             const works = t(now, 'Ready') && t(info, 'Key');
             const pill = make(title, 'span', works ? 'Configurado' : t(now, 'Ready') ? 'Falta la clave' : 'Sin configurar', 'ps-pill');
             if (t(now, 'Ready')) pill.dataset.kind = works ? 'good' : 'wait';
-            if (!t(info, 'Key')) key(box);
+            if (!t(info, 'Key')) {
+                key(box);
+                if (name === 'Trakt') make(box, 'p', 'Para vincular cuentas por Trakt no hace falta esa clave, solo el Client ID. Pueden usar el mismo los dos servidores.', 'ps-soft');
+            }
             const steps = make(box, 'ol');
             link(make(steps, 'li'), guide.where, guide.page);
             copyable(make(steps, 'li', 'Donde pida la dirección de retorno (Redirect URI), pega esta:'), t(now, 'Callback'));

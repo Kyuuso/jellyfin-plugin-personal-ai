@@ -9,7 +9,7 @@ En **Panel de control → Personal Sync & AI**, un administrador puede añadir s
 1. En A, pulsa **Añadir un servidor**, pega la dirección de B y pulsa **Buscar**. El plugin comprueba que responde un Jellyfin con un certificado válido y si tiene el plugin.
 2. Pulsa **Crear código** y envíalo en privado al administrador de B. Contiene la dirección de A y la clave de la pareja, y solo se muestra una vez.
 3. En B, el administrador pulsa **Tengo un código**, lo pega y pulsa **Conectar**. A pasa a **Conectado** en unos segundos.
-4. Cada persona [vincula su cuenta](#vinculación) desde su perfil.
+4. Cada persona [vincula su cuenta](#vinculación) desde su perfil, o se vincula sola [por Trakt](#vincular-solas-las-cuentas-por-trakt) si los dos administradores lo activan.
 
 Si B no tiene el plugin, el botón es **Añadir** y cada persona entra con [Conexión rápida](#conectar-un-jellyfin-sin-plugin). **Crear otro código** cambia la clave de la pareja y **Cambiar dirección** la conserva. En los dos casos las cuentas siguen vinculadas. Al cambiar el nombre de un servidor, los que ya están conectados lo siguen conociendo por el anterior, que se guarda en `As`. Las versiones anteriores del plugin no leen `As`: si vuelves a una de ellas, pon en `Name` el nombre que usa el otro servidor.
 
@@ -48,6 +48,26 @@ Si una clave no alcanza 32 bytes al decodificarla o se reutiliza para dos vecino
 3. En A, pulsa **Actualizar conexiones**, comprueba el nombre y el servidor y pulsa **Reconozco esta cuenta**. Si no es la tuya, pulsa **Rechazar cuenta**. Esto requiere que confíes en cómo el administrador de B identifica a sus usuarios.
 4. Vuelve a B y pulsa **Vista previa**. La comparación comparte identificadores y posiciones con las cuentas autorizadas. Revisa los cambios previstos en cada destino y pulsa **Confirmar y vincular** o **Cancelar**. No aparecen las cuentas que ya tienen un vínculo directo con el otro extremo, porque para ellas no cambia nada. Si el vínculo nuevo cierra un círculo entre cuatro o más cuentas, la vista previa puede contar cambios que los permisos de otro vínculo retendrán, pero nunca menos de los que habrá. Una vista parcial informa de las sedes ausentes y permite volver a intentarlo. Si cierras el perfil, vuelve a **Vista previa** para recuperar el borrador antes de que caduque. Puedes cancelarlo. Si ha cambiado el plan, cancela y crea otra invitación. Para activar el vínculo hace falta revisar el conjunto completo. Repite desde B hacia C para enlazar tu tercera cuenta.
 5. **Sincronizar ahora** anticipa la consulta periódica de 30 segundos. Cada usuario dispone de una ráfaga de cuatro consultas y recupera una cada tres segundos. Si se alcanza el límite, el servidor devuelve HTTP 429. **Desvincular** corta la ruta sin borrar lo ya aplicado.
+
+### Vincular solas las cuentas por Trakt
+
+Desde la 2.6, si alguien usa la misma cuenta de Trakt en los dos servidores, sus cuentas de Jellyfin se vinculan sin códigos, aunque tengan nombres distintos. Viene desactivado.
+
+1. En cada servidor, el administrador configura **Trakt** en **Panel de control → Personal Sync & AI → Servicios externos** y activa **Vincular solas las cuentas con el mismo Trakt** en la ficha del otro servidor. Los dos pueden usar el mismo **Client ID**. Para esto no hace falta `PERSONAL_SYNC_KEY`.
+2. Cada persona pulsa **Identificarme con Trakt** en su perfil de cada servidor, en **Sincronización entre cuentas**. Quien ya tenga Trakt conectado en **Servicios externos** no tiene que hacerlo.
+3. Las cuentas se vinculan en menos de un minuto. Las dos muestran que el vínculo se ha hecho solo, con **Desvincular**.
+
+Es la conexión de este plugin. El plugin de Trakt para Jellyfin es otro: no hace falta, y este no lo lee ni lo cambia.
+
+- **Identificarse** solo comprueba qué cuenta es. El acceso se revoca y no se guarda, y no se envía nada a Trakt. Para enviar lo que ves, conecta Trakt en un solo servidor y marca allí **Enviar también lo que vea en mis Jellyfin vinculados**.
+- Se combina todo el historial. Si un título está distinto en los dos, lo visto gana a lo que está a medias, y entre dos posiciones gana la reproducción más reciente. Solo se decide así la primera vez. Las diferencias posteriores se preguntan, y también lo que uno de los dos lados ya estuviera preguntando.
+- **Desvincular** no deshace lo que ya se ha combinado. Después no se vuelve a vincular sola hasta que pulses **Volver a vincular sola** en el servidor donde te desvinculaste.
+- Si dos usuarios de un servidor tienen el mismo Trakt, no se vincula ninguno. Pueden hacerlo con un código.
+- Los servidores no se dicen los nombres de usuario ni la cuenta de Trakt. Comparan un HMAC-SHA256 calculado con una clave que solo tiene esa pareja de servidores.
+- Actívalo solo con un servidor de cuyo administrador te fíes. Controla su instalación, y podría hacer pasar una cuenta por otra si conoce su identificador de Trakt.
+- Al apagarlo, o si alguien olvida su Trakt, los vínculos que ya hay se conservan.
+
+En `sync.json` es `"Match": true` dentro de la entrada del otro servidor.
 
 ## Comportamiento y límites
 

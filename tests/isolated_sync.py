@@ -1656,6 +1656,66 @@ def shared_lab():
     print("PASS - the connection that waited takes over when the other one closes", flush=True)
 
 
+def match_lab():
+    """The same Trakt account on A and B links them, without codes."""
+    items = fresh("ab")
+    played("a", items["a"], 0, 5)
+    call("b", "/UserPlayedItems/" + items["b"], "POST", {})
+    log = {name: Path(name).read_text() if Path(name).exists() else "" for name in ("/tmp/writes", "/tmp/history")}
+    admins = {}
+    for site in "ab":
+        use(site)
+        admins[site] = api("/Users/AuthenticateByName", "POST", dict(Username="LabAdmin", Pw=password), auth=fixture["client"])["AccessToken"]
+
+    def setup(site, action, **values):
+        use(site)
+        return api("/AI/Setup/" + action, "POST", values, token=admins[site])
+
+    def matching(site, peer):
+        return next((p for p in status(site)["Match"]["Peers"] if p["Name"] == peer), None)
+
+    def until(label, test, limit=80):
+        end = time.time() + limit
+        while not test():
+            assert time.time() < end, (label, [(status(s)["Links"], status(s)["Match"]) for s in "ab"])
+            time.sleep(2)
+        print("PASS -", label, flush=True)
+
+    def linked():
+        found = [[l for l in status(s)["Links"] if l["Peer"] == p] for s, p in ("aB", "bA")]
+        return all(len(f) == 1 and f[0]["Auto"] for f in found) and found[0][0]["Id"] == found[1][0]["Id"]
+
+    call("a", "/AI/Setup/Match", "POST", dict(Name="B", On=True), expect=(403,))
+    assert not status("a")["Match"]["Peers"]
+    setup("a", "Match", Name="B", On=True)
+    assert setup("a", "Check", Name="B")["Match"] == "Off"
+    setup("b", "Match", Name="A", On=True)
+    assert setup("a", "Check", Name="B")["Match"] == "Ready"
+    for site in "ab":
+        sync(site, "Services/Identify", Provider=1)
+        assert not sync(site, "Services/Identified", Provider=1)["Connected"]
+        time.sleep(6)
+        assert sync(site, "Services/Identified", Provider=1)["Connected"]
+        assert status(site)["Match"]["Trakt"] == "TestTrakt" and not status(site)["Services"]["Connections"]
+    until("two accounts with the same Trakt are linked by themselves", linked)
+    until("what was watched on one side is watched on both, without questions",
+          lambda: all(progress(s, items[s])[1] and not disputed(s, items[s]) for s in "ab"))
+    assert log == {name: Path(name).read_text() if Path(name).exists() else "" for name in log}, "nothing is sent to Trakt"
+    sync("a", "Unlink", Id=status("a")["Links"][0]["Id"])
+    assert not status("a")["Links"] and not status("b")["Links"] and matching("a", "B")["State"] == "Refused"
+    time.sleep(65)
+    assert not status("a")["Links"] and not status("b")["Links"]
+    print("PASS - an account that was unlinked is not linked again by itself", flush=True)
+    sync("a", "Rematch", Peer="B")
+    until("until the user wants it", linked)
+    for site, peer in ("aB", "bA"):
+        setup(site, "Match", Name=peer, On=False)
+        sync(site, "Services/Forget", Provider=1)
+    assert linked() and not status("a")["Match"]["Peers"] and not status("a")["Match"]["Trakt"]
+    reset()
+    print("PASS - turning it off keeps the links", flush=True)
+
+
 def handover_lab():
     """The same as shared_lab, when the servers do not hold the same state at the moment of the change."""
     items = {}
@@ -2390,6 +2450,8 @@ if __name__ == "__main__":
         shared_lab()
     elif sys.argv[1] == "handover":
         handover_lab()
+    elif sys.argv[1] == "match":
+        match_lab()
     elif sys.argv[1] in ("waiting", "waited"):
         waiting_lab(sys.argv[1])
     elif sys.argv[1] == "replaced":

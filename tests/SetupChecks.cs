@@ -98,6 +98,13 @@ static class SetupChecks
             here.Service("", "Trakt", "", null);
             check(a.Config.Providers == null && a.Config.Peers!.Length == 2, "removing the services leaves the servers");
 
+            here.Match("", "Tercero", true);
+            check(a.Peer("Tercero")!.Match && !a.Peer("Jellyfin 2")!.Match && SyncConfig.Load(Path.Combine(root.FullName, "a")).Peers!.Single(p => p.Match).Name == "Tercero" && Talks(a, c), "the accounts of one server are linked by themselves");
+            here.Move("", "Tercero", "https://newer.test");
+            here.Match("", "Tercero", false);
+            check(a.Config.Peers!.All(p => !p.Match) && a.Peer("Tercero")!.Url == "https://newer.test", "and no longer");
+            Fails("Gone", () => here.Match("", "None", true), "a server that is not there");
+
             // What was already in the file, written by hand, does not change.
             var folder = Folder("hand");
             var file = SyncConfig.File(folder);

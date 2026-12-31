@@ -193,7 +193,7 @@ internal sealed class PollGate(TimeProvider? clock = null)
     internal static bool Quiet(SyncAccount a, DateTimeOffset since, DateTimeOffset now)
     {
         bool Passed(DateTimeOffset at) => at > since && at <= now;
-        return !a.Drafts.Any(d => d.Prepared != null) && a.Untold.Count == 0 && a.Conflicts.Count == 0
+        return !a.Drafts.Any(d => d.Prepared != null) && a.Untold.Count == 0 && a.Conflicts.Count == 0 && a.Links.All(l => l.Settle == null)
             && !a.Jellyfin.Any(c => CompatHub.Due(c, false))
             && !a.Providers.Any(p => (p.Minutes == 0 && p.Until != null) || Passed(p.Next) || Passed(p.RetryAfter) || Passed(p.RenewAfter));
     }

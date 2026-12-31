@@ -34,7 +34,19 @@ public sealed class ServiceController(IServiceProvider services, ImportStore imp
                 case "Start" when provider == 1:
                     return Ok(await hub.Start(id, ct));
                 case "Poll" when provider == 1:
-                    return Ok(new { Connected = await hub.Poll(id, ct) });
+                    var connected = await hub.Poll(id, ct);
+                    if (connected) engine.Rematch(id);
+                    return Ok(new { Connected = connected });
+                case "Identify" when provider == 1:
+                    return Ok(await hub.Start(id, ct, true));
+                case "Identified" when provider == 1:
+                    var known = await hub.Poll(id, ct, true);
+                    if (known) engine.Rematch(id);
+                    return Ok(new { Connected = known });
+                case "Forget" when provider == 1:
+                    hub.Forget(id);
+                    engine.Rematch(id);
+                    return NoContent();
                 case "Connect" when provider == 2 && request.Token is { Length: >= 8 and <= 8192 } token:
                     await hub.Connect(id, provider, new(token.Trim(), null, DateTimeOffset.MaxValue), ct);
                     return NoContent();

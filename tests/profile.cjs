@@ -1140,6 +1140,44 @@ async function run() {
     assert.ok(part('incoming').open && state('incoming') === ' · 1 por revisar');
     assert.ok(part('incoming').querySelector('.ai-batches>article') && part('incoming').querySelectorAll('.ai-history article').length === 1);
     assert.equal(panel.querySelector('[role=alert]').parentElement, panel.querySelector('.ai-card'), 'an error is seen whatever is folded');
+    // The same Trakt on both servers.
+    let known = { Trakt: null, Only: false, Ready: false, Peers: [{ Name: 'B <img src=x>', State: null }] }, joined = [];
+    const calls = [];
+    sections['GET Sync'] = () => ({ Enabled: true, Name: 'A', Administrator: false, Peers: ['B <img src=x>'], Links: joined, Conflicts: [], Offline: [], Folders: [], Pending: 0, Match: known,
+        Jellyfin: { Servers: [], Links: [] }, Services: { Trakt: false, AniList: null, Mal: false, Connections: [] } });
+    for (const action of ['Services/Identify', 'Services/Identified', 'Services/Forget', 'Rematch', 'Unlink'])
+        sections['POST Sync/' + action] = body => { calls.push([action, body]); return { Url: 'https://trakt.tv/activate', UserCode: 'CODE-1', Connected: true }; };
+    const card = () => part('sync').querySelector('.sync-match');
+    approved = true;
+    await click('Actualizar conexiones');
+    assert.ok(/no ha configurado Trakt/.test(card().textContent) && !find('Identificarme con Trakt'));
+    known.Ready = true;
+    await click('Actualizar conexiones');
+    assert.match(card().textContent, /tus cuentas se vinculan solas.*No necesita el plugin de Trakt/);
+    await click('Identificarme con Trakt');
+    assert.match(card().textContent, /CODE-1/);
+    known = { ...known, Trakt: 'Someone <b>', Only: true };
+    await click('Comprobar autorización');
+    assert.deepEqual(calls.map(c => c[0]), ['Services/Identify', 'Services/Identified']);
+    assert.match(card().textContent, /Aquí eres Someone <b> en Trakt.*B <img src=x> · Se buscará tu cuenta/);
+    known.Peers[0].State = 'Off';
+    await click('Actualizar conexiones');
+    assert.match(card().textContent, /Falta que su administrador active/);
+    known.Peers[0].State = 'Refused';
+    await click('Actualizar conexiones');
+    await click('Volver a vincular sola con B <img src=x>');
+    assert.deepEqual(calls.at(-1), ['Rematch', { Peer: 'B <img src=x>' }]);
+    joined = [{ Peer: 'B <img src=x>', Id: '9', Auto: true, Rules: {} }];
+    await click('Actualizar conexiones');
+    assert.ok(!/Refused|Te desvinculaste/.test(card().textContent) && /Vinculada sola porque usas el mismo Trakt/.test(part('sync').querySelector('.sync-auto').textContent));
+    await click('Desvincular');
+    assert.ok(/No volverá a vincularse sola/.test(prompt) && calls.at(-1)[0] === 'Unlink');
+    await click('Olvidar mi Trakt');
+    assert.equal(calls.at(-1)[0], 'Services/Forget');
+    assert.ok(!part('sync').querySelector('img,b'), 'what a server says is text');
+    known = { ...known, Peers: [] };
+    await click('Actualizar conexiones');
+    assert.equal(card(), null, 'nothing about it until an administrator allows it');
     dom.window.close();
     console.log('PASS - profile scopes, review, cancellation, confirmation, undo and text escaping');
 }
