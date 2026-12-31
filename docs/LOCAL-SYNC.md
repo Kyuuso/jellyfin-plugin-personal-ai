@@ -11,13 +11,27 @@ En **Panel de control → Personal Sync & AI**, un administrador puede añadir s
 3. En B, el administrador pulsa **Tengo un código**, lo pega y pulsa **Conectar**. A pasa a **Conectado** en unos segundos.
 4. Cada persona [vincula su cuenta](#vinculación) desde su perfil, o se vincula sola [por Trakt](#vincular-solas-las-cuentas-por-trakt) si los dos administradores lo activan.
 
+### Un servidor sin HTTPS
+
+Desde la 2.7, un administrador puede aceptar un servidor que solo tiene `http://`. No se acepta solo: la página avisa y pide confirmarlo para cada servidor.
+
+- Solo vale para servidores con el plugin. Lo que se envían va [cifrado con la clave de la pareja](#cifrado-por-tramo), así que nadie en medio puede leerlo, cambiarlo ni repetirlo. Sí puede ver los nombres de los servidores, los tamaños y cuándo se conectan, o cortar la conexión.
+- Un Jellyfin sin plugin sigue necesitando HTTPS, porque con Conexión rápida viajaría la sesión de la persona.
+- **El código lleva la clave.** El administrador del servidor sin HTTPS tiene que crearlo o pegarlo desde su red local, no desde Internet. Si no, alguien podría copiar la clave. La página avisa si se abre así.
+- Solo necesita la 2.7 el servidor que llama a una dirección `http://`. El otro puede seguir con la 2.5 o la 2.6 si es él quien recibe el código.
+- Entrar en ese Jellyfin desde Internet sigue enviando la contraseña sin cifrar, con o sin este plugin. Es mejor que active HTTPS. Después, usa **Cambiar dirección** y el permiso desaparece.
+
+En `sync.json` es `"AllowHttp": true` en la entrada del otro servidor. Una versión anterior a la 2.7 da por no válido un archivo con una dirección `http://`: antes de volver a ella, quita ese servidor.
+
+### Otras acciones
+
 Si B no tiene el plugin, el botón es **Añadir** y cada persona entra con [Conexión rápida](#conectar-un-jellyfin-sin-plugin). **Crear otro código** cambia la clave de la pareja y **Cambiar dirección** la conserva. En los dos casos las cuentas siguen vinculadas. Al cambiar el nombre de un servidor, los que ya están conectados lo siguen conociendo por el anterior, que se guarda en `As`. Las versiones anteriores del plugin no leen `As`: si vuelves a una de ellas, pon en `Name` el nombre que usa el otro servidor.
 
 La página guarda en el mismo `sync.json` que se describe a continuación, y nunca muestra las claves guardadas. Si el archivo tiene un error, no lo modifica. `PERSONAL_SYNC_KEY` se sigue configurando como variable de entorno.
 
 ## Configuración a mano
 
-En cada instancia guarda `sync.json` dentro de `DataPath/personal-ai`. Los administradores deben acordar los nombres y autorizar explícitamente al otro servidor. Usa identificadores ASCII de hasta 64 caracteres, sin comas ni espacios en los extremos. Solo se admiten URL HTTPS con certificado válido. Configura un secreto diferente por pareja de servidores, generado a partir de 32 bytes aleatorios codificados en base64 o base64url. Guárdalo fuera del repositorio y restringe los permisos del archivo y las copias de seguridad. La cuenta de usuario no recibe ese secreto. Si el archivo no se puede leer o contiene un valor no válido, la sincronización queda desactivada y el registro de Jellyfin muestra un error. Mientras tanto, las peticiones a Seerr de las cuentas con vínculos requieren revisión. Corrige el archivo y reinicia Jellyfin.
+En cada instancia guarda `sync.json` dentro de `DataPath/personal-ai`. Los administradores deben acordar los nombres y autorizar explícitamente al otro servidor. Usa identificadores ASCII de hasta 64 caracteres, sin comas ni espacios en los extremos. Solo se admiten URL HTTPS con certificado válido, salvo que se [permita HTTP](#un-servidor-sin-https) para un servidor con el plugin. Configura un secreto diferente por pareja de servidores, generado a partir de 32 bytes aleatorios codificados en base64 o base64url. Guárdalo fuera del repositorio y restringe los permisos del archivo y las copias de seguridad. La cuenta de usuario no recibe ese secreto. Si el archivo no se puede leer o contiene un valor no válido, la sincronización queda desactivada y el registro de Jellyfin muestra un error. Mientras tanto, las peticiones a Seerr de las cuentas con vínculos requieren revisión. Corrige el archivo y reinicia Jellyfin.
 
 ```json
 {

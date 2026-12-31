@@ -16,7 +16,7 @@ internal sealed record PairingCode(string From, string Url, string To, string Se
 
     internal string Write() => Prefix + WebEncoders.Base64UrlEncode(JsonSerializer.SerializeToUtf8Bytes(this));
 
-    internal static PairingCode Read(string? text)
+    internal static PairingCode Read(string? text, bool http = false)
     {
         // A chat may split a long line.
         var packed = string.Concat((text ?? "").Where(c => !char.IsWhiteSpace(c)));
@@ -24,9 +24,10 @@ internal sealed record PairingCode(string From, string Url, string To, string Se
         {
             if (packed.Length is > 7 and <= 2048 && packed.StartsWith(Prefix, StringComparison.Ordinal)
                 && JsonSerializer.Deserialize<PairingCode>(WebEncoders.Base64UrlDecode(packed[Prefix.Length..])) is { } code
-                && new SyncPeer(code.From, SyncSetup.Address(code.Url), code.Secret, code.To).Valid()) return code with { Url = SyncSetup.Address(code.Url) };
+                && SyncSetup.Peer(code.From, SyncSetup.Address(code.Url, true), code.Secret, code.To) is var peer && peer.Valid())
+                return peer.AllowHttp && !http ? throw new SetupException("CodeHttp") : code with { Url = peer.Url };
         }
-        catch (Exception ex) when (ex is FormatException or JsonException or SetupException) { }
+        catch (Exception ex) when (ex is FormatException or JsonException or SetupException { Message: not "CodeHttp" }) { }
         throw new SetupException("Code");
     }
 }
@@ -36,18 +37,21 @@ internal sealed class SyncSetup(SyncStore store)
 {
     internal const string MalCallback = "http://localhost:8765/callback";
 
-    // Accepts what people copy from the browser, such as https://server/web/#/home.
-    internal static string Address(string? text)
+    internal static SyncPeer Peer(string name, string url, string secret, string? alias = null) =>
+        new(name, url, secret, alias, AllowHttp: url.StartsWith("http://", StringComparison.Ordinal));
+
+    // Accepts what people copy from the browser, such as https://server/web/#/home. Without HTTPS, only if the administrator says so.
+    internal static string Address(string? text, bool http = false)
     {
         text = (text ?? "").Trim();
         if (!text.Contains("://", StringComparison.Ordinal)) text = "https://" + text;
         if (text.Length > 1024 || !Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Host.Length == 0 || uri.UserInfo != "")
             throw new SetupException("Address");
-        if (uri.Scheme != "https") throw new SetupException(uri.Scheme == "http" ? "Http" : "Address");
+        if (uri.Scheme != "https" && !(http && uri.Scheme == "http")) throw new SetupException(uri.Scheme == "http" ? "Http" : "Address");
         var path = uri.AbsolutePath.TrimEnd('/');
         if (path.EndsWith("/index.html", StringComparison.OrdinalIgnoreCase)) path = path[..^"/index.html".Length];
         if (path.EndsWith("/web", StringComparison.OrdinalIgnoreCase)) path = path[..^"/web".Length];
-        return "https://" + uri.Authority + path;
+        return uri.Scheme + "://" + uri.Authority + path;
     }
 
     // A name that can travel in a header and that nobody else has here.
@@ -104,23 +108,23 @@ internal sealed class SyncSetup(SyncStore store)
         return config with { Peers = peers };
     }
 
-    internal string Add(string server, string? name, string? url, string? own)
+    internal string Add(string server, string? name, string? url, string? own, bool http = false)
     {
-        var (there, here) = (Address(url), Address(own));
+        var (there, here) = (Address(url, http), Address(own, http));
         if (there.Equals(here, StringComparison.OrdinalIgnoreCase)) throw new SetupException("Self");
         name = (name ?? "").Trim();
         return Save(server, config =>
         {
             Room(config, name, there);
-            var peer = new SyncPeer(name, there, SyncStore.Secret());
+            var peer = Peer(name, there, SyncStore.Secret());
             return (config with { Peers = [.. config.Peers!, peer] }, new PairingCode(config.Name, here, name, peer.Secret).Write());
         });
     }
 
     // The previous code and the connection that used it stop working.
-    internal string Renew(string server, string? name, string? own)
+    internal string Renew(string server, string? name, string? own, bool http = false)
     {
-        var here = Address(own);
+        var here = Address(own, http);
         return Save(server, config =>
         {
             var index = Find(config, name);
@@ -129,15 +133,15 @@ internal sealed class SyncSetup(SyncStore store)
         });
     }
 
-    internal string Accept(string server, string? text)
+    internal string Accept(string server, string? text, bool http = false)
     {
-        var code = PairingCode.Read(text);
+        var code = PairingCode.Read(text, http);
         return Save(server, config =>
         {
             // The same code twice, or the code that was made here.
             if (config.Peers!.FirstOrDefault(p => SyncStore.Equal(p.Secret, code.Secret)) is { } same)
                 throw new SetupException(same.Name == code.From && same.Url == code.Url ? "CodeUsed" : "CodeOwn");
-            var peer = new SyncPeer(code.From, code.Url, code.Secret, code.To);
+            var peer = Peer(code.From, code.Url, code.Secret, code.To);
             // A new code for a server that is already here. Its accounts stay linked.
             if (Array.FindIndex(config.Peers!, p => p.Name == code.From && p.Url.TrimEnd('/') == code.Url) is >= 0 and var known)
                 return (With(config, known, Tidy(config, peer with { Match = config.Peers![known].Match })), peer.Name);
@@ -164,13 +168,13 @@ internal sealed class SyncSetup(SyncStore store)
         return Named(config, name);
     });
 
-    internal void Move(string server, string? name, string? url) => Save(server, config =>
+    internal void Move(string server, string? name, string? url, bool http = false) => Save(server, config =>
     {
-        var there = Address(url);
+        var there = Address(url, http);
         var index = Find(config, name);
         var peer = config.Peers![index];
         if (Names(config).Any(n => n != name && Url(config, n).Equals(there, StringComparison.OrdinalIgnoreCase))) throw new SetupException("AddressTaken");
-        return With(config, index, peer with { Url = there });
+        return With(config, index, peer with { Url = there, AllowHttp = Peer(peer.Name, there, "").AllowHttp });
     });
 
     // Links the accounts of the same person by themselves, when the other server allows it too.

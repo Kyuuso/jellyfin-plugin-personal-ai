@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 public sealed record SetupRequest(string? Name = null, string? Url = null, string? Own = null, string? Code = null,
-    string? Service = null, string? Id = null, string? Secret = null, bool? On = null);
+    string? Service = null, string? Id = null, string? Secret = null, bool? On = null, bool Http = false);
 
 // The page of the dashboard. Secrets go in, and only a new pairing code comes out.
 [ApiController, Route("AI/Setup"), Authorize(Policy = Policies.RequiresElevation)]
@@ -59,7 +59,7 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
             {
                 case "Look":
                     var file = Engine.Store.Written();
-                    var found = await Engine.Look(SyncSetup.Address(request.Url), ct);
+                    var found = await Engine.Look(SyncSetup.Address(request.Url, request.Http), ct);
                     if (found.Id == host.SystemId) throw new SetupException("Self");
                     var taken = (file?.Peers ?? []).Select(p => p.Name).Concat((file?.Jellyfin ?? []).Select(s => s.Name))
                         .Append(SyncPeer.ValidName(file?.Name ?? "") ? file!.Name : SyncSetup.Suggest(server));
@@ -71,11 +71,11 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
                     setup.Match(server, request.Name, match);
                     Engine.Rematch();
                     break;
-                case "Add": return Ok(new { Code = setup.Add(server, request.Name, request.Url, request.Own) });
-                case "Renew": return Ok(new { Code = setup.Renew(server, request.Name, request.Own) });
-                case "Accept": return Ok(new { Name = setup.Accept(server, request.Code) });
+                case "Add": return Ok(new { Code = setup.Add(server, request.Name, request.Url, request.Own, request.Http) });
+                case "Renew": return Ok(new { Code = setup.Renew(server, request.Name, request.Own, request.Http) });
+                case "Accept": return Ok(new { Name = setup.Accept(server, request.Code, request.Http) });
                 case "AddPlain": setup.AddPlain(server, request.Name, request.Url); break;
-                case "Move": setup.Move(server, request.Name, request.Url); break;
+                case "Move": setup.Move(server, request.Name, request.Url, request.Http); break;
                 case "Remove": setup.Remove(server, request.Name); break;
                 case "Rename": setup.Rename(server, request.Name); break;
                 case "Service":

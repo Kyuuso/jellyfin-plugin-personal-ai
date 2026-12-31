@@ -6,8 +6,9 @@ namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 internal sealed record PeerPacket(byte[] Nonce, byte[] Data, byte[] Tag);
 
-// One channel per configured peer. HTTPS is still mandatory. The reverse proxy
-// sees routing metadata, never the shared key, the link credentials or the JSON.
+// One channel per configured peer. HTTPS is mandatory unless an administrator accepts that peer without it.
+// Whoever is on the way, such as a reverse proxy, sees routing metadata, never the shared key, the link credentials
+// or the JSON, and cannot change or repeat a message.
 internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clock = null)
 {
     internal const int MaxBody = 8 * 1024 * 1024;
@@ -24,7 +25,7 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
     private readonly SemaphoreSlim _reading = new(2, 2);
     private readonly ManualSyncLimit _large = new(clock);
 
-    internal bool Serves(string name, SyncPeer other) => name == local && other with { Url = peer.Url, Match = peer.Match } == peer;
+    internal bool Serves(string name, SyncPeer other) => name == local && other with { Url = peer.Url, Match = peer.Match, AllowHttp = peer.AllowHttp } == peer;
 
     internal Guid Remote { get { lock (_gate) return _remote; } set { lock (_gate) _remote = value; } }
 

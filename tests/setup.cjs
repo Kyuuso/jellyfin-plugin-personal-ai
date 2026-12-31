@@ -38,7 +38,7 @@ async function run() {
     const last = operation => asked.filter(a => a[0] === operation).at(-1)?.[1];
     const show = async () => { view.dispatchEvent(new window.Event('viewshow')); await tick(); await tick(); };
 
-    const { default: controller } = await import('data:text/javascript;base64,' + readFileSync('src/Web/setup.js').toString('base64'));
+    const { default: controller, exposed } = await import('data:text/javascript;base64,' + readFileSync('src/Web/setup.js').toString('base64'));
     controller(view);
     await show();
     assert.match(view.textContent, /Todavía no hay ninguno/);
@@ -102,6 +102,46 @@ async function run() {
     answer = true;
     await click('Quitar');
     assert.deepEqual(last('Remove'), { Name: 'Amigo' });
+
+    // Without HTTPS, only after a warning.
+    const place = url => exposed(new URL(url));
+    assert.deepEqual(['http://203.0.113.7:8096', 'http://jelly.example.com:5946', 'http://172.32.0.1', 'https://jelly.example.com', 'http://192.168.0.10:8096', 'http://172.17.0.2', 'http://nas:8096', 'http://nas.local', 'http://[::1]', 'http://localhost'].map(place),
+        [true, true, true, false, false, false, false, false, false, false]);
+    await click('Añadir un servidor');
+    input('Dirección del otro Jellyfin').value = 'http://b.test:5946/web/';
+    asked = [];
+    answer = false;
+    await click('Buscar');
+    assert.ok(!asked.length && /sin https/.test(question) && /va cifrado/.test(question), 'nothing is asked without a yes');
+    answer = true;
+    found = { Url: 'http://b.test:5946', State: 'Found', Version: '12.4.0', Plugin: false, Name: 'Amigo' };
+    await click('Buscar');
+    assert.deepEqual(last('Look'), { Url: 'http://b.test:5946/web/', Http: true });
+    assert.ok(/no tiene el plugin ni https/.test(view.querySelector('.ps-panel').textContent) && !find('Añadir'), 'a session would travel in the clear');
+    await click('Cancelar');
+    await click('Añadir un servidor');
+    input('Dirección del otro Jellyfin').value = 'http://b.test:5946';
+    found.Plugin = true;
+    await click('Buscar');
+    input('Dirección de este servidor').value = 'https://a.test';
+    info.Peers[0].Url = 'http://b.test:5946';
+    await click('Crear código');
+    assert.deepEqual(last('Add'), { Name: 'Amigo', Url: 'http://b.test:5946', Own: 'https://a.test', Http: true });
+    assert.match(view.textContent, /Desde su red local, no por Internet/);
+    assert.match(view.querySelector('.ps-server').textContent, /Sin https/);
+    await click('Hecho');
+    await click('Tengo un código');
+    input('Pega el código que te han enviado').value = 'PSYNC1-x';
+    answer = false;
+    fails = 'CodeHttp';
+    await click('Conectar');
+    assert.ok(!last('Accept').Http && find('Conectar'));
+    answer = true;
+    fails = 'CodeHttp';
+    await click('Conectar');
+    assert.deepEqual(last('Accept'), { Code: 'PSYNC1-x', Http: true });
+    info.Peers[0].Url = 'https://b.test';
+    await show();
 
     // The accounts with the same Trakt, when both administrators want it.
     const own = () => view.querySelector('.ps-server .ps-switch input');

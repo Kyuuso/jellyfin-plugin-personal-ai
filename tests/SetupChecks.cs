@@ -105,6 +105,26 @@ static class SetupChecks
             check(a.Config.Peers!.All(p => !p.Match) && a.Peer("Tercero")!.Url == "https://newer.test", "and no longer");
             Fails("Gone", () => here.Match("", "None", true), "a server that is not there");
 
+            // A server without HTTPS, only when the administrator accepts it on each side.
+            var (e, f) = (new SyncStore(Folder("e")), new SyncStore(Folder("f")));
+            var (safe, bare) = (new SyncSetup(e), new SyncSetup(f));
+            Fails("Http", () => safe.Add("E", "F", "http://f.test:5946", "https://e.test"), "not by default");
+            Fails("Address", () => safe.Add("E", "F", "ftp://f.test", "https://e.test", true), "nor anything else");
+            var inviting = safe.Add("E", "F", "http://f.test:5946/web/#/home", "https://e.test", true);
+            check(e.Peer("F") is { Url: "http://f.test:5946", AllowHttp: true } && SyncConfig.Load(Path.Combine(root.FullName, "e")).Peers!.Single().AllowHttp, "accepted");
+            bare.Accept("F", inviting);
+            check(f.Peer("E") is { AllowHttp: false } && Talks(e, f) && Talks(f, e), "the one without HTTPS needs no permission to call the other");
+            var back = bare.Renew("", "E", "http://f.test:5946", true);
+            Fails("CodeHttp", () => safe.Accept("", back), "a code says where it leads");
+            check(!Talks(e, f), "and nothing changes until it is accepted");
+            safe.Accept("", back, true);
+            check(Talks(e, f) && e.Config.Peers!.Length == 1 && e.Peer("F")!.AllowHttp, "then it does");
+            Fails("Http", () => safe.AddPlain("", "G", "http://g.test"), "never without the plugin, since a session would travel in the clear");
+            safe.Move("", "F", "https://f.test");
+            check(e.Peer("F") is { Url: "https://f.test", AllowHttp: false } && Talks(e, f), "with HTTPS the permission goes away");
+            Fails("Http", () => safe.Move("", "F", "http://f.test"), "and it is asked for again");
+            check(!new SyncPeer("F", "http://f.test", SyncStore.Secret()).Valid(), "by hand it needs the permission too");
+
             // What was already in the file, written by hand, does not change.
             var folder = Folder("hand");
             var file = SyncConfig.File(folder);

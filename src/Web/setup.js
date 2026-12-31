@@ -3,7 +3,8 @@ const t = (obj, key) => obj?.[key] ?? obj?.[key[0].toLowerCase() + key.slice(1)]
 
 const errors = {
     Address: 'Esa dirección no es válida. Cópiala de la barra del navegador, por ejemplo https://jellyfin.ejemplo.com.',
-    Http: 'La dirección tiene que empezar por https:// y tener un certificado válido. Por http el historial viajaría sin protección.',
+    Http: 'La dirección tiene que empezar por https:// y tener un certificado válido.',
+    CodeHttp: 'El servidor de ese código no tiene https.',
     Self: 'Esa es la dirección de este mismo servidor. Escribe la del otro.',
     Name: 'Usa un nombre de hasta 64 letras o números, sin tildes, eñes ni comas.',
     NameTaken: 'Ya hay un servidor con ese nombre. Elige otro. Si es el mismo servidor con otra dirección, usa «Cambiar dirección».',
@@ -53,6 +54,12 @@ const guides = {
     }
 };
 
+const insecure = url => /^\s*http:\/\//i.test(url || '');
+const accepting = 'Lo que se envían los dos plugins va cifrado con su propia clave, así que nadie puede leer ni cambiar el historial. Quien esté en medio sí puede ver los nombres de los servidores y cuándo se conectan.\nSi se puede, es mejor que su administrador active https.';
+
+// The code carries the key of the two servers. A page without HTTPS that is open from outside sends it in the clear.
+export const exposed = place => place.protocol === 'http:' && !/^(localhost|\[.*\]|127\..*|10\..*|192\.168\..*|172\.(1[6-9]|2\d|3[01])\..*|[^.]+|.*\.(local|lan|home|internal))$/i.test(place.hostname);
+
 export default function (view) {
     const body = view.querySelector('.ps-body');
     let info, showing = 0, open = new Set(), secret;
@@ -64,7 +71,10 @@ export default function (view) {
             headers: { Authorization: 'MediaBrowser Token="' + client.accessToken() + '"', 'Content-Type': 'application/json' },
             body: operation && JSON.stringify(data || {})
         });
-        if (response.status === 409) throw Error(errors[t(await response.json(), 'Error')] || 'No se ha podido guardar el cambio.');
+        if (response.status === 409) {
+            const code = t(await response.json(), 'Error');
+            throw Object.assign(Error(errors[code] || 'No se ha podido guardar el cambio.'), { code });
+        }
         if (response.status === 401 || response.status === 403) throw Error('Entra con una cuenta de administrador.');
         if (!response.ok) throw Error('Jellyfin no ha respondido como se esperaba. Actualiza la página e inténtalo de nuevo.');
         return response.status === 204 ? undefined : response.json();
@@ -157,6 +167,16 @@ export default function (view) {
         return t(info, 'Own') || (/^https:/.test(here) ? here : '');
     }
 
+    // Undefined when the administrator does not want an address without HTTPS.
+    function agree(which, ...urls) {
+        if (!urls.some(insecure)) return false;
+        return confirm('¿Usar ' + which + ' sin https?\n' + accepting) || undefined;
+    }
+
+    function warn(box) {
+        if (exposed(window.location)) note(box, 'bad', 'Has abierto esta página por http desde fuera de tu red. El código lleva la clave de los dos servidores y alguien podría verla. Abre Jellyfin desde tu red local, con su dirección 192.168…, y hazlo allí.');
+    }
+
     async function refresh(message) {
         const turn = ++showing;
         const fresh = await call();
@@ -239,6 +259,7 @@ export default function (view) {
         pill.setAttribute('role', 'status');
         make(row, 'div', t(item, 'Url') + ' · ' + (plugin ? 'con el plugin' : 'sin el plugin') + ' · '
             + (accounts === 0 ? 'ninguna cuenta vinculada' : accounts === 1 ? '1 cuenta vinculada' : accounts + ' cuentas vinculadas'), 'ps-soft');
+        if (insecure(t(item, 'Url'))) make(row, 'div', 'Sin https. El historial va cifrado entre los dos plugins, pero se ve cuándo se conectan.', 'ps-soft');
         const help = make(row, 'p', '', 'ps-soft');
         help.hidden = true;
         const allowed = plugin && match(row, item) || make(null, 'div');
@@ -267,7 +288,7 @@ export default function (view) {
         };
         if (t(info, 'Enabled')) button(row, 'Comprobar', () => check(), 'ps-small');
         if (plugin) {
-            button(row, 'Crear otro código', () => show((box, close) => renew(box, close, name)), 'ps-small');
+            button(row, 'Crear otro código', () => show((box, close) => renew(box, close, name, t(item, 'Url'))), 'ps-small');
             button(row, 'Cambiar dirección', () => show((box, close) => move(box, close, item)), 'ps-small');
         }
         button(row, 'Quitar', async () => {
@@ -316,7 +337,9 @@ export default function (view) {
         const result = make(box, 'div');
         const search = button(box, 'Buscar', async () => {
             result.replaceChildren();
-            const found = await call('Look', { Url: url.value });
+            const http = agree('ese servidor', url.value);
+            if (http === undefined) return;
+            const found = await call('Look', { Url: url.value, Http: http || undefined });
             const state = t(found, 'State');
             if (state !== 'Found') { const [, title, advice] = states[state]; note(result, 'bad', title + '. ' + advice); return; }
             url.value = t(found, 'Url');
@@ -324,14 +347,22 @@ export default function (view) {
             url.addEventListener('input', () => { result.replaceChildren(); search.hidden = false; cancel.hidden = false; }, { once: true });
             search.hidden = cancel.hidden = true;
             const plugin = t(found, 'Plugin');
+            if (!plugin && insecure(url.value)) {
+                note(result, 'bad', 'Ese Jellyfin no tiene el plugin ni https. Sin el plugin, la sesión de cada persona viajaría sin cifrar, así que su administrador tiene que instalar el plugin o activar https.');
+                button(result, 'Cancelar', close);
+                return;
+            }
             note(result, 'good', 'Encontrado: Jellyfin ' + t(found, 'Version') + (plugin ? ', con el plugin.' : ', sin el plugin.'));
             if (!plugin) make(result, 'p', 'También sirve así: cada persona entra con su cuenta de ese servidor mediante Conexión rápida. Si su administrador puede instalar el plugin, es mejor hacerlo antes, porque se sincroniza más rápido y pide elegir si hay cambios en los dos lados.', 'ps-soft');
             const name = field(result, 'Nombre para reconocerlo', t(found, 'Name'), 'Lo verán las personas de este servidor. Sin tildes ni comas.');
-            const mine = plugin && field(result, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí. Tiene que abrirse desde Internet con https.');
+            const mine = plugin && field(result, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí. Tiene que abrirse desde Internet, mejor con https.');
+            if (plugin) warn(result);
             if (plugin) button(result, 'Crear código', async () => {
-                const made = await call('Add', { Name: name.value, Url: url.value, Own: mine.value });
+                const bare = agree('este servidor', mine.value);
+                if (bare === undefined) return;
+                const made = await call('Add', { Name: name.value, Url: url.value, Own: mine.value, Http: http || bare || undefined });
                 await refresh();
-                code(t(made, 'Code'), name.value.trim());
+                code(t(made, 'Code'), name.value.trim(), http);
             }, 'ps-main');
             else button(result, 'Añadir', async () => {
                 await call('AddPlain', { Name: name.value, Url: url.value });
@@ -345,7 +376,7 @@ export default function (view) {
     }
 
     // It is shown only once, since the server does not give it again.
-    function code(text, name) {
+    function code(text, name, http) {
         const box = document.createElement('div');
         box.className = 'ps-panel';
         make(box, 'h3', 'Envía este código al administrador de ' + name);
@@ -353,7 +384,8 @@ export default function (view) {
         area.readOnly = true;
         area.addEventListener('focus', () => area.select());
         const steps = make(box, 'ol');
-        make(steps, 'li', 'En su Jellyfin, abre Panel de control → Personal Sync & AI.');
+        make(steps, 'li', http ? 'Desde su red local, no por Internet, abre en su Jellyfin Panel de control → Personal Sync & AI. El código lleva la clave de los dos servidores y sin https alguien podría verla.'
+            : 'En su Jellyfin, abre Panel de control → Personal Sync & AI.');
         make(steps, 'li', 'Pulsa «Tengo un código», lo pega y pulsa «Conectar».');
         make(steps, 'li', 'En unos segundos, aquí pondrá «Conectado».');
         const send = button(box, 'Copiar código', () => copy(text, send), 'ps-main');
@@ -367,21 +399,31 @@ export default function (view) {
         make(box, 'h3', 'Tengo un código');
         const text = field(box, 'Pega el código que te han enviado', '', 'Acéptalo solo si conoces a quien te lo ha dado: su servidor verá lo que compartan las cuentas que se vinculen.', 'area');
         text.placeholder = 'PSYNC1-…';
+        warn(box);
         button(box, 'Conectar', async () => {
-            const added = await call('Accept', { Code: text.value });
+            let added;
+            try { added = await call('Accept', { Code: text.value }); }
+            catch (error) {
+                if (error.code !== 'CodeHttp') throw error;
+                if (!agree('ese servidor', 'http://')) return;
+                added = await call('Accept', { Code: text.value, Http: true });
+            }
             await refresh('Has añadido ' + t(added, 'Name') + '.');
         }, 'ps-main');
         button(box, 'Cancelar', close);
     }
 
-    function renew(box, close, name) {
+    function renew(box, close, name, url) {
         make(box, 'h3', 'Crear otro código para ' + name);
         make(box, 'p', 'El anterior deja de servir. Hasta que su administrador pegue el nuevo, los dos servidores no se sincronizan. Las cuentas vinculadas se conservan.', 'ps-soft');
         const mine = field(box, 'Dirección de este servidor', own(), 'La que usa el otro servidor para llegar hasta aquí.');
+        warn(box);
         button(box, 'Crear código', async () => {
-            const made = await call('Renew', { Name: name, Own: mine.value });
+            const http = agree('este servidor', mine.value);
+            if (http === undefined) return;
+            const made = await call('Renew', { Name: name, Own: mine.value, Http: http || undefined });
             await refresh();
-            code(t(made, 'Code'), name);
+            code(t(made, 'Code'), name, insecure(url));
         }, 'ps-main');
         button(box, 'Cancelar', close);
     }
@@ -391,7 +433,9 @@ export default function (view) {
         make(box, 'h3', 'Cambiar la dirección de ' + name);
         const url = field(box, 'Nueva dirección', t(item, 'Url'), 'Las cuentas vinculadas se conservan.');
         button(box, 'Guardar', async () => {
-            await call('Move', { Name: name, Url: url.value });
+            const http = agree('ese servidor', url.value);
+            if (http === undefined) return;
+            await call('Move', { Name: name, Url: url.value, Http: http || undefined });
             await refresh('Dirección guardada.');
         }, 'ps-main');
         button(box, 'Cancelar', close);
