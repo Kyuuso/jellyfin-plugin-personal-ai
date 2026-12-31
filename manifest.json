@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.6.0.0",
+        "changelog": "Tus cuentas pueden vincularse solas: si usas el mismo Trakt en dos servidores, se conectan sin códigos y se combina todo lo que has visto. Los administradores lo activan en Panel de control → Personal Sync & AI, en los dos servidores, y cada persona se identifica con Trakt una vez en cada uno desde su perfil. Viene desactivado y no usa el plugin de Trakt para Jellyfin. Si te desvinculas, no se vuelve a vincular sola. Se conservan las claves, los vínculos y las conexiones.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Kyuuso/jellyfin-plugin-personal-ai/releases/download/v2.6.0.0/personal-ai_2.6.0.0.zip",
+        "checksum": "6731e9b558594220756ab25a2d50f778",
+        "timestamp": "2026-12-31T15:13:29Z"
+      },
+      {
         "version": "2.5.0.0",
         "changelog": "Nueva página en el panel de control para añadir otros servidores sin editar archivos: pega la dirección del otro Jellyfin, envía un código a su administrador y listo. Muestra si cada servidor está conectado y qué hacer si no. Desde ahí también se configuran Trakt, AniList y MyAnimeList, y los cambios se aplican sin reiniciar. Además, la sincronización trabaja mucho menos cuando no hay novedades. Para usar los códigos, los dos servidores necesitan esta versión. Se conservan las claves, los vínculos y las conexiones.",
         "targetAbi": "12.4.0.0",
