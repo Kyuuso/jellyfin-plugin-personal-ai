@@ -1711,7 +1711,7 @@ def match_lab():
     for site, peer in ("aB", "bA"):
         setup(site, "Match", Name=peer, On=False)
         sync(site, "Services/Forget", Provider=1)
-    assert linked() and not status("a")["Match"]["Peers"] and not status("a")["Match"]["Trakt"]
+    assert linked() and not status("a")["Match"]["Peers"] and not status("a")["Match"].get("Trakt")
     reset()
     print("PASS - turning it off keeps the links", flush=True)
 
