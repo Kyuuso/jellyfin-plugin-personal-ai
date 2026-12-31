@@ -114,6 +114,24 @@ internal sealed class Site
     internal readonly List<string> Asked = [];
     // What this server changes in its answers.
     internal Func<string, SyncReply, SyncReply>? Lies;
+    // Called before it answers a question.
+    internal Action<string>? Before;
+    // One that does not know how to link accounts by itself.
+    internal bool Old;
+    // Who signs in to Trakt on this server.
+    internal (string Id, string Name)? Person;
+    // What this server says to the others, before it is encrypted.
+    internal readonly List<string> Sent = [];
+    internal void Is(string who) => Store.Update(User.Id, a => { a.Trakt = new(who, who); return true; });
+    internal void Another(string who) => Store.Update(Guid.NewGuid(), a => { a.Trakt = new(who, who); return true; });
+    // The seconds that Trakt asks to wait have passed.
+    internal void Skip()
+    {
+        var pending = (System.Collections.IDictionary)typeof(ProviderHub).GetField("_pending", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Engine.Providers)!;
+        var (ticket, _) = ((DeviceTicket, DateTimeOffset))pending[User.Id]!;
+        pending[User.Id] = (ticket, DateTimeOffset.UnixEpoch);
+    }
+    internal string Disk() => string.Join("\n", Directory.GetFiles(_folder, "*", SearchOption.AllDirectories).Select(File.ReadAllText));
 
     internal sealed class Movie(Site site) : MediaBrowser.Controller.Entities.Movies.Movie { public override bool IsVisibleStandalone(User user) => !site.Gone.Contains(Id); }
 
@@ -229,6 +247,14 @@ internal sealed class Site
         {
             if (request.RequestUri!.Host == "graphql.anilist.co") return await _ani.SendAsync(request, default);
             Trakt.Add($"{request.Method} {request.RequestUri!.AbsolutePath} {(request.Content == null ? "" : await request.Content.ReadAsStringAsync())}");
+            if (Person is { } who && request.RequestUri.AbsolutePath switch
+            {
+                var p when p.EndsWith("/device/code") => """{"device_code":"device","user_code":"ABCD","verification_url":"https://trakt.tv/activate","expires_in":600,"interval":5}""",
+                var p when p.EndsWith("/device/token") => $$"""{"access_token":"person-token","refresh_token":"person-token-2","expires_in":86400,"created_at":{{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}}}""",
+                var p when p.EndsWith("/users/settings") => JsonSerializer.Serialize(new { user = new { username = who.Name, ids = new { slug = "x", uuid = who.Id } } }),
+                var p when p.EndsWith("/revoke") => "{}",
+                _ => null
+            } is { } json) return new(HttpStatusCode.OK) { Content = new StringContent(json, null, "application/json") };
             return new(HttpStatusCode.Created) { Content = new StringContent("{\"action\":\"pause\",\"added\":{\"movies\":1,\"episodes\":1}}", null, "application/json") };
         }));
         Engine = new(Store, catalog, data, new ProviderHub(Store, services, _vault, new(Path.Combine(_folder, "anime-lists.json"), new Wire(_ => throw new HttpRequestException("Off")))) { TraktPause = TimeSpan.Zero }, new CompatHub(Store), NullLogger<SyncEngine>.Instance);
@@ -253,8 +279,11 @@ internal sealed class Site
             return renew;
         }
         Asked.Add(to.Name + "/" + action);
+        if (to.Old && action == "Match") return new(HttpStatusCode.BadRequest);
         var answer = await channel.Handle(action, session, await request.Content!.ReadAsStreamAsync(), async wire =>
         {
+            Sent.Add(JsonSerializer.Serialize(wire));
+            to.Before?.Invoke(action);
             // A server that lies does not answer that nothing has changed.
             var reply = await to.Engine.Receive(Name, action, to.Lies == null ? wire : wire with { Known = null }, default);
             return to.Lies?.Invoke(action, reply) ?? reply;

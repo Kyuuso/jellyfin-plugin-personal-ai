@@ -70,9 +70,11 @@ internal sealed partial class ProviderHub : IDisposable
         }).ToArray()
     };
 
-    internal async Task<object> Start(Guid owner, CancellationToken ct)
+    // Saying who one is needs no key, since nothing secret is stored.
+    internal bool Identifies => Options.Enabled(1);
+    internal async Task<object> Start(Guid owner, CancellationToken ct, bool identify = false)
     {
-        if (!Ready(1)) throw new InvalidOperationException();
+        if (!(identify ? Identifies : Ready(1))) throw new InvalidOperationException();
         foreach (var (id, info) in _pending)
             if (info.Ticket.Expires <= DateTimeOffset.UtcNow) _pending.TryRemove(id, out _);
         // A second tab gets the code of the first one. With another, the first could be authorized and never be asked about.
@@ -85,7 +87,7 @@ internal sealed partial class ProviderHub : IDisposable
         return new { ticket.UserCode, ticket.Url, ticket.Expires, ticket.Interval };
     }
 
-    internal async Task<bool> Poll(Guid owner, CancellationToken ct)
+    internal async Task<bool> Poll(Guid owner, CancellationToken ct, bool identify = false)
     {
         if (!_pending.TryGetValue(owner, out var item) || item.Ticket.Expires <= DateTimeOffset.UtcNow)
             throw new InvalidOperationException();
@@ -107,15 +109,36 @@ internal sealed partial class ProviderHub : IDisposable
         {
             if (!_pending.TryGetValue(owner, out var now) || item.Ticket != now.Ticket ||
                 !_pending.TryRemove(new(owner, now))) throw new InvalidOperationException();
-            await Connect(owner, 1, token, CancellationToken.None);
+            if (!identify) await Connect(owner, 1, token, CancellationToken.None);
+            // The token is forgotten and expires. Giving it back could disconnect the same Trakt application on another server.
+            else await Identify(owner, token);
             return true;
         }
         catch
         {
             // Nobody else knows this token.
-            try { await Api.Revoke(token, CancellationToken.None); } catch (Exception) { }
+            if (!identify) try { await Api.Revoke(token, CancellationToken.None); } catch (Exception) { }
             throw;
         }
+    }
+
+    private async Task Identify(Guid owner, ProviderToken token)
+    {
+        var (id, name) = await Api.Identify(1, token, CancellationToken.None);
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id)) throw new InvalidDataException();
+        _store.Update(owner, a =>
+        {
+            // The connected account already says it.
+            if (a.Providers.Any(p => p.Provider == 1)) throw new InvalidOperationException();
+            a.Trakt = new(id, name);
+            return true;
+        });
+    }
+
+    internal void Forget(Guid owner)
+    {
+        _store.UpdateExisting(owner, a => { a.Trakt = null; return true; });
+        _store.Tidy(owner);
     }
 
     internal const string OtherAccount = "OtherAccount";
@@ -136,6 +159,7 @@ internal sealed partial class ProviderHub : IDisposable
                 known.Next = known.RetryAfter = known.RenewAfter = default;
             }
             else a.Providers.Add(new() { Provider = provider, Account = profile.Id, Name = profile.Name, Encrypted = encrypted });
+            if (provider == 1) a.Trakt = null;
             a.PolicyRevision++;
             return true;
         });

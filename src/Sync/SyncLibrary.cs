@@ -685,6 +685,47 @@ internal sealed partial class SyncLibrary(IUserManager users, ILibraryManager li
 
     internal const int WritesAtOnce = 50;
 
+    // The first differences between two accounts that were linked by themselves, without asking. What was watched wins over
+    // what is half way, and then what was played last. The other server decides the same, even at the same time. Something
+    // played since then, that the other server cannot see, or that one of the sides was already asking about, is still a question.
+    internal void Settle(User user, SyncFrame frame, CancellationToken ct)
+    {
+        var snapshot = store.Read(user.Id, a => a);
+        var links = snapshot.Links.Where(l => l.Settle != null && frame.Nodes.Contains(l.Other)).ToArray();
+        if (links.Length == 0) return;
+        static bool Agreed(IEnumerable<ProgressPoint> side) => side.Select(p => (p.Value, p.ClearedCategory)).Distinct().Count() < 2;
+        var sides = links.Select(l => (Known: l.Reviewed.ToHashSet(), Theirs: l.Settle!.ToHashSet())).ToArray();
+        var open = snapshot.Conflicts.Where(c => c.Local == null && sides.Any(s => c.Options.All(o => s.Known.Contains(o.Id))
+            && Agreed(c.Options.Where(o => s.Theirs.Contains(o.Id))) && Agreed(c.Options.Where(o => !s.Theirs.Contains(o.Id))))).ToArray();
+        foreach (var part in open.Chunk(WritesAtOnce))
+        {
+            ct.ThrowIfCancellationRequested();
+            store.Update(user.Id, account =>
+            {
+                var titles = part.Select(c => library.GetItemById(c.Item)).OfType<BaseItem>().Where(t => t.IsVisibleStandalone(user)).ToArray();
+                var own = data.GetUserDataBatch(titles, user);
+                var shown = Shown(user, account, titles, own);
+                foreach (var title in titles)
+                {
+                    if (account.Conflicts.Find(c => c.Item == title.Id) is not { Local: null } conflict || Describe(title) is not { } media
+                        || conflict.Version != part.First(c => c.Item == title.Id).Version) continue;
+                    var known = account.Known(title.Id, media);
+                    var state = shown[title.Id].UserData;
+                    if (known == null ? state.Played || state.PlaybackPositionTicks > 0 : !Same(known, state) || conflict.Options.All(o => o.Id != known.Id)) continue;
+                    var chosen = conflict.Choices().OrderByDescending(p => p.Played).ThenByDescending(p => p.PlayedAt).ThenBy(p => p.Id).FirstOrDefault();
+                    if (chosen != null && media.Compatible(chosen.Media) && Write(user, title, chosen, own[title.Id])) account.Choose(conflict, chosen);
+                }
+                return true;
+            });
+        }
+        store.Update(user.Id, a =>
+        {
+            for (var i = 0; i < a.Links.Count; i++)
+                if (links.Any(l => l.Id == a.Links[i].Id)) a.Links[i] = a.Links[i] with { Settle = null };
+            return true;
+        });
+    }
+
     internal bool CanSee(User user, Guid item) => library.GetItemById(item)?.IsVisibleStandalone(user) == true;
 
     internal bool Resolve(User user, SyncAccount snapshot, Guid item, Guid choice, string version, SyncFrame frame)

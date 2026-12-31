@@ -108,6 +108,7 @@ Invoke-LabPhase later
 Invoke-LabPhase provider_order
 Invoke-LabPhase shared
 Invoke-LabPhase handover
+Invoke-LabPhase match
 Invoke-LabPhase waiting
 Invoke-OfflinePhase b waited
 Invoke-LabPhase replaced

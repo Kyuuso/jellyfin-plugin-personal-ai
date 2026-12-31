@@ -16,7 +16,7 @@ async function run() {
         MyAnimeList: { Id: null, Secret: false, Ready: false, Callback: 'http://localhost:8765/callback' }
     });
     let info = { Broken: false, Enabled: false, Empty: true, Own: null, Key: true, Name: 'Casa', Peers: [], Plain: [], Services: services() };
-    let found, fails, asked = [], state = 'Waiting', question, answer = true, copied;
+    let found, fails, asked = [], state = 'Waiting', allows = null, question, answer = true, copied;
     window.ApiClient = { accessToken: () => 'mock', getCurrentUserId: () => 'abc', serverAddress: () => 'http://192.168.0.10:8096', getUrl: p => 'http://192.168.0.10:8096/' + p };
     Object.assign(globalThis, { window, document: doc, confirm: text => { question = text; return answer; } });
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async text => { copied = text; } } } });
@@ -27,7 +27,7 @@ async function run() {
         const data = JSON.parse(options.body);
         asked.push([operation, data]);
         if (fails) { const code = fails; fails = undefined; return { ok: false, status: 409, json: async () => ({ Error: code }) }; }
-        const body = { Look: found, Check: { State: state }, Add: { Code: 'PSYNC1-secret' }, Renew: { Code: 'PSYNC1-again' }, Accept: { Name: '<img src=x>' } }[operation];
+        const body = { Look: found, Check: { State: state, Match: allows }, Add: { Code: 'PSYNC1-secret' }, Renew: { Code: 'PSYNC1-again' }, Accept: { Name: '<img src=x>' } }[operation];
         return { ok: true, status: body ? 200 : 204, json: async () => body };
     };
     const tick = () => new Promise(resolve => setTimeout(resolve, 15));
@@ -71,7 +71,7 @@ async function run() {
     await click('Copiar código');
     assert.equal(copied, 'PSYNC1-secret');
     assert.match(view.querySelector('.ps-server').textContent, /Falta el otro servidor.*ninguna cuenta vinculada.*Tengo un código/);
-    assert.ok(view.querySelector('.ps-note').hidden, 'nobody can link an account yet');
+    assert.ok(view.querySelector('.ps-card>.ps-note').hidden, 'nobody can link an account yet');
     await click('Hecho');
     assert.doesNotMatch(view.innerHTML, /PSYNC1-secret/, 'the code goes away');
 
@@ -80,13 +80,13 @@ async function run() {
     info.Own = 'https://a.test';
     await show();
     assert.match(view.querySelector('.ps-server').textContent, /Conectado.*2 cuentas vinculadas/);
-    assert.ok(view.querySelector('.ps-note').hidden, 'the accounts are already linked');
+    assert.ok(view.querySelector('.ps-card>.ps-note').hidden, 'the accounts are already linked');
     info.Peers[0].Accounts = 0;
     await show();
-    assert.ok(!view.querySelector('.ps-note').hidden && /Siguiente paso/.test(view.querySelector('.ps-note').textContent));
+    assert.ok(!view.querySelector('.ps-card>.ps-note').hidden && /Siguiente paso/.test(view.querySelector('.ps-card>.ps-note').textContent));
     info.Peers[0].Accounts = 2;
     await show();
-    assert.equal(view.querySelector('.ps-note a').getAttribute('href'), '#/userprofile?userId=abc');
+    assert.equal(view.querySelector('.ps-card>.ps-note a').getAttribute('href'), '#/userprofile?userId=abc');
     await click('Crear otro código');
     assert.equal(input('Dirección de este servidor').value, 'https://a.test');
     await click('Crear código');
@@ -102,6 +102,44 @@ async function run() {
     answer = true;
     await click('Quitar');
     assert.deepEqual(last('Remove'), { Name: 'Amigo' });
+
+    // The accounts with the same Trakt, when both administrators want it.
+    const own = () => view.querySelector('.ps-server .ps-switch input');
+    const flip = async on => { own().checked = on; own().dispatchEvent(new window.Event('change')); await tick(); await tick(); };
+    answer = false;
+    await flip(true);
+    assert.ok(!last('Match') && !own().checked && /no se deshace/.test(question), 'nothing without a yes');
+    answer = true;
+    fails = 'Disk';
+    await flip(true);
+    assert.ok(!own().checked && /no ha podido guardar/.test(view.querySelector('.ps-server .ps-error').textContent));
+    info.Peers[0].Match = true;
+    allows = 'Off';
+    await flip(true);
+    assert.deepEqual(last('Match'), { Name: 'Amigo', On: true });
+    assert.match(view.querySelector('.ps-server').textContent, /Falta que el administrador de Amigo.*Falta configurar Trakt/);
+    allows = 'Old';
+    info.Services.Trakt.Ready = true;
+    await show();
+    assert.ok(/actualizar el plugin a la versión 2\.6/.test(view.querySelector('.ps-server').textContent) && !/Falta configurar/.test(view.querySelector('.ps-server').textContent));
+    allows = 'Ready';
+    await show();
+    assert.match(view.querySelector('.ps-server').textContent, /Activado en los dos servidores/);
+    const had = info.Key, traktPill = () => [...view.querySelectorAll('summary')].find(x => /^Trakt/.test(x.textContent)).querySelector('.ps-pill').textContent;
+    info.Key = false;
+    await show();
+    assert.equal(traktPill(), 'Solo para vincular cuentas');
+    info.Peers[0].Match = false;
+    await show();
+    assert.equal(traktPill(), 'Falta la clave');
+    info.Peers[0].Match = true;
+    info.Key = had;
+    await show();
+    await flip(false);
+    assert.deepEqual(last('Match'), { Name: 'Amigo', On: false });
+    info.Peers[0].Match = false;
+    allows = null;
+    info.Services.Trakt.Ready = false;
 
     // The other side. What comes from a server is never HTML.
     await click('Tengo un código');

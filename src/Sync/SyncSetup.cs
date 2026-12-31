@@ -140,7 +140,7 @@ internal sealed class SyncSetup(SyncStore store)
             var peer = new SyncPeer(code.From, code.Url, code.Secret, code.To);
             // A new code for a server that is already here. Its accounts stay linked.
             if (Array.FindIndex(config.Peers!, p => p.Name == code.From && p.Url.TrimEnd('/') == code.Url) is >= 0 and var known)
-                return (With(config, known, Tidy(config, peer)), peer.Name);
+                return (With(config, known, Tidy(config, peer with { Match = config.Peers![known].Match })), peer.Name);
             // Two servers that call themselves the same. The other one has already chosen another name for this one.
             if (config.Name.Equals(code.From, StringComparison.OrdinalIgnoreCase)) config = Named(config, Suggest(code.To, Names(config).Append(code.From)));
             Room(config, peer.Name, peer.Url);
@@ -171,6 +171,13 @@ internal sealed class SyncSetup(SyncStore store)
         var peer = config.Peers![index];
         if (Names(config).Any(n => n != name && Url(config, n).Equals(there, StringComparison.OrdinalIgnoreCase))) throw new SetupException("AddressTaken");
         return With(config, index, peer with { Url = there });
+    });
+
+    // Links the accounts of the same person by themselves, when the other server allows it too.
+    internal void Match(string server, string? name, bool on) => Save(server, config =>
+    {
+        var index = Find(config, name);
+        return With(config, index, config.Peers![index] with { Match = on });
     });
 
     private static string Url(SyncConfig config, string name) => (config.Peers!.FirstOrDefault(p => p.Name == name)?.Url

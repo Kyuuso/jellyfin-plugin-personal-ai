@@ -24,7 +24,7 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
     private readonly SemaphoreSlim _reading = new(2, 2);
     private readonly ManualSyncLimit _large = new(clock);
 
-    internal bool Serves(string name, SyncPeer other) => name == local && other with { Url = peer.Url } == peer;
+    internal bool Serves(string name, SyncPeer other) => name == local && other with { Url = peer.Url, Match = peer.Match } == peer;
 
     internal Guid Remote { get { lock (_gate) return _remote; } set { lock (_gate) _remote = value; } }
 
@@ -115,6 +115,16 @@ internal sealed class PeerChannel(string local, SyncPeer peer, TimeProvider? clo
     {
         if (proof.Length != 64 || !proof.All(char.IsAsciiHexDigit)) return false;
         return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(proof), Prove(operation, session, false));
+    }
+
+    // The same on both servers for the same account, and different for any other pair of servers.
+    internal string Mark(string account)
+    {
+        Span<byte> key = stackalloc byte[32];
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, _key, key, [], "personal-sync/1 match"u8);
+        var mark = HMACSHA256.HashData(key, System.Text.Encoding.UTF8.GetBytes(account));
+        CryptographicOperations.ZeroMemory(key);
+        return Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(mark);
     }
 
     private byte[] Prove(string operation, Guid session, bool sending)

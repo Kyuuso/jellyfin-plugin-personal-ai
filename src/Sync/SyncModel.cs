@@ -6,7 +6,8 @@ using System.Text.RegularExpressions;
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 // "As" is the name that this server has there, when it is not the one of the configuration.
-internal sealed record SyncPeer(string Name, string Url, string Secret, string? As = null)
+// With "Match", the accounts of the same person on both servers are linked by themselves. See SyncMatch.
+internal sealed record SyncPeer(string Name, string Url, string Secret, string? As = null, bool Match = false)
 {
     internal string Local(SyncConfig config) => As ?? config.Name;
 
@@ -321,15 +322,17 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
 }
 
 internal sealed record SyncLink(Guid Id, string Peer, string Token, Guid Other, DateTimeOffset Start, Guid[] Reviewed,
-    Guid[]? MergeNodes = null, Dictionary<Guid, long>? Floors = null, LinkRules? Rules = null)
+    Guid[]? MergeNodes = null, Dictionary<Guid, long>? Floors = null, LinkRules? Rules = null, bool Auto = false,
+    // Until the first differences are settled without asking, the events that only the other side had. See SyncLibrary.Settle.
+    Guid[]? Settle = null)
 {
     internal LinkRules Policy => Rules ?? new();
 }
 internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTimeOffset Expires,
     Guid? ClaimedBy = null, string? Token = null, Guid? Link = null, LinkRules? Rules = null, int Wanted = 15,
-    string? Claimant = null, bool Approved = false);
+    string? Claimant = null, bool Approved = false, bool Auto = false);
 internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
-    DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null, bool Awaiting = false);
+    DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null, bool Awaiting = false, bool Auto = false);
 internal sealed record LocalPlayback(bool Played, long Position, DateTimeOffset? At)
 {
     internal long Value => Played ? -1 : Position;
@@ -344,10 +347,17 @@ internal sealed record SyncConflict(Guid Item, string Title, ProgressPoint[] Opt
     public string Version => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
         new { Item, Options = Options.Select(p => p.Id).Order(), Local })));
 }
+// Who the user is on Trakt. Without a token, since it is only used to recognize the same person on another server.
+internal sealed record TraktIdentity(string Id, string Name);
 internal sealed record SyncAccount
 {
     public Guid Node { get; set; } = Guid.NewGuid();
     public long Revision { get; set; }
+    // Only for a user who said who they are without connecting the service.
+    public TraktIdentity? Trakt { get; set; }
+    // The servers with which the user does not want a link made by itself.
+    public List<string> Declined { get; set; } = [];
+    internal TraktIdentity? Identity => Providers.Find(p => p.Provider == 1) is { } p ? new(p.Account, p.Name) : Trakt;
     internal void KeepLocal(SyncConflict conflict, MediaKey media, Guid file)
     {
         var state = conflict.Local ?? throw new InvalidOperationException("No local choice");
@@ -1027,7 +1037,7 @@ internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visi
     int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false,
     AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null,
     Guid[]? Sessions = null, Guid? Walk = null,
-    Dictionary<Guid, SyncClaim>? Claims = null);
+    Dictionary<Guid, SyncClaim>? Claims = null, string? Match = null);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
     bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null,

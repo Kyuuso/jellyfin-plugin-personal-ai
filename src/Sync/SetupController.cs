@@ -36,7 +36,7 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
         {
             Broken = false, store.Config.Enabled, file.Empty, Own = own, Key = ProviderHub.Vault() != null,
             Name = SyncPeer.ValidName(file.Name) ? file.Name : SyncSetup.Suggest(host.FriendlyName),
-            Peers = (file.Peers ?? []).Where(p => p != null).Select(p => new { p.Name, p.Url, Accounts = store.Using(p.Name) }).ToArray(),
+            Peers = (file.Peers ?? []).Where(p => p != null).Select(p => new { p.Name, p.Url, p.Match, Accounts = store.Using(p.Name) }).ToArray(),
             Plain = (file.Jellyfin ?? []).Where(s => s != null).Select(s => new { s.Name, s.Url, Accounts = store.Using(s.Name) }).ToArray(),
             Services = new
             {
@@ -64,7 +64,13 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
                     var taken = (file?.Peers ?? []).Select(p => p.Name).Concat((file?.Jellyfin ?? []).Select(s => s.Name))
                         .Append(SyncPeer.ValidName(file?.Name ?? "") ? file!.Name : SyncSetup.Suggest(server));
                     return Ok(new { found.Url, found.State, found.Version, found.Plugin, Name = SyncSetup.Suggest(found.Name, taken) });
-                case "Check": return Ok(new { State = await Engine.Check(request.Name ?? "", ct) });
+                case "Check":
+                    var state = await Engine.Check(request.Name ?? "", ct);
+                    return Ok(new { State = state, Match = state == "Ready" && Engine.Store.Peer(request.Name!) is { Match: true } ? await Engine.Allows(request.Name!, ct) : null });
+                case "Match" when request.On is { } match:
+                    setup.Match(server, request.Name, match);
+                    Engine.Rematch();
+                    break;
                 case "Add": return Ok(new { Code = setup.Add(server, request.Name, request.Url, request.Own) });
                 case "Renew": return Ok(new { Code = setup.Renew(server, request.Name, request.Own) });
                 case "Accept": return Ok(new { Name = setup.Accept(server, request.Code) });

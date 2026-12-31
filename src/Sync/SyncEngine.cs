@@ -88,6 +88,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                     logger.LogWarning("Personal Sync deferred a refresh ({Kind})", ex.GetType().Name);
             }
         });
+        var matching = Task.CompletedTask;
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
@@ -99,14 +100,26 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                     try { check(); }
                     catch (Exception ex) { logger.LogWarning("Personal Sync could not check the libraries ({Kind})", ex.GetType().Name); }
                 polls.Start(store.Active(), stoppingToken);
+                // A server that is slow to answer does not delay the polls.
+                if (matching.IsCompleted) matching = Quietly(stoppingToken);
             }
         }
         finally
         {
             await polls.Stop().ConfigureAwait(false);
+            await matching.ConfigureAwait(false);
             catalog.Watch(false);
             data.UserDataSaved -= OnSave;
             Flush();
+        }
+    }
+
+    private async Task Quietly(CancellationToken ct)
+    {
+        try { await Match(ct).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested) logger.LogWarning("Personal Sync could not look for the same accounts ({Kind})", ex.GetType().Name);
         }
     }
 
@@ -148,6 +161,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                     channel.Remote = session = next;
                     continue;
                 }
+                // An earlier version does not know this question.
+                if (action == "Match" && response.StatusCode == System.Net.HttpStatusCode.BadRequest) return new(Error: "Old");
                 if (!response.IsSuccessStatusCode || packet == null) return new(Error: "Offline");
                 var encrypted = await response.Content.ReadFromJsonAsync<PeerPacket>(JsonSerializerOptions.Default, ct).ConfigureAwait(false);
                 var reply = encrypted == null ? null : channel.ReadReply(action, session, packet, encrypted);
@@ -448,6 +463,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         ct.ThrowIfCancellationRequested();
         frame = compat.Yield(user.Id, frame);
         var result = store.Reconcile(user.Id, snapshot, current => catalog.Apply(user, current, frame, ct));
+        if (snapshot.Links.Any(l => l.Settle != null)) catalog.Settle(user, frame, ct);
         if (snapshot.Providers.Count > 0)
             await providers.Dispatch(user.Id, frame, snapshot.PolicyRevision, manual,
                 (rules, data) => catalog.Restrict(user, rules, data), ct, points => catalog.Named(user, points), catalog.Shelf);
@@ -581,7 +597,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var start = DateTimeOffset.UtcNow;
         var all = SyncFrame.Join([local, recheck.Frame]);
         var prepared = draft with { Prepared = new(id, draft.Peer, draft.Token, draft.Other, start,
-            all.Points.Select(p => p.Id).ToArray(), draft.Mode == "Merge" ? all.Nodes : null, all.Revisions, rules) };
+            all.Points.Select(p => p.Id).ToArray(), draft.Mode == "Merge" ? all.Nodes : null, all.Revisions, rules, draft.Auto,
+            draft.Auto ? Theirs(recheck.Frame, local) : null) };
         // Persist exactly the reviewed link before the remote side can commit it.
         store.Update(user.Id, a =>
         {
@@ -607,6 +624,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var active = a.Drafts.SingleOrDefault(d => d.Id == draft.Id && d.Prepared != null);
         if (active == null || a.Links.Any(l => l.Peer == draft.Peer)) return false;
         a.Links.Add(active.Prepared!);
+        a.Declined.Remove(draft.Peer);
         ProviderFlow.Observe(a, active.Prepared!.Floors);
         a.Drafts.Remove(active);
         return true;
@@ -659,6 +677,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             || wire.Wanted is < 0 or > 15 || wire.Services is < 0 or > 7 || wire.BudgetMs is <= 0 or > SyncWalk.Budget
             || wire.Visited?.Length > 8 || wire.Sessions?.Length > 16 || !SyncFrame.Valid(wire.Incoming)
             || !SyncClaim.Valid(wire.Claims) || wire.Claims?.Keys.Any(n => wire.Visited?.Contains(n) != true) == true) return new(Error: "Invalid");
+        if (action == "Match") return Recognize(peer, wire);
         bool Pending(SyncInvite i) => i.Peer == peer && i.Expires > DateTimeOffset.UtcNow
             && (action == "Claim" ? i.ClaimedBy == null && (i.Mode == "Future") == wire.MetadataOnly && SyncStore.Equal(i.Code, wire.Code)
                 : i.ClaimedBy == wire.Node && i.Link == wire.Link && SyncStore.Equal(i.Token, wire.Token));
@@ -718,7 +737,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 var all = SyncFrame.Join([current, wire.Incoming]);
                 ProviderFlow.Observe(a, all.Revisions);
                 a.Links.Add(new(wire.Link, peer, wire.Token, wire.Node, wire.Start.Value,
-                    all.Points.Select(p => p.Id).ToArray(), invite.Mode == "Merge" ? all.Nodes : null, all.Revisions, rules));
+                    all.Points.Select(p => p.Id).ToArray(), invite.Mode == "Merge" ? all.Nodes : null, all.Revisions, rules, invite.Auto,
+                    invite.Auto ? Theirs(wire.Incoming, current) : null));
+                a.Declined.Remove(peer);
                 return true;
             });
             return new(Frame: current);

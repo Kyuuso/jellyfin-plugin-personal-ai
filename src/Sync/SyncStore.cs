@@ -55,7 +55,7 @@ internal sealed class SyncStore
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
                     Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
-                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Files: not null, Titles: not null, Replays: not null, Fixes: not null, Plain: not null, Pending: not null, Offline: not null }
+                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Files: not null, Titles: not null, Replays: not null, Fixes: not null, Plain: not null, Pending: not null, Offline: not null, Declined: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
@@ -174,6 +174,21 @@ internal sealed class SyncStore
             if (!_accounts.TryGetValue(owner, out var a) || a.Links.Count != 0 || a.Jellyfin.Count != 0 || a.Providers.Count != 0
                 || a.Invites.Any(i => i.Expires > DateTimeOffset.UtcNow)
                 || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
+            // Who the user is, and what they refused, is not history. Nothing else of the account is needed any more.
+            if (a.Trakt != null || a.Declined.Count > 0)
+            {
+                if (a.Revision == 0 && a.Local.Count == 0 && a.Applied.Count == 0 && a.Baseline.Count == 0 && a.PastDeliveries.Count == 0) return;
+                var rest = new SyncAccount { Trakt = a.Trakt, Declined = a.Declined };
+                try { Persist(owner, JsonSerializer.SerializeToUtf8Bytes(rest)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _cleanup[owner] = 0;
+                    throw;
+                }
+                _accounts[owner] = rest;
+                Changed(owner);
+                return;
+            }
             try { File.Delete(Path.Combine(_folder, owner.ToString("N") + ".json")); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

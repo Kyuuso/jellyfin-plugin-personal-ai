@@ -34,7 +34,13 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
             config.Enabled, config.Name, Peers = config.Peers!.Select(p => p.Name).ToArray(),
             Administrator = User.IsInRole("Administrator"), Services = Engine.Providers.Status(a), Jellyfin = Engine.Compat.Status(a),
             Folders = Engine.Catalog.Folders(user).Select(f => new { Id = f.Key, Name = f.Value }).ToArray(),
-            Links = a.Links.Select(l => new { l.Id, l.Peer, l.Start, Rules = l.Policy }).ToArray(),
+            Links = a.Links.Select(l => new { l.Id, l.Peer, l.Start, Rules = l.Policy, l.Auto }).ToArray(),
+            Match = new
+            {
+                Trakt = a.Identity?.Name, Only = a.Trakt != null && a.Identity == a.Trakt, Ready = Engine.Providers.Identifies,
+                Peers = config.Peers!.Where(p => p.Match).Select(p => new { p.Name, State = a.Links.Any(l => l.Peer == p.Name) ? "Linked"
+                    : a.Declined.Contains(p.Name) ? "Refused" : a.Identity == null ? null : Engine.Matching(id, p.Name) }).ToArray()
+            },
             Claims = a.Invites.Where(i => !i.Approved && i.Claimant != null && i.Expires > DateTimeOffset.UtcNow)
                 .Select(i => new { Id = i.Link, i.Peer, i.Claimant, i.Mode, i.Expires }).ToArray(),
             Waiting = a.Drafts.Where(d => d.Awaiting && d.Expires > DateTimeOffset.UtcNow)
@@ -78,7 +84,11 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
                 case "Confirm" when request.Id.HasValue:
                     await Engine.Confirm(user, request.Id.Value, ct);
                     return NoContent();
+                case "Rematch" when request.Peer != null:
+                    Engine.Accept(id, request.Peer);
+                    return NoContent();
                 case "Unlink" when request.Id.HasValue:
+                    Engine.Decline(user.Id, request.Id.Value);
                     await Engine.Disconnect(user.Id, request.Id.Value, ct);
                     return NoContent();
                 case "Now":
@@ -113,7 +123,7 @@ public sealed class SyncController(IServiceProvider services) : ControllerBase
             return StatusCode(428);
         }
         var large = PeerChannel.Large(operation);
-        if (!large && operation is not ("Read" or "Availability" or "Claim" or "Offer" or "Linked" or "Cancel" or "Remove")) return BadRequest();
+        if (!large && operation is not ("Read" or "Match" or "Availability" or "Claim" or "Offer" or "Linked" or "Cancel" or "Remove")) return BadRequest();
         if (large && !channel.Proven(operation, session, Request.Headers["X-Sync-Proof"].ToString())) return Unauthorized();
         var limit = large ? PeerChannel.MaxEnvelope : PeerChannel.MaxSmall;
         if (Request.ContentLength > limit) return StatusCode(413);

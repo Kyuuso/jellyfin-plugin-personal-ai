@@ -927,6 +927,55 @@
             summarize(get('.ai-services'), list.map(p => names[t(p, 'Provider')] + (t(p, 'Error') ? ' (con un aviso)' : '')).join(', ') || 'Sin conectar',
                 list.reduce((count, p) => count + (t(p, 'Again') || []).length, 0));
         }
+        const matchStates = {
+            Unknown: 'Todavía no hay nadie allí con tu Trakt. Identifícate también en tu perfil de ese servidor, en Personal Sync & AI → Sincronización entre cuentas.',
+            Off: 'Falta que su administrador active allí los vínculos por Trakt.',
+            Old: 'Ese servidor necesita una versión más nueva del plugin.',
+            Offline: 'No responde. Se volverá a intentar.',
+            Ambiguous: 'En uno de los servidores hay dos usuarios con el mismo Trakt y no se sabe cuál es cuál. Vincula las cuentas con un código.',
+            Declined: 'Te desvinculaste desde ese servidor. Para volver, pulsa allí «Volver a vincular sola».',
+            Refused: 'Te desvinculaste, así que no se vincula sola.',
+            Linked: 'Tu cuenta de ese servidor ya está vinculada con otra de aquí.',
+            TooLarge: 'Tu historial no cabe en un solo intercambio, así que no se puede combinar.',
+            Busy: 'Hay otra vinculación en curso.',
+            Failed: 'No se ha podido vincular. Se volverá a intentar en un minuto.'
+        };
+        // The same Trakt account on two servers is the same person.
+        function renderMatch(info, control, errors, links) {
+            const match = t(info, 'Match') || {}, peers = t(match, 'Peers') || [];
+            if (!peers.length) return;
+            const open = peers.filter(p => !links.some(l => t(l, 'Peer') === t(p, 'Name')));
+            const who = t(match, 'Trakt');
+            const root = line(syncPanel, 'article', '');
+            root.className = 'sync-match';
+            line(root, 'strong', 'Vincular sola por Trakt');
+            const post = action => servicePost({ Start: 'Identify', Poll: 'Identified' }[action] || action, { Provider: 1 });
+            if (!who) {
+                line(root, 'p', 'Si usas el mismo Trakt aquí y en ' + peers.map(p => t(p, 'Name')).join(', ') + ', tus cuentas se vinculan solas y se combina todo lo que has visto. Identifícate una vez en cada servidor.');
+                if (t(match, 'Ready')) signIn(root, control, errors, 1, 'Trakt', true, post, 'Identificarme con ');
+                else {
+                    const box = line(root, 'small', 'El administrador todavía no ha configurado Trakt en este servidor. ');
+                    if (t(info, 'Administrator')) toSetup(box, 'Configurar Trakt');
+                }
+                line(root, 'small', 'Solo se mira qué cuenta es: no se guarda el acceso ni se envía nada a Trakt. No necesita el plugin de Trakt para Jellyfin, que es otro.');
+                return;
+            }
+            line(root, 'small', 'Aquí eres ' + who + ' en Trakt.');
+            for (const peer of open) {
+                const name = t(peer, 'Name'), state = t(peer, 'State');
+                const row = line(root, 'p', name + ' · ' + (matchStates[state] || 'Se buscará tu cuenta en menos de un minuto. Después pulsa Actualizar conexiones.'));
+                if (state === 'Refused') control(row, 'Volver a vincular sola con ' + name, async () => {
+                    if (!confirm('¿Vincular otra vez tu cuenta con ' + name + '? Se combinará todo lo que hayas visto en los dos.')) return;
+                    await syncPost('Rematch', { Peer: name });
+                    await refreshSync();
+                });
+            }
+            if (t(match, 'Only')) control(root, 'Olvidar mi Trakt', async () => {
+                if (!confirm('¿Olvidar quién eres en Trakt? Los vínculos que ya tienes se conservan, pero no se harán más por sí solos.')) return;
+                await post('Forget');
+                await refreshSync();
+            });
+        }
         const syncNow = async () => { await syncPost('Now', {}); await refreshSync(); };
         function renderJellyfin(info, control, errors, folders) {
             const compatible = t(info, 'Jellyfin') || {};
@@ -1060,6 +1109,7 @@
             renderServices(info, (parent, label, run) => button(parent, label, run, notices), notices, folders);
             servicesPanel.append(notices);
             renderJellyfin(info, control, errors, folders);
+            renderMatch(info, control, errors, links);
             const offline = t(info, 'Offline');
             if (offline.length) line(syncPanel, 'p', 'Sin sincronizar · ' + offline.join(', '));
             if (links.length) {
@@ -1068,6 +1118,7 @@
                     + ' · Sin coincidencia local: ' + t(info, 'Pending'));
                 for (const link of links) {
                     const row = line(syncPanel, 'article', t(link, 'Peer') + ' ');
+                    if (t(link, 'Auto')) line(row, 'p', 'Vinculada sola porque usas el mismo Trakt en los dos servidores.').className = 'sync-auto';
                     const editor = fold(row, 'Permisos del vínculo', 'sync-link');
                     const current = linkPicker(editor, t(link, 'Rules') || {}, folders);
                     control(editor, 'Guardar vínculo', async () => {
@@ -1076,7 +1127,7 @@
                         await refreshSync();
                     });
                     control(row, 'Desvincular', async () => {
-                        if (!confirm('¿Interrumpir el intercambio por este enlace? Se conservará lo ya aplicado.')) return;
+                        if (!confirm('¿Interrumpir el intercambio por este enlace? Se conservará lo ya aplicado.' + (t(link, 'Auto') ? ' No volverá a vincularse sola.' : ''))) return;
                         await syncPost('Unlink', { Id: t(link, 'Id') });
                         await refreshSync();
                     });
