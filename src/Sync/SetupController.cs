@@ -10,7 +10,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.PersonalAI.Sync;
 
 public sealed record SetupRequest(string? Name = null, string? Url = null, string? Own = null, string? Code = null,
-    string? Service = null, string? Id = null, string? Secret = null, bool? On = null, bool Http = false);
+    string? Service = null, string? Id = null, string? Secret = null, bool? On = null, bool Http = false,
+    Guid[]? Users = null, Guid? User = null, string? Proposal = null, Guid? Link = null);
 
 // The page of the dashboard. Secrets go in and none comes out. A pairing code carries none either.
 [ApiController, Route("AI/Setup"), Authorize(Policy = Policies.RequiresElevation)]
@@ -47,7 +48,7 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
         });
     }
 
-    [HttpPost("{operation}"), RequestSizeLimit(8192)]
+    [HttpPost("{operation}"), RequestSizeLimit(65536)]
     public async Task<IActionResult> Change(string operation, [FromBody] SetupRequest request, CancellationToken ct)
     {
         if (Refused) return StatusCode(403);
@@ -66,7 +67,8 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
                     return Ok(new { found.Url, found.State, found.Version, found.Plugin, found.Pairs, Name = SyncSetup.Suggest(found.Name, taken) });
                 case "Check":
                     var state = await Engine.Check(request.Name ?? "", ct);
-                    return Ok(new { State = state, Match = state == "Ready" && Engine.Store.Peer(request.Name!) is { Match: true } ? await Engine.Allows(request.Name!, ct) : null });
+                    var (links, proposed) = state == "Ready" ? await Engine.Proposals(request.Name!, ct) : (null, []);
+                    return Ok(new { State = state, Links = links, Proposed = proposed, Match = state == "Ready" && Engine.Store.Peer(request.Name!) is { Match: true } ? await Engine.Allows(request.Name!, ct) : null });
                 case "Match" when request.On is { } match:
                     setup.Match(server, request.Name, match);
                     Engine.Rematch();
@@ -80,7 +82,19 @@ public sealed class SetupController(IServiceProvider services, IServerApplicatio
                 case "Accept": return Ok(new { Name = await setup.Accept(server, request.Code, request.Http, (url, answer) => Engine.Join(url, answer, ct)) });
                 case "AddPlain": setup.AddPlain(server, request.Name, request.Url); break;
                 case "Move": setup.Move(server, request.Name, request.Url, request.Http); break;
-                case "Remove": setup.Remove(server, request.Name); break;
+                case "Remove":
+                    setup.Remove(server, request.Name);
+                    Engine.Withdraw(request.Name!);
+                    break;
+                case "People" when request.Name != null:
+                    return Ok(Engine.People(request.Name).ToArray());
+                case "Undo" when request is { User: not null, Link: not null }:
+                    var (restored, left) = await Engine.Undo(request.User.Value, request.Link.Value, ct);
+                    return Ok(new { Restored = restored, Left = left });
+                case "Propose" when request is { Name: not null, Users: not null }: Engine.Propose(request.Name, request.Users); break;
+                case "Weigh" when request is { Name: not null, User: not null }: return Ok(await Engine.Weigh(request.Name, request.Proposal, request.User.Value, ct));
+                case "Bind" when request is { User: not null, Link: not null }: await Engine.Bind(request.User.Value, request.Link.Value, ct); break;
+                case "Drop" when request is { User: not null, Link: not null }: await Engine.Drop(request.User.Value, request.Link.Value, ct); break;
                 case "Rename": setup.Rename(server, request.Name); break;
                 case "Service":
                     setup.Service(server, request.Service, request.Id, request.Secret);

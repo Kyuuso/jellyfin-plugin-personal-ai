@@ -765,7 +765,7 @@ def manage(path, method="POST", body=None):
 def scan(done):
     """Until the copies of the film on C are the expected ones."""
     manage("/Library/Refresh")
-    for _ in range(60):
+    for _ in range(240):  # With the films of the load phase it takes over a minute.
         found = [m["Id"] for m in call("c", "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds")["Items"]
                  if m.get("ProviderIds", {}).get("Tmdb") == "87001" and m.get("RunTimeTicks")]
         if done(found):
@@ -836,7 +836,10 @@ def versions_lab():
     print("PASS - titles emptied while Trakt was paused reach it when watched again", flush=True)
     sync("a", "Services/Disconnect", Provider=1, Session=session)
     def stored():
-        return [f.name for f in Path("/accounts/sync").glob("*.json")]
+        # That somebody removed a link is remembered, so that nobody else makes it again. Nothing of what they watched is.
+        def history(a):
+            return [k for k, v in a.items() if v and k not in ("Node", "Revision", "PolicyRevision", "Run", "Runs", "Trakt", "Declined", "Proposed", "LastSync")]
+        return [(f.name, history(json.loads(f.read_text()))) for f in Path("/accounts/sync").glob("*.json") if history(json.loads(f.read_text()))]
     assert not stored(), stored()
     sync("a", "Services/Settings", (409,), Provider=1, Session=session, Mask=1, IncludeLinked=False, Minutes=0)
     assert not stored(), "saving a connection removed from another page leaves the history on disk"
@@ -1697,6 +1700,13 @@ def match_lab():
         time.sleep(6)
         assert sync(site, "Services/Identified", Provider=1)["Connected"]
         assert status(site)["Match"]["Trakt"] == "TestTrakt" and not status(site)["Services"]["Connections"]
+    # The links of the phases before were made with a code, and removed.
+    left = [(s, p) for s, p in ("aB", "bA") if matching(s, p).get("State") == "Refused"]
+    time.sleep(35)
+    assert left and not status("a")["Links"] and not status("b")["Links"], left
+    print("PASS - who removed a link made with a code is not linked again by Trakt either", flush=True)
+    for site, peer in left:
+        sync(site, "Rematch", Peer=peer)
     until("two accounts with the same Trakt are linked by themselves", linked)
     until("what was watched on one side is watched on both, without questions",
           lambda: all(progress(s, items[s])[1] and not disputed(s, items[s]) for s in "ab"))
@@ -2139,9 +2149,9 @@ def lists_lab():
         api("/Library/VirtualFolders?"+query,"POST",{"LibraryOptions":{"EnableRealtimeMonitor":False,"EnableInternetProviders":False,
             "TypeOptions":[{"Type":t,"MetadataFetchers":[],"ImageFetchers":[]} for t in ('Series','Season','Episode')]}},admin)
         api("/Library/Refresh","POST",token=admin)
-    for _ in range(90):
+    for _ in range(240):
         items = [e for e in call('c',"/Items?recursive=true&includeItemTypes=Episode&fields=ProviderIds")["Items"] if e.get("SeriesName", "").startswith("Seasons")]
-        if len(items) == 3 and all(e.get("RunTimeTicks") for e in items): break
+        if len(items) == 3 and all(e.get(k) for e in items for k in ("RunTimeTicks", "ParentIndexNumber", "IndexNumber")): break
         time.sleep(1)
     episodes = {(e["ParentIndexNumber"],e["IndexNumber"]):e["Id"] for e in items}
     assert set(episodes) == {(2,1),(2,2),(3,1)}, episodes

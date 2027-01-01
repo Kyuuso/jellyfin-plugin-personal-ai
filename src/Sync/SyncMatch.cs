@@ -34,6 +34,8 @@ internal sealed partial class SyncEngine
             // A server that was removed and comes back is another start.
             if (account.Declined.Any(name => store.Peer(name) == null))
                 store.UpdateExisting(owner, a => a.Declined.RemoveAll(name => store.Peer(name) == null));
+            if (account.Proposed.Any(p => store.Peer(p.Peer) == null))
+                store.UpdateExisting(owner, a => a.Proposed.RemoveAll(p => store.Peer(p.Peer) == null));
             if (account.Identity == null || catalog.Owner(owner) is not { } user) continue;
             foreach (var peer in (config.Peers ?? []).Where(p => p.Match))
             {
@@ -155,10 +157,10 @@ internal sealed partial class SyncEngine
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return "Offline"; }
     }
 
-    // The user removed this link, so it must not come back by itself.
+    // The user removed this link, so it must not come back by itself or through the administrators.
     internal void Decline(Guid owner, Guid link) => store.UpdateExisting(owner, a =>
     {
-        if (a.Links.Find(l => l.Id == link)?.Peer is not { } peer || (a.Identity == null && store.Peer(peer)?.Match != true) || a.Declined.Contains(peer)) return false;
+        if (a.Links.Find(l => l.Id == link)?.Peer is not { } peer || a.Declined.Contains(peer)) return false;
         a.Declined.Add(peer);
         return true;
     });

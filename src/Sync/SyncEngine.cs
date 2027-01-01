@@ -162,7 +162,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                     continue;
                 }
                 // An earlier version does not know this question.
-                if (action == "Match" && response.StatusCode == System.Net.HttpStatusCode.BadRequest) return new(Error: "Old");
+                if (action is "Match" or "Offers" or "Take" && response.StatusCode == System.Net.HttpStatusCode.BadRequest) return new(Error: "Old");
                 if (!response.IsSuccessStatusCode || packet == null) return new(Error: "Offline");
                 var encrypted = await response.Content.ReadFromJsonAsync<PeerPacket>(JsonSerializerOptions.Default, ct).ConfigureAwait(false);
                 var reply = encrypted == null ? null : channel.ReadReply(action, session, packet, encrypted);
@@ -317,14 +317,14 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
     }
 
     private async Task<SyncPreview[]> Compare(User user, SyncFrame incoming, Guid[] visited, CancellationToken ct,
-        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, List<string>? offline = null, Guid? id = null)
+        int budget = SyncWalk.Budget, HashSet<Guid>? reached = null, List<string>? offline = null, Guid? id = null, bool names = false)
     {
         var account = store.Read(user.Id, a => a);
         if (visited.Contains(account.Node)) return [];
         var walk = new SyncWalk(account.Node, visited, account.Links.Select(l => l.Other), budget);
         incoming = incoming.Beyond(account.Links.Select(l => l.Other));
         id ??= Guid.NewGuid();
-        var counts = new List<SyncPreview> { catalog.Inspect(user, account, _parts.Add(id.Value, user.Id, incoming)).Preview };
+        var counts = new List<SyncPreview> { catalog.Inspect(user, account, _parts.Add(id.Value, user.Id, incoming), names: names).Preview };
         foreach (var link in account.Links.Where(l => walk.Targets.Contains(l.Other)).OrderBy(l => _pace.Of(l.Id)))
         {
             if (!walk.TryVisit(link.Other, out var path))
@@ -549,8 +549,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (offer.Node == node || offer.Mode != mode || accounts.Count > 8 || (mode == "Future" && offer.Frame.Points.Length > 0))
             throw new InvalidOperationException("Invalid");
         var walk = Guid.NewGuid();
-        var counts = await Compare(user, In(user, rules, offer.Frame), claim.Near ?? [], ct, id: walk);
-        var remote = await Call(peer, "Plan", wire with { Code = null, Incoming = local, Visited = Near(account), Walk = walk }, ct);
+        var names = pending.Admin != null;
+        var counts = await Compare(user, In(user, rules, offer.Frame), claim.Near ?? [], ct, id: walk, names: names);
+        var remote = await Call(peer, "Plan", wire with { Code = null, Incoming = local, Visited = Near(account), Walk = walk, Names = names }, ct);
         if (remote.Counts == null) throw new InvalidOperationException("Offline");
         var stamp = local.Stamp() + offer.Frame.Stamp();
         var plan = SyncPreview.Merge(counts.Concat(remote.Counts));
@@ -569,7 +570,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             return true;
         });
         return new { draft.Id, draft.Mode, draft.Expires, Counts = plan.Select(c =>
-            new { c.Server, c.Changes, c.Missing, c.Conflicts, c.Ambiguous }).ToArray() };
+            new { c.Server, c.Changes, c.Missing, c.Conflicts, c.Ambiguous, Titles = names ? SyncPreview.Some(c.Titles ?? []) : null }).ToArray() };
     }
 
     internal async Task Confirm(User user, Guid id, CancellationToken ct)
@@ -598,7 +599,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         var all = SyncFrame.Join([local, recheck.Frame]);
         var prepared = draft with { Prepared = new(id, draft.Peer, draft.Token, draft.Other, start,
             all.Points.Select(p => p.Id).ToArray(), draft.Mode == "Merge" ? all.Nodes : null, all.Revisions, rules, draft.Auto,
-            draft.Auto ? Theirs(recheck.Frame, local) : null) };
+            draft.Auto ? Theirs(recheck.Frame, local) : null, draft.Admin) };
+        // Without a way back, there is no link.
+        if (draft.Admin != null) catalog.Keep(user, id, draft.Peer, draft.Admin);
         // Persist exactly the reviewed link before the remote side can commit it.
         store.Update(user.Id, a =>
         {
@@ -625,6 +628,7 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
         if (active == null || a.Links.Any(l => l.Peer == draft.Peer)) return false;
         a.Links.Add(active.Prepared!);
         a.Declined.Remove(draft.Peer);
+        a.Proposed.RemoveAll(p => p.Peer == draft.Peer);
         ProviderFlow.Observe(a, active.Prepared!.Floors);
         a.Drafts.Remove(active);
         return true;
@@ -678,6 +682,8 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             || wire.Visited?.Length > 8 || wire.Sessions?.Length > 16 || !SyncFrame.Valid(wire.Incoming)
             || !SyncClaim.Valid(wire.Claims) || wire.Claims?.Keys.Any(n => wire.Visited?.Contains(n) != true) == true) return new(Error: "Invalid");
         if (action == "Match") return Recognize(peer, wire);
+        if (action == "Offers") return Offers(peer);
+        if (action == "Take") return Take(peer, wire);
         bool Pending(SyncInvite i) => i.Peer == peer && i.Expires > DateTimeOffset.UtcNow
             && (action == "Claim" ? i.ClaimedBy == null && (i.Mode == "Future") == wire.MetadataOnly && SyncStore.Equal(i.Code, wire.Code)
                 : i.ClaimedBy == wire.Node && i.Link == wire.Link && SyncStore.Equal(i.Token, wire.Token));
@@ -726,10 +732,11 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var current = Out(user, rules, account.Node, await Gather(user, [], invite.Mode == "Future", ct, wire.BudgetMs), invite.Wanted);
             if (action == "Plan") return new(Frame: current, Counts: await Compare(user, In(user, rules, wire.Incoming), wire.Visited ?? [], ct,
-                wire.BudgetMs - (int)timer.ElapsedMilliseconds, id: wire.Walk), Near: Near(account));
+                wire.BudgetMs - (int)timer.ElapsedMilliseconds, id: wire.Walk, names: wire.Names && invite is { Auto: true, Claimant: not null }), Near: Near(account));
             if (!current.Complete || wire.Stamp != wire.Incoming.Stamp() + current.Stamp()
                 || wire.Start == null || (DateTimeOffset.UtcNow - wire.Start.Value).Duration() > TimeSpan.FromMinutes(10))
                 return new(Error: "Changed");
+            if (invite is { Auto: true, Claimant: { } who }) catalog.Keep(user, wire.Link, peer, who);
             store.Update(user.Id, a =>
             {
                 if (a.Invites.RemoveAll(i => Pending(i)) != 1 || a.Links.Any(l => l.Peer == peer))
@@ -738,8 +745,9 @@ internal sealed partial class SyncEngine(SyncStore store, SyncLibrary catalog, I
                 ProviderFlow.Observe(a, all.Revisions);
                 a.Links.Add(new(wire.Link, peer, wire.Token, wire.Node, wire.Start.Value,
                     all.Points.Select(p => p.Id).ToArray(), invite.Mode == "Merge" ? all.Nodes : null, all.Revisions, rules, invite.Auto,
-                    invite.Auto ? Theirs(wire.Incoming, current) : null));
+                    invite.Auto ? Theirs(wire.Incoming, current) : null, invite.Auto ? invite.Claimant : null));
                 a.Declined.Remove(peer);
+                a.Proposed.RemoveAll(p => p.Peer == peer);
                 return true;
             });
             return new(Frame: current);

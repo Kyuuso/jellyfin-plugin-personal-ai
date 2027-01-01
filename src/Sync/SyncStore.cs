@@ -35,6 +35,7 @@ internal sealed class SyncStore
         _config = SyncConfig.Load(folder);
         Libraries = new(Path.Combine(folder, "libraries.json"));
         Excluded = new(Path.Combine(folder, "excluded.json"));
+        Kept = new(Path.Combine(folder, "kept"));
         if (Config.Enabled) _on.SetResult();
         if (Config.Enabled || Config.Broken) ReadAccounts(Config.Enabled);
     }
@@ -55,7 +56,7 @@ internal sealed class SyncStore
                 var account = JsonSerializer.Deserialize<SyncAccount>(File.ReadAllBytes(file));
                 if (account is not { Links: not null, Drafts: not null, Invites: not null, Providers: not null,
                     Jellyfin: not null, Local: not null, Applied: not null, Conflicts: not null,
-                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Files: not null, Titles: not null, Replays: not null, Fixes: not null, Plain: not null, Pending: not null, Offline: not null, Declined: not null }
+                    Covered: not null, Untold: not null, Runs: not null, Told: not null, Renamed: not null, Imported: not null, Baseline: not null, Restarted: not null, Files: not null, Titles: not null, Replays: not null, Fixes: not null, Plain: not null, Pending: not null, Offline: not null, Declined: not null, Proposed: not null, Taken: not null }
                     || account.Node == Guid.Empty || account.Links.Any(l => l == null || !l.Policy.Valid())
                     || account.Jellyfin.Any(c => c?.Rules == null || !c.Rules.Valid()) || account.Invites.Contains(null!)
                     || account.Drafts.Contains(null!) || account.Providers.Contains(null!)) throw new InvalidDataException();
@@ -119,6 +120,7 @@ internal sealed class SyncStore
     internal int Using(string server) => _accounts.Values.Count(a => a.Links.Any(l => l.Peer == server) || a.Jellyfin.Any(c => c.Server == server));
     internal LibraryMap Libraries { get; }
     internal ExcludedTitles Excluded { get; }
+    internal KeptStore Kept { get; }
     internal static string Secret() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
     internal static bool Equal(string? a, string? b) => !string.IsNullOrEmpty(a) && b != null &&
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
@@ -129,7 +131,7 @@ internal sealed class SyncStore
 
     internal Guid[] Owners() => _accounts.Keys.ToArray();
     // Also the accounts that were not loaded.
-    internal Guid[] Stored() => SafeFile.Owners(_folder);
+    internal Guid[] Stored() => [.. SafeFile.Owners(_folder).Union(Kept.Owners())];
     internal Guid[] Active()
     {
         return _accounts.Where(e => e.Value.Links.Count > 0 || e.Value.Jellyfin.Any(c => (c.Rules.Send | c.Rules.Receive) != 0)
@@ -175,10 +177,10 @@ internal sealed class SyncStore
                 || a.Invites.Any(i => i.Expires > DateTimeOffset.UtcNow)
                 || a.Drafts.Any(d => d.Expires > DateTimeOffset.UtcNow)) return;
             // Who the user is, and what they refused, is not history. Nothing else of the account is needed any more.
-            if (a.Trakt != null || a.Declined.Count > 0)
+            if (a.Trakt != null || a.Declined.Count > 0 || a.Proposed.Count > 0)
             {
                 if (a.Revision == 0 && a.Local.Count == 0 && a.Applied.Count == 0 && a.Baseline.Count == 0 && a.PastDeliveries.Count == 0) return;
-                var rest = new SyncAccount { Trakt = a.Trakt, Declined = a.Declined };
+                var rest = new SyncAccount { Trakt = a.Trakt, Declined = a.Declined, Proposed = a.Proposed };
                 try { Persist(owner, JsonSerializer.SerializeToUtf8Bytes(rest)); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -208,6 +210,7 @@ internal sealed class SyncStore
         {
             // Without saving it first, which a full disk would prevent. The other servers find no link when they ask.
             SafeFile.Erase(file);
+            Kept.Erase(owner);
             _unavailable.TryRemove(owner, out _);
             _accounts.TryRemove(owner, out _);
             _dirty.TryRemove(owner, out _);
@@ -225,11 +228,23 @@ internal sealed class SyncStore
 
     internal void Expire(CancellationToken ct = default, Action<Exception>? warn = null)
     {
+        foreach (var (owner, link) in Kept.All())
+        {
+            // Too old, or of a link that was not made in the end.
+            if (!Kept.Old(owner, link) && (Kept.Closed(owner, link) || Unavailable(owner)
+                || Read(owner, a => a.Links.Any(l => l.Id == link) || a.Drafts.Any(d => d.Id == link) || a.Invites.Any(i => i.Link == link)))) continue;
+            try
+            {
+                Kept.Remove(owner, link);
+                UpdateExisting(owner, a => a.Taken.Remove(link));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { warn?.Invoke(ex); }
+        }
         foreach (var (owner, a) in _accounts)
         {
             ct.ThrowIfCancellationRequested();
             var now = DateTimeOffset.UtcNow;
-            var expired = a.Invites.Any(i => i.Expires <= now) || a.Drafts.Any(d => d.Expires <= now);
+            var expired = a.Invites.Any(i => i.Expires <= now) || a.Drafts.Any(d => d.Expires <= now) || a.Proposed.Any(p => p.Expires <= now);
             if (!expired && !_cleanup.ContainsKey(owner)) continue;
             try
             {
@@ -284,6 +299,7 @@ internal sealed class SyncStore
             var account = original == null ? new SyncAccount() : JsonSerializer.Deserialize<SyncAccount>(original)!;
             account.Invites.RemoveAll(i => i.Expires <= DateTimeOffset.UtcNow);
             account.Drafts.RemoveAll(d => d.Expires <= DateTimeOffset.UtcNow);
+            account.Proposed.RemoveAll(p => p.Expires <= DateTimeOffset.UtcNow);
             var result = action(account);
             // A successful poll updates the live status, but is not itself a durable change.
             var last = account.LastSync;
@@ -409,8 +425,16 @@ internal sealed class SyncStore
 
     internal void Unlink(Guid owner, Guid link)
     {
+        lock (Gate(owner)) Close(owner, link);
+        Tidy(owner);
+    }
+
+    private void Close(Guid owner, Guid link)
+    {
+        Kept.Close(owner, link, Read(owner, a => a.Taken.GetValueOrDefault(link)));
         Update(owner, account =>
         {
+            account.Taken.Remove(link);
             var closed = account.Links.Find(l => l.Id == link)?.Other;
             account.Links.RemoveAll(l => l.Id == link);
             account.Untold.Remove(link);
@@ -435,6 +459,5 @@ internal sealed class SyncStore
             }
             return true;
         });
-        Tidy(owner);
     }
 }

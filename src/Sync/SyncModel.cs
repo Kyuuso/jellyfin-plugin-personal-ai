@@ -329,7 +329,9 @@ public sealed record LinkRules(int Send = 15, int Receive = 15, bool Relay = tru
 internal sealed record SyncLink(Guid Id, string Peer, string Token, Guid Other, DateTimeOffset Start, Guid[] Reviewed,
     Guid[]? MergeNodes = null, Dictionary<Guid, long>? Floors = null, LinkRules? Rules = null, bool Auto = false,
     // Until the first differences are settled without asking, the events that only the other side had. See SyncLibrary.Settle.
-    Guid[]? Settle = null)
+    Guid[]? Settle = null,
+    // The name of the other account, when the two administrators made the link.
+    string? Admin = null)
 {
     internal LinkRules Policy => Rules ?? new();
 }
@@ -337,7 +339,11 @@ internal sealed record SyncInvite(string Peer, string Code, string Mode, DateTim
     Guid? ClaimedBy = null, string? Token = null, Guid? Link = null, LinkRules? Rules = null, int Wanted = 15,
     string? Claimant = null, bool Approved = false, bool Auto = false);
 internal sealed record SyncDraft(Guid Id, string Peer, string Token, Guid Other, string Mode, string Stamp, string Plan,
-    DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null, bool Awaiting = false, bool Auto = false);
+    DateTimeOffset Expires, LinkRules? Rules = null, int Wanted = 15, SyncLink? Prepared = null, bool Awaiting = false, bool Auto = false,
+    string? Admin = null);
+// A user that the administrator proposes to link with a server, and what the other administrator sees of it.
+internal sealed record SyncProposal(string Peer, string Id, DateTimeOffset Expires);
+internal sealed record SyncProposed(string Id, string Name);
 internal sealed record LocalPlayback(bool Played, long Position, DateTimeOffset? At)
 {
     internal long Value => Played ? -1 : Position;
@@ -362,6 +368,9 @@ internal sealed record SyncAccount
     public TraktIdentity? Trakt { get; set; }
     // The servers with which the user does not want a link made by itself.
     public List<string> Declined { get; set; } = [];
+    public List<SyncProposal> Proposed { get; set; } = [];
+    // What each link that the administrators made has written here. See KeptHistory.
+    public Dictionary<Guid, Dictionary<Guid, KeptWrite>> Taken { get; set; } = [];
     internal TraktIdentity? Identity => Providers.Find(p => p.Provider == 1) is { } p ? new(p.Account, p.Name) : Trakt;
     internal void KeepLocal(SyncConflict conflict, MediaKey media, Guid file)
     {
@@ -1028,13 +1037,15 @@ internal sealed record SyncFrame(Guid[] Nodes, ProgressPoint[] Points, string[] 
 }
 
 internal sealed record SyncPreview(string Server, int Changes, int Missing, int Conflicts, int Ambiguous, string Digest = "",
-    Guid Node = default)
+    Guid Node = default, string[]? Titles = null)
 {
+    // A few names, to notice that it is another person. Each series once.
+    internal static string[] Some(IEnumerable<string?> names) => [.. names.OfType<string>().Select(n => new string([.. n.Where(c => !char.IsControl(c)).Take(100)]).Trim()).Where(n => n.Length > 0).Distinct().Take(5)];
     // An account gives one row for each route that reaches it. The last one counts what all of them bring.
     internal static SyncPreview[] Merge(IEnumerable<SyncPreview> rows) => rows.GroupBy(r => (r.Server, r.Node))
         .Select(g => g.Last()).ToArray();
     internal static string Stamp(IEnumerable<SyncPreview> counts) => Convert.ToHexString(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(counts.OrderBy(c => c.Server).ThenBy(c => c.Digest).ThenBy(c => c.Node).ToArray())));
+        JsonSerializer.SerializeToUtf8Bytes(counts.Select(c => c with { Titles = null }).OrderBy(c => c.Server).ThenBy(c => c.Digest).ThenBy(c => c.Node).ToArray())));
 }
 internal sealed record SyncOffer(Guid Node, SyncFrame Frame, string Mode, DateTimeOffset Expires, int Wanted = 15);
 internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visited = null, string? Code = null,
@@ -1042,11 +1053,12 @@ internal sealed record SyncWire(Guid Link, string Token, Guid Node, Guid[]? Visi
     int Wanted = 15, int Services = 0, int BudgetMs = SyncWalk.Budget, string? Claimant = null, bool Clears = false,
     AvailabilityQuery? Lookup = null, bool Forwarded = false, string? Known = null,
     Guid[]? Sessions = null, Guid? Walk = null,
-    Dictionary<Guid, SyncClaim>? Claims = null, string? Match = null);
+    Dictionary<Guid, SyncClaim>? Claims = null, string? Match = null, bool Names = false);
 internal sealed record SyncReply(SyncFrame? Frame = null, SyncOffer? Offer = null, SyncPreview[]? Counts = null,
     string? Error = null, int? Wanted = null, Guid[]? Seen = null, DateTimeOffset? Expires = null, bool Clears = false,
     bool Availability = false, AvailableSite[]? Sites = null, string? Digest = null,
-    Dictionary<Guid, long>? Counters = null, Guid[]? Near = null, Dictionary<Guid, SyncClaim>? Claims = null);
+    Dictionary<Guid, long>? Counters = null, Guid[]? Near = null, Dictionary<Guid, SyncClaim>? Claims = null,
+    SyncProposed[]? Proposed = null);
 // The events of its own that an account knows, so that the others can tell if it has lost some: up to a counter, and those of
 // each run of its server since then.
 internal sealed record SyncClaim(long Known, Dictionary<int, long> Runs)

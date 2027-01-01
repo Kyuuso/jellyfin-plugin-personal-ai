@@ -243,7 +243,7 @@ internal sealed class Site
             ("GetItemList", a => Query((InternalItemsQuery)a[0]!)),
             ("ConfigureUserAccess", a => { ((InternalItemsQuery)a[0]!).TopParentIds = [Guid.NewGuid()]; return null; }));
         (_data, _library) = (data, library);
-        var catalog = new SyncLibrary(Double.Of<IUserManager>(("GetUserById", _ => User)), library, data, Double.Of<ISessionManager>(("get_Sessions", _ => Watching is not { } now ? []
+        var catalog = new SyncLibrary(Double.Of<IUserManager>(("GetUserById", _ => User), ("GetUsers", _ => new[] { User })), library, data, Double.Of<ISessionManager>(("get_Sessions", _ => Watching is not { } now ? []
             : new[] { new SessionInfo(Double.Of<ISessionManager>(), NullLogger.Instance) { UserId = User.Id, NowPlayingItem = new BaseItemDto { Id = now } } })), _database, Store);
         var services = new HttpClient(new Wire(async request =>
         {
@@ -289,7 +289,7 @@ internal sealed class Site
             return renew;
         }
         Asked.Add(to.Name + "/" + action);
-        if (to.Old && action == "Match") return new(HttpStatusCode.BadRequest);
+        if (to.Old && (action is "Match" or "Offers" or "Take")) return new(HttpStatusCode.BadRequest);
         var answer = await channel.Handle(action, session, await request.Content!.ReadAsStreamAsync(), async wire =>
         {
             Sent.Add(JsonSerializer.Serialize(wire));

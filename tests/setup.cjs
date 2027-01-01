@@ -16,7 +16,7 @@ async function run() {
         MyAnimeList: { Id: null, Secret: false, Ready: false, Callback: 'http://localhost:8765/callback' }
     });
     let info = { Broken: false, Enabled: false, Empty: true, Own: null, Key: true, Name: 'Casa', Peers: [], Plain: [], Services: services() };
-    let found, fails, asked = [], state = 'Waiting', allows = null, question, answer = true, copied;
+    let found, fails, asked = [], state = 'Waiting', links = null, offers = [], people = [], plan, allows = null, question, answer = true, copied;
     window.ApiClient = { accessToken: () => 'mock', getCurrentUserId: () => 'abc', serverAddress: () => 'http://192.168.0.10:8096', getUrl: p => 'http://192.168.0.10:8096/' + p };
     Object.assign(globalThis, { window, document: doc, confirm: text => { question = text; return answer; } });
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async text => { copied = text; } } } });
@@ -27,7 +27,7 @@ async function run() {
         const data = JSON.parse(options.body);
         asked.push([operation, data]);
         if (fails) { const code = fails; fails = undefined; return { ok: false, status: 409, json: async () => ({ Error: code }) }; }
-        const body = { Look: found, Check: { State: state, Match: allows }, Add: { Code: 'PSYNC2-secret' }, Renew: { Code: 'PSYNC2-again' }, Accept: { Name: '<img src=x>' } }[operation];
+        const body = { Look: found, Check: { State: state, Match: allows, Links: links, Proposed: offers }, People: people, Weigh: plan, Undo: { Restored: 12, Left: 1 }, Add: { Code: 'PSYNC2-secret' }, Renew: { Code: 'PSYNC2-again' }, Accept: { Name: '<img src=x>' } }[operation];
         return { ok: true, status: body ? 200 : 204, json: async () => body };
     };
     const tick = () => new Promise(resolve => setTimeout(resolve, 15));
@@ -183,6 +183,74 @@ async function run() {
     info.Peers[0].Match = false;
     allows = null;
     info.Services.Trakt.Ready = false;
+
+    // The administrators link the accounts of those who will not.
+    people = [{ Id: '1', Name: 'María', State: null }, { Id: '2', Name: 'pepe', State: null }, { Id: '3', Name: 'ana', State: 'Linked', Who: 'ana <b>' }, { Id: '4', Name: 'luis', State: 'Refused' }, { Id: '5', Name: 'eva', State: 'Unable' }];
+    links = 'Old';
+    await show();
+    await click('Vincular cuentas');
+    const box = () => view.querySelector('.ps-panel'), boxes = () => [...box().querySelectorAll('.ps-people input')];
+    assert.match(box().textContent, /necesita la versión 2\.8/);
+    assert.match(box().textContent, /ana · vinculada con «ana <b>».*luis · se desvinculó.*eva · no puede/);
+    assert.deepEqual(boxes().map(i => i.disabled), [false, false, true, true, true], 'who is linked or has left cannot be proposed');
+    await click('Guardar propuesta');
+    assert.ok(!last('Propose') && /al menos a una persona/.test(box().querySelector('.ps-error').textContent));
+    boxes()[0].checked = true;
+    answer = false;
+    await click('Guardar propuesta');
+    assert.ok(!last('Propose') && /María.*\n.*Avísales antes/.test(question), 'nothing without a yes');
+    answer = true;
+    await click('Guardar propuesta');
+    assert.deepEqual(last('Propose'), { Name: 'Amigo', Users: ['1'] });
+    people[0].State = 'Proposed';
+    await click('Vincular cuentas');
+    assert.ok(boxes()[0].checked);
+    boxes()[0].checked = false;
+    await click('Guardar propuesta');
+    assert.deepEqual(last('Propose'), { Name: 'Amigo', Users: [] }, 'and it can be taken back');
+    people[0].State = null;
+    links = 'Ready';
+    offers = [{ Id: 'offer-1', Name: 'MARIA' }, { Id: 'offer-2', Name: '<img src=x>' }];
+    plan = { Id: 'link-1', Who: 'MARIA', Counts: [{ Server: 'Casa', Changes: 3, Conflicts: 2, Titles: ['Dune', '<b>Show'] }, { Server: 'Otro', Changes: 0, Conflicts: 0 }, { Server: 'Tres', Changes: 1, Conflicts: 0, Titles: ['Solo'] }] };
+    await show();
+    assert.match(view.querySelector('.ps-server').textContent, /Amigo propone vincular a MARIA, <img src=x>/);
+    await click('Revisar propuesta');
+    const picks = () => [...box().querySelectorAll('select')];
+    assert.deepEqual(picks().map(p => p.value), ['1', ''], 'the same name is suggested, and nobody else');
+    assert.deepEqual([...picks()[0].options].map(o => o.textContent), ['Elige a la persona…', 'María', 'pepe']);
+    const row = n => picks()[n].closest('.ps-panel'), press = async (n, text) => { [...row(n).querySelectorAll('button')].find(b => b.textContent === text).click(); await tick(); };
+    await press(1, 'Ver cambios');
+    assert.ok(!last('Weigh') && /Elige quién es/.test(row(1).textContent), 'somebody has to be chosen');
+    fails = 'Retry';
+    await press(0, 'Ver cambios');
+    assert.match(row(0).textContent, /Algo ha cambiado/);
+    await press(0, 'Ver cambios');
+    assert.deepEqual(last('Weigh'), { Name: 'Amigo', Proposal: 'offer-1', User: '1' });
+    assert.match(row(0).textContent, /«María» de aquí y «MARIA» de Amigo.*En este servidor cambiarán hasta 5 títulos, entre ellos: Dune, <b>Show\..*Otro no cambia nada\..*Tres cambiará 1 título: Solo\..*Te cuadran los títulos/);
+    await press(0, 'No vincular');
+    assert.ok(last('Drop').Link === 'link-1' && !/hasta 5/.test(row(0).textContent));
+    await press(0, 'Ver cambios');
+    answer = false;
+    await press(0, 'Vincular');
+    assert.ok(!last('Bind') && /misma persona\?\n.*deshacerlo durante 90 días/.test(question));
+    answer = true;
+    await press(0, 'Vincular');
+    assert.deepEqual(last('Bind'), { User: '1', Link: 'link-1' });
+    assert.ok(/ya está vinculada con «MARIA»/.test(view.textContent) && !view.querySelector('img,.ps-server b'));
+    offers = [];
+    Object.assign(people[0], { State: 'Linked', Who: 'MARIA', Undo: 'link-1', With: 'MARIA', Since: '2026-12-31T10:00:00Z' });
+    await click('Vincular cuentas');
+    answer = false;
+    await click('Deshacer el vínculo de María con «MARIA»');
+    assert.ok(!last('Undo') && /recupera lo que tenía visto.*se conserva\.\n.*tiene que hacer lo mismo en Amigo/.test(question));
+    answer = true;
+    fails = 'Others';
+    await click('Deshacer el vínculo de María con «MARIA»');
+    assert.match(box().querySelector('.ps-error').textContent, /también está vinculada con otros servidores/);
+    await click('Deshacer el vínculo de María con «MARIA»');
+    assert.deepEqual(last('Undo'), { User: '1', Link: 'link-1' });
+    assert.match(view.textContent, /12 títulos vuelven a como estaba antes\. 1 se ha dejado/);
+    await show();
 
     // The other side. What comes from a server is never HTML.
     await click('Tengo un código');
